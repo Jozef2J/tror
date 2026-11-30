@@ -38,6 +38,11 @@ jobs:
             Write-Output "Jozef2J.TrorPad $version is already in winget-pkgs"
             exit 0
           }
+          $open = Invoke-RestMethod -Uri "https://api.github.com/search/issues?q=repo:microsoft/winget-pkgs+is:pr+is:open+in:title+Jozef2J.TrorPad" -Headers @{ Authorization = "Bearer $env:WINGET_TOKEN" }
+          if ($open.total_count -gt 0) {
+            Write-Output "::notice::A Jozef2J.TrorPad pull request is still open in winget-pkgs, $version is not submitted now"
+            exit 0
+          }
           $title = if ($known) { "New version: Jozef2J.TrorPad version $version" } else { "New package: Jozef2J.TrorPad version $version" }
           Invoke-WebRequest https://aka.ms/wingetcreate/latest -OutFile wingetcreate.exe
           .\wingetcreate.exe submit --prtitle $title --token $env:WINGET_TOKEN packaging/winget
