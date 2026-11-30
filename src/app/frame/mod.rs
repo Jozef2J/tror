@@ -1,4 +1,8 @@
 use super::*;
+
+mod mcp;
+pub use mcp::bridge as mcp_bridge;
+pub(super) use mcp::Server;
 use crate::files::ProjectEvent;
 
 impl eframe::App for TrorApp {
@@ -698,6 +702,11 @@ impl eframe::App for TrorApp {
         self.goto_modal(&ctx, &pal);
         self.jump_modal(&ctx, &pal, &mut actions);
         self.plugin_modal(&ctx, &pal);
+        let toggle = self.mcp_modal(&ctx, &pal);
+        self.mcp_frame(&ctx, ctx.input(|i| i.time), toggle);
+        if self.plugin_ask.is_none() {
+            self.plugin_ask = self.next_agent_ask();
+        }
         self.plugin_ask_modal(&ctx, &pal);
         self.plugin_manager(&ctx, &pal);
         self.macro_modal(&ctx, &pal);

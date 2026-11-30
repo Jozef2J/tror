@@ -87,13 +87,41 @@ const GIT_WRITE: [&str; 12] = [
     "clone", "rm",
 ];
 
-pub(super) fn git_risky(args: &[String]) -> Result<bool, String> {
+pub(crate) fn git_checked(
+    root: &Path,
+    args: &[String],
+    confirm: impl FnOnce(String) -> Result<(), String>,
+) -> Result<Value, String> {
+    if git_risky(args)? {
+        let shown: Vec<String> = args
+            .iter()
+            .map(|a| {
+                if a.is_empty() || a.contains(char::is_whitespace) {
+                    format!("\"{a}\"")
+                } else {
+                    a.clone()
+                }
+            })
+            .collect();
+        confirm(format!("git {}", shown.join(" ")))?;
+    }
+    git(root, args).map_err(|e| {
+        if e == "git-not-found" {
+            tr!("Git не установлен. Как установить: https://jozef2j.github.io/tror/ru/#git")
+                .to_owned()
+        } else {
+            e
+        }
+    })
+}
+
+fn git_risky(args: &[String]) -> Result<bool, String> {
     let command = args.first().map(String::as_str).unwrap_or_default();
     let read = GIT_READ.contains(&command);
     if !read && !GIT_WRITE.contains(&command) {
         return Err(tf!(
-            "команда git «{command}» плагинам недоступна",
-            "git command \"{command}\" is not available to plugins"
+            "команда git «{command}» недоступна",
+            "git command \"{command}\" is not available"
         ));
     }
     let banned = [
@@ -127,7 +155,7 @@ pub(super) fn git_risky(args: &[String]) -> Result<bool, String> {
     Ok(!read || restore_worktree || branch_delete)
 }
 
-pub(super) fn git(root: &Path, args: &[String]) -> Result<Value, String> {
+fn git(root: &Path, args: &[String]) -> Result<Value, String> {
     let mut command = Command::new("git");
     command
         .args(args)
@@ -145,7 +173,7 @@ pub(super) fn git(root: &Path, args: &[String]) -> Result<Value, String> {
     })
 }
 
-pub(super) fn shell(root: Option<&Path>, line: &str) -> Result<Value, String> {
+pub(crate) fn shell(root: Option<&Path>, line: &str) -> Result<Value, String> {
     let mut command = if cfg!(windows) {
         let mut c = Command::new("cmd");
         c.arg("/C").arg(line);

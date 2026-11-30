@@ -420,6 +420,9 @@ impl TrorApp {
                 if item(ui, tr!("Проверить обновления"), "", true) {
                     actions.push(Action::CheckUpdates);
                 }
+                if item(ui, tr!("Подключение ИИ-агентов…"), "", true) {
+                    actions.push(Action::Agents);
+                }
                 ui.separator();
                 let record = if self.macros.recording {
                     tr!("Остановить запись макроса")

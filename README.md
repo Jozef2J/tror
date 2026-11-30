@@ -17,6 +17,7 @@ Tror is a set of tools for people who build and maintain websites. Its first app
 - **Databases:** MySQL/MariaDB, PostgreSQL and SQLite, including through an SSH tunnel and over TLS; search for a value across all tables without writing SQL; table structure (columns, indexes, foreign keys, CREATE statement) with adding, editing and deleting columns; query history; import of SQL dumps and CSV; export to CSV, JSON and SQL.
 - **Interface:** every panel can be dragged, docked, detached or moved to its own window; colors, fonts and shortcuts are configurable. English and Russian interface.
 - **Plugins:** WebAssembly plugins with an explicit permission model and a Rust SDK (see [`sdk/`](sdk/)).
+- **AI agents (MCP):** connect Claude Code, Claude Desktop, Cursor or another MCP client to open tabs and the project. File edits, servers, databases, commands and Git changes run only after you confirm them.
 
 ## Download
 

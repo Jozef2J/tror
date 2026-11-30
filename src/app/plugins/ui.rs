@@ -738,8 +738,8 @@ impl TrorApp {
         let modal = super::super::dialog(("tror_plugin_ask", &ask.plugin), pal).show(ctx, |ui| {
             ui.set_width(460.0);
             let header = tf!(
-                "Плагин «{}» просит разрешения",
-                "Plugin \"{}\" asks for permission",
+                "«{}» просит разрешения",
+                "\"{}\" asks for permission",
                 ask.plugin
             );
             if window_header(ui, pal, &header, true) {
@@ -757,6 +757,8 @@ impl TrorApp {
                         "git" => tr!("Команда Git").to_owned(),
                         "db" => tf!("Запрос к базе «{place}»", "Query to database \"{place}\""),
                         "write" => tf!("Запись на хост «{place}»", "Writing to host \"{place}\""),
+                        "read" => tf!("Чтение с хоста «{place}»", "Reading from host \"{place}\""),
+                        "edit" => tr!("Изменение файла — было и стало").to_owned(),
                         _ => tf!("Выполнить команду: {place}", "Run a command: {place}"),
                     };
                     ui.label(RichText::new(label).color(pal.subtext));
@@ -770,12 +772,18 @@ impl TrorApp {
                         .inner_margin(8.0)
                         .corner_radius(4.0)
                         .show(ui, |ui| {
-                            ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
-                                ui.add(
-                                    egui::Label::new(RichText::new(detail).monospace())
-                                        .selectable(true)
-                                        .wrap(),
-                                );
+                            ui.set_width(ui.available_width());
+                            let tall = if what == "edit" { 340.0 } else { 220.0 };
+                            ScrollArea::both().max_height(tall).show(ui, |ui| {
+                                if what == "edit" {
+                                    ui.add(egui::Label::new(diff_job(detail, pal)).selectable(true).extend());
+                                } else {
+                                    ui.add(
+                                        egui::Label::new(RichText::new(detail).monospace())
+                                            .selectable(true)
+                                            .wrap(),
+                                    );
+                                }
                             });
                         });
                     if !reason.is_empty() {
@@ -830,4 +838,36 @@ impl TrorApp {
             self.focus_editor = true;
         }
     }
+}
+
+fn diff_job(diff: &str, pal: &Palette) -> egui::text::LayoutJob {
+    let dark = pal.base.r() < 128;
+    let (red, green) = if dark {
+        (Color32::from_rgb(0x3f, 0x20, 0x28), Color32::from_rgb(0x1b, 0x38, 0x28))
+    } else {
+        (Color32::from_rgb(0xff, 0xdc, 0xdc), Color32::from_rgb(0xd8, 0xf5, 0xdc))
+    };
+    let mut job = egui::text::LayoutJob::default();
+    for line in diff.split_inclusive('\n') {
+        let (color, background) = if line.starts_with("@@") {
+            (pal.accent, Color32::TRANSPARENT)
+        } else if line.starts_with('+') && !line.starts_with("+++") {
+            (pal.text, green)
+        } else if line.starts_with('-') && !line.starts_with("---") {
+            (pal.text, red)
+        } else {
+            (pal.subtext, Color32::TRANSPARENT)
+        };
+        job.append(
+            line,
+            0.0,
+            egui::TextFormat {
+                font_id: FontId::monospace(12.5),
+                color,
+                background,
+                ..Default::default()
+            },
+        );
+    }
+    job
 }

@@ -29,6 +29,9 @@ fn main() -> eframe::Result {
     if std::env::args().nth(1).as_deref() == Some("--bench") {
         std::process::exit(visual::bench::run());
     }
+    if std::env::args().nth(1).as_deref() == Some("--mcp") {
+        std::process::exit(app::mcp_bridge());
+    }
     if std::env::args().nth(1).as_deref() == Some("--forget-passwords") {
         remote::vault::clear();
         return Ok(());

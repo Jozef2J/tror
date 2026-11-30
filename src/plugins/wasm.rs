@@ -547,31 +547,8 @@ fn request(host: &mut Host, method: &str, params: &Value) -> Result<Value, Strin
                         .collect()
                 })
                 .unwrap_or_default();
-            if super::gate::git_risky(&args)? {
-                host.confirm(
-                    "git",
-                    format!(
-                        "git {}",
-                        args.iter()
-                            .map(|a| if a.is_empty() || a.contains(char::is_whitespace) {
-                                format!("\"{a}\"")
-                            } else {
-                                a.clone()
-                            })
-                            .collect::<Vec<_>>()
-                            .join(" ")
-                    ),
-                    root.display().to_string(),
-                    s("reason"),
-                )?;
-            }
-            super::gate::git(&root, &args).map_err(|e| {
-                if e == "git-not-found" {
-                    tr!("Git не установлен. Как установить: https://jozef2j.github.io/tror/ru/#git")
-                        .to_owned()
-                } else {
-                    e
-                }
+            super::gate::git_checked(&root, &args, |title| {
+                host.confirm("git", title, root.display().to_string(), s("reason"))
             })
         }
         "exec" => {

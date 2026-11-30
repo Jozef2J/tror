@@ -2,7 +2,7 @@
 
 **English** · [Русский](#русский)
 
-Last updated: 23 November 2026. Applies to TrorPad and other apps of the Tror project (the "software").
+Last updated: 30 November 2026. Applies to TrorPad and other apps of the Tror project (the "software").
 
 TrorPad is free software. It is distributed at no cost and runs entirely on your computer. There is no account, no sign-up and no server of ours that your work passes through.
 
@@ -18,6 +18,7 @@ The software connects only where you tell it to, plus one optional update check:
 - **Update check** — once at startup, unless turned off in the settings, the software requests `https://api.github.com/repos/Jozef2J/tror/releases/latest` to learn the latest version number. When you choose to update, the files are downloaded from GitHub. GitHub receives the usual technical data of any web request (such as your IP address) under the [GitHub Privacy Statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).
 - **Preview in a browser** — opens the page you chose in your browser.
 - **Plugins** — a plugin can reach the network only if you grant it that permission.
+- **AI agents (MCP)** — off by default. When you turn it on, the software listens only on `127.0.0.1` (this computer) and answers only programs that present the access key. What an agent reads is sent wherever that agent sends your requests, under that agent's own policy.
 
 ## Data stored on your computer
 
@@ -56,7 +57,7 @@ Questions: open an issue at https://github.com/Jozef2J/tror/issues.
 
 [English](#privacy-policy) · **Русский**
 
-Дата обновления: 23 ноября 2026 г. Относится к TrorPad и другим программам проекта Tror (далее — «программа»).
+Дата обновления: 30 ноября 2026 г. Относится к TrorPad и другим программам проекта Tror (далее — «программа»).
 
 TrorPad — бесплатная программа. Она распространяется свободно и полностью работает на вашем компьютере. Нет учётной записи, регистрации и нашего сервера, через который проходила бы ваша работа.
 
@@ -72,6 +73,7 @@ TrorPad — бесплатная программа. Она распростра
 - **Проверка обновлений** — один раз при запуске, если не выключена в настройках, программа запрашивает `https://api.github.com/repos/Jozef2J/tror/releases/latest`, чтобы узнать номер последней версии. Когда вы решаете обновиться, файлы скачиваются с GitHub. GitHub получает обычные технические данные любого веб-запроса (например, IP-адрес) по своим [правилам конфиденциальности](https://docs.github.com/ru/site-policy/privacy-policies/github-general-privacy-statement).
 - **Предпросмотр в браузере** — открывает выбранную вами страницу в браузере.
 - **Плагины** — плагин выходит в сеть, только если вы дали ему это разрешение.
+- **ИИ-агенты (MCP)** — выключено по умолчанию. Если включить, программа принимает подключения только на `127.0.0.1` (этот компьютер) и только от программ с ключом доступа. То, что прочитал агент, уходит туда же, куда агент отправляет ваши запросы, по правилам самого агента.
 
 ## Что хранится на вашем компьютере
 

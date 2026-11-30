@@ -153,6 +153,7 @@ pub struct Settings {
     pub autosave: bool,
     pub keep_session: bool,
     pub updates: bool,
+    pub mcp: bool,
     pub passwords_in_file: bool,
     pub language: String,
     pub macros: Vec<(String, Vec<egui::Event>)>,
@@ -199,6 +200,7 @@ impl Default for Settings {
             autosave: true,
             keep_session: true,
             updates: true,
+            mcp: false,
             passwords_in_file: false,
             language: String::new(),
             macros: Vec::new(),
@@ -255,6 +257,10 @@ impl Settings {
                     .unwrap_or(0),
             ),
         }
+    }
+
+    pub fn agents_switch(&mut self, ui: &mut Ui) -> bool {
+        ui.checkbox(&mut self.mcp, tr!("Разрешить подключение")).changed()
     }
 
     pub fn remember_hosts(&mut self, count: usize) {
@@ -912,6 +918,13 @@ impl Settings {
                 "One request to github.com about the latest release. Nothing is downloaded without your consent. Installed version: {}.",
                 env!("CARGO_PKG_VERSION")
             ),
+        );
+        toggle_row(
+            ui,
+            pal,
+            &mut self.mcp,
+            tr!("Подключение ИИ-агентов (MCP)"),
+            tr!("Claude Code, Cursor и другие агенты смогут читать открытые файлы и проект. Правки, серверы, базы, команды и изменения в Git — только после вашего подтверждения. Как подключить: Инструменты → Подключение ИИ-агентов…"),
         );
         ui.label(
             RichText::new(

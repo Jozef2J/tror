@@ -33,6 +33,7 @@ mod hosts;
 mod input;
 mod jump;
 mod menu;
+pub use frame::mcp_bridge;
 mod modals;
 mod owner;
 
@@ -122,6 +123,7 @@ enum Action {
     PluginsFolder,
     PluginsReload,
     PluginsManage,
+    Agents,
     NextTab,
     PrevTab,
 }
@@ -276,6 +278,9 @@ pub struct TrorApp {
     jump: jump::Jump,
     plugin_dialog: Option<plugins::PluginDialog>,
     plugin_ask: Option<crate::plugins::gate::Ask>,
+    mcp: Option<frame::Server>,
+    mcp_error: Option<String>,
+    mcp_window: bool,
     plugin_panels: std::collections::HashMap<u64, plugins::PluginPanel>,
     find_files: crate::remote::findfiles::FindFiles,
     find_out: Option<crate::remote::findfiles::Out>,
@@ -394,6 +399,9 @@ impl TrorApp {
             jump: Default::default(),
             plugin_dialog: None,
             plugin_ask: None,
+            mcp: None,
+            mcp_error: None,
+            mcp_window: false,
             plugin_panels: Default::default(),
             find_files: Default::default(),
             find_out: None,
@@ -539,6 +547,7 @@ impl TrorApp {
             || self.jump.open
             || self.plugin_dialog.is_some()
             || self.plugin_ask.is_some()
+            || self.mcp_window
             || self.macro_dialog.is_some()
             || self.rename.is_some()
             || self.confirm.is_some()

@@ -47,6 +47,7 @@
       <li><a href="#keys">Keyboard shortcuts</a></li>
       <li><a href="#plugins">Plugins</a></li>
       <li><a href="#git">Installing Git</a></li>
+      <li><a href="#agents">AI agents</a></li>
       <li><a href="#data">Settings, updates and privacy</a></li>
     </ol>
   </aside>
@@ -190,6 +191,14 @@ brew install trorpad           # Linux</code></pre>
         <li><b>Linux:</b> install the <code>git</code> package, for example <code>sudo apt install git</code> or <code>sudo dnf install git</code>.</li>
       </ul>
       <p>Check it with <code>git --version</code>. For pushing to GitHub or GitLab, sign in once the way Git asks you to (on Windows the Git installer adds a sign-in window).</p>
+    </section>
+
+    <section id="agents">
+      <h2>AI agents (MCP)</h2>
+      <p>Claude Code, Claude Desktop, Cursor and other MCP clients can work with TrorPad directly: read open tabs (including unsaved changes) and project files, search the project, see the Git status and the list of servers and databases — without passwords.</p>
+      <p>Turn on <b>Tools → Connect AI agents… → Allow connections</b> and copy the command for your program. For Claude Code it is one terminal command; for the others, lines for their MCP settings. TrorPad accepts connections only from this computer and only with the access key; <b>New key</b> disconnects everyone who used the old one.</p>
+      <p>An agent only proposes a file edit: TrorPad shows the before and after, and once you agree, puts the change into a tab — you save the file yourself, and <kbd>Ctrl+Z</kbd> undoes it. Reading and writing on servers, database queries, commands and Git changes also go through the confirmation window. Every agent action is written to the program journal.</p>
+      <p>TrorPad itself sends nothing to the internet; what the agent reads goes wherever the agent sends your requests.</p>
     </section>
 
     <section id="data">

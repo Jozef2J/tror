@@ -534,7 +534,7 @@ fn ui_plugin_confirmation_shows_action_and_returns_answer() {
     let ask = asks.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
     harness.state_mut().plugin_ask = Some(ask);
     harness.run_steps(3);
-    harness.get_by_label_contains("Плагин «Git» просит разрешения");
+    harness.get_by_label_contains("«Git» просит разрешения");
     harness.get_by_label_contains("Запрос к базе «shop»");
     harness.get_by_label_contains("UPDATE b_catalog_price");
     harness.get_by_label_contains("Зачем: исправить цену");

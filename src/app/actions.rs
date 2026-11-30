@@ -428,6 +428,7 @@ impl TrorApp {
                 }
             }
             Action::PluginsManage => self.manager = Some(Default::default()),
+            Action::Agents => self.mcp_window = true,
             Action::PluginsReload => {
                 self.plugins.reload();
                 self.plugin_decos.clear();
