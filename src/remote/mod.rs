@@ -788,8 +788,11 @@ pub fn test(profile: &Profile, known: Option<String>) -> Result<String, String> 
         }),
         _ => connect_ftp(profile).and_then(|(mut backend, home)| {
             let start = profile.directory.trim();
-            if !start.is_empty() && backend.list(start).is_err() {
-                return Err(tf!("вход выполнен, но начальной папки {start} нет на сервере", "logged in, but the start folder {start} does not exist on the server"
+            let folder = if start.is_empty() { home.as_str() } else { start };
+            if let Err(e) = backend.list(folder) {
+                return Err(tf!(
+                    "вход выполнен, но папку {folder} прочитать не удалось: {e}",
+                    "logged in, but the folder {folder} could not be read: {e}"
                 ));
             }
             if let Backend::Ftp(ftp) = &mut backend {
@@ -1588,6 +1591,32 @@ mod tests {
     #[ignore]
     fn live_ftp_server() {
         exercise(Protocol::Ftp, 2121);
+    }
+
+    #[test]
+    #[ignore]
+    fn live_ftp_behind_nat_lists_folders() {
+        let mut profile = Profile::new("x".into());
+        profile.protocol = Protocol::Ftp;
+        profile.host = "198.51.100.7".into();
+        profile.port = 2125;
+        profile.user = "jozef".into();
+        profile.password = "secret".into();
+        let (mut backend, home) = connect_ftp(&profile).unwrap();
+        assert!(backend.list(&home).is_ok());
+        assert!(test(&profile, None).is_ok());
+    }
+
+    #[test]
+    fn internal_data_addresses_are_replaced() {
+        let at = |text: &str| text.parse::<std::net::SocketAddr>().unwrap();
+        let public = at("80.78.246.145:21");
+        assert_eq!(data_address(at("192.168.0.87:41975"), public), at("80.78.246.145:41975"));
+        assert_eq!(data_address(at("10.0.0.5:5000"), public), at("80.78.246.145:5000"));
+        assert_eq!(data_address(at("100.64.1.2:5000"), public), at("80.78.246.145:5000"));
+        assert_eq!(data_address(at("0.0.0.0:5000"), at("192.168.1.10:21")), at("192.168.1.10:5000"));
+        assert_eq!(data_address(at("192.168.1.10:5000"), at("192.168.1.11:21")), at("192.168.1.10:5000"));
+        assert_eq!(data_address(at("80.78.246.146:5000"), public), at("80.78.246.146:5000"));
     }
 
     #[test]

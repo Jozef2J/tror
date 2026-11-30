@@ -48,14 +48,39 @@ pub(super) fn tls_connector(profile: &Profile) -> Result<suppaftp::NativeTlsConn
     Ok(suppaftp::NativeTlsConnector::from(connector))
 }
 
+fn hidden(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            v4.is_private()
+                || v4.is_loopback()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || (v4.octets()[0] == 100 && (64..128).contains(&v4.octets()[1]))
+        }
+        std::net::IpAddr::V6(v6) => v6.is_loopback() || v6.is_unspecified(),
+    }
+}
+
+pub(super) fn data_address(offered: std::net::SocketAddr, control: std::net::SocketAddr) -> std::net::SocketAddr {
+    if offered.ip() != control.ip()
+        && (offered.ip().is_unspecified() || (hidden(offered.ip()) && !hidden(control.ip())))
+    {
+        std::net::SocketAddr::new(control.ip(), offered.port())
+    } else {
+        offered
+    }
+}
+
 pub(super) fn connect_ftp(profile: &Profile) -> Result<(Backend, String), String> {
-    let mut ftp = if profile.protocol == Protocol::FtpsImplicit {
+    let control;
+    let ftp = if profile.protocol == Protocol::FtpsImplicit {
         let address = profile
             .address()
             .to_socket_addrs()
             .map_err(|e| tf!("не удалось найти хост: {e}", "could not resolve the host: {e}"))?
             .next()
             .ok_or(tr!("не удалось найти хост"))?;
+        control = address;
         trace::line(
             format!(
                 "[FTPS] implicit TLS on {address}, certificate check {}",
@@ -73,6 +98,7 @@ pub(super) fn connect_ftp(profile: &Profile) -> Result<(Backend, String), String
         ftp
     } else {
         let stream = tcp(profile)?;
+        control = stream.peer_addr().map_err(|e| e.to_string())?;
         stream
             .set_read_timeout(Some(Duration::from_millis(IO_TIMEOUT_MS as u64)))
             .ok();
@@ -94,6 +120,19 @@ pub(super) fn connect_ftp(profile: &Profile) -> Result<(Backend, String), String
         ftp
     };
 
+    let mut ftp = ftp.passive_stream_builder(move |offered| {
+        let address = data_address(offered, control);
+        if address != offered {
+            trace::line(
+                tf!(
+                    "[FTP] сервер назвал для данных внутренний адрес {offered}, подключаюсь к {address}",
+                    "[FTP] the server gave an internal data address {offered}, connecting to {address}"
+                ),
+                false,
+            );
+        }
+        TcpStream::connect_timeout(&address, CONNECT_TIMEOUT).map_err(suppaftp::FtpError::ConnectionError)
+    });
     let user = if profile.user.trim().is_empty() {
         "anonymous"
     } else {
