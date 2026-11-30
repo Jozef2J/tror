@@ -70,7 +70,11 @@ fn render(ui: &mut Ui, pal: &Palette, salt: u64, node: &mut Value, out: &mut Vec
                 .corner_radius(4)
                 .inner_margin(egui::Margin::same(6))
                 .show(ui, |ui| {
-                    ui.add(egui::Label::new(RichText::new(text).monospace()).selectable(true));
+                    ui.add(
+                        egui::Label::new(RichText::new(text).monospace())
+                            .selectable(true)
+                            .wrap(),
+                    );
                 });
         }
         "button" => {

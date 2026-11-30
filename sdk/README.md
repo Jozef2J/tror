@@ -110,7 +110,7 @@ Put `plugin.json` and the built file (renamed to `plugin.wasm`) into a zip and i
   - decorations: `decorate(key, &[Decoration])`, `clear_decorations(key)` — `Decoration::highlight`, `underline`, `gutter`, with `.color("#rrggbb")` and `.message(...)` (hover text); up to 5000 per key;
   - API 2: `http`, `get`, `hosts`, `remote_list`, `remote_read`, `remote_write`, `databases`, `db_query`;
   - API 3: `http_timeout`, `git`, `exec`, `because`.
-- **`ui`** (panel elements): `column`, `row`, `heading`, `text`, `strong`, `small`, `code`, `button`, `primary`, `input`, `multiline`, `checkbox`, `select`, `list`, `progress`, `separator`, `space`, `table`, `tree`, `node`. Inputs send an event on Enter or when focus leaves with a changed value; checkboxes, selects, lists, tables and trees send events at once.
+- **`ui`** (panel elements): `column`, `row`, `heading`, `text`, `strong`, `small`, `code`, `button`, `primary`, `input`, `multiline`, `checkbox`, `select`, `list`, `progress`, `separator`, `space`, `table`, `tree`, `node`. Inputs send an event on Enter or when focus leaves with a changed value; checkboxes, selects, lists, tables and trees send events at once. Since TrorPad 0.36, a panel (and notifications) sent before `http`, `git`, `exec`, a server or a database call appears at once, so a plugin can show "Working…" while it waits.
 - **`text`:** helpers for character positions (`byte_of`, `slice`, `lines_span`, `chars`). All positions in the API are counted in characters, not bytes.
 
 ## Limits

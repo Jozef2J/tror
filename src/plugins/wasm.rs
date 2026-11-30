@@ -78,6 +78,7 @@ pub struct Outcome {
     pub sel: Option<(usize, usize)>,
     pub error: Option<String>,
     pub broken: bool,
+    pub partial: bool,
 }
 
 pub struct Snapshot {
@@ -188,9 +189,44 @@ struct Host {
     gate: Option<super::gate::Gate>,
     wake: Option<Box<dyn Fn() + Send>>,
     session: std::collections::HashSet<String>,
+    early: Option<(usize, std::sync::mpsc::Sender<Done>)>,
 }
 
 impl Host {
+    fn flush(&mut self) {
+        let Some((plugin, done)) = &self.early else {
+            return;
+        };
+        let (shown, kept): (Vec<Effect>, Vec<Effect>) = std::mem::take(&mut self.effects)
+            .into_iter()
+            .partition(|e| {
+                matches!(
+                    e,
+                    Effect::Panel(..)
+                        | Effect::ShowPanel(..)
+                        | Effect::Notify(..)
+                        | Effect::Log(..)
+                )
+            });
+        self.effects = kept;
+        if shown.is_empty() {
+            return;
+        }
+        let _ = done.send(Done {
+            plugin: *plugin,
+            doc: None,
+            outcome: Outcome {
+                effects: shown,
+                partial: true,
+                ..Outcome::default()
+            },
+            took: std::time::Duration::ZERO,
+        });
+        if let Some(wake) = &self.wake {
+            wake();
+        }
+    }
+
     fn confirm(
         &mut self,
         kind: &str,
@@ -440,6 +476,12 @@ fn request(host: &mut Host, method: &str, params: &Value) -> Result<Value, Strin
             ))
         }
     };
+    if matches!(
+        method,
+        "http" | "git" | "exec" | "remote_list" | "remote_read" | "remote_write" | "db_query"
+    ) {
+        host.flush();
+    }
     match method {
         "api" => Ok(json!(API)),
         "notify" => {
@@ -829,6 +871,7 @@ impl Loaded {
             gate: None,
             wake: None,
             session: std::collections::HashSet::new(),
+            early: None,
         };
         let mut store = Store::new(&engine, host);
         store.limiter(|host| &mut host.limits);
@@ -875,6 +918,7 @@ impl Loaded {
         gate: super::gate::Gate,
     ) {
         self.store.data_mut().gate = Some(gate);
+        self.store.data_mut().early = Some((plugin, done.clone()));
         for job in jobs {
             let started = std::time::Instant::now();
             self.store.data_mut().wake = Some(job.wake);
@@ -921,6 +965,7 @@ impl Loaded {
                 sel,
                 error,
                 broken: false,
+                partial: false,
             },
             Err(e) => {
                 effects.retain(|e| matches!(e, Effect::Log(..)));
@@ -941,6 +986,7 @@ impl Loaded {
                     sel: None,
                     error: Some(reason),
                     broken: true,
+                    partial: false,
                 }
             }
         }
@@ -1031,6 +1077,9 @@ impl Worker {
     }
 
     pub(super) fn finish(&mut self, outcome: &Outcome) {
+        if outcome.partial {
+            return;
+        }
         self.busy = self.busy.saturating_sub(1);
         if outcome.broken {
             self.broken = outcome.error.clone();
@@ -1236,6 +1285,7 @@ mod tests {
             gate: None,
             wake: None,
             session: std::collections::HashSet::new(),
+            early: None,
         }
     }
 
@@ -1266,6 +1316,25 @@ mod tests {
             }
             seen
         })
+    }
+
+    #[test]
+    fn panel_is_shown_before_a_long_request() {
+        let dir = std::env::temp_dir().join(format!("tror-early-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut host = test_host(snap("x", None), dir.clone());
+        host.manifest.permissions.push("network".into());
+        let (tx, rx) = std::sync::mpsc::channel();
+        host.early = Some((3, tx));
+        request(&mut host, "notify", &json!({"text":"Думаю…"})).unwrap();
+        request(&mut host, "replace", &json!({"start":0,"end":1,"text":"y"})).unwrap();
+        let _ = request(&mut host, "http", &json!({"url":"ftp://nowhere"}));
+        let early = rx.try_recv().unwrap();
+        assert_eq!(early.plugin, 3);
+        assert!(early.outcome.partial);
+        assert!(matches!(&early.outcome.effects[..], [Effect::Notify(text)] if text == "Думаю…"));
+        assert!(matches!(&host.effects[..], [Effect::Edit(..)]));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
