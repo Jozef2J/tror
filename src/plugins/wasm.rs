@@ -13,7 +13,7 @@ use wasmi::{
 const FUEL: u64 = 4_000_000_000;
 #[cfg(test)]
 const FUEL: u64 = 2_000_000;
-const API: u32 = 2;
+const API: u32 = 3;
 const MEMORY: usize = 512 << 20;
 #[cfg(test)]
 const FUEL_PROBE: u64 = 300_000_000;
@@ -64,6 +64,8 @@ pub struct Manifest {
     pub panels: Vec<PanelDef>,
     #[serde(default)]
     pub settings: Vec<SettingDef>,
+    #[serde(default)]
+    pub domains: Vec<String>,
 }
 
 fn default_wasm() -> String {
@@ -109,12 +111,15 @@ fn hex_color(text: &str) -> Option<[u8; 3]> {
     Some([byte(0)?, byte(2)?, byte(4)?])
 }
 
-fn http(params: &Value) -> Result<Value, String> {
+fn http(params: &Value, reveal: &dyn Fn(&str) -> String) -> Result<Value, String> {
     use std::io::Read;
-    let url = params
-        .get("url")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
+    let url = reveal(
+        params
+            .get("url")
+            .and_then(Value::as_str)
+            .unwrap_or_default(),
+    );
+    let url = url.as_str();
     if !(url.starts_with("http://") || url.starts_with("https://")) {
         return Err(tr!("адрес должен начинаться с http:// или https://").into());
     }
@@ -131,7 +136,13 @@ fn http(params: &Value) -> Result<Value, String> {
                 .build(),
         )
         .http_status_as_error(false)
-        .timeout_global(Some(std::time::Duration::from_secs(20)))
+        .timeout_global(Some(std::time::Duration::from_secs(
+            params
+                .get("timeout")
+                .and_then(Value::as_u64)
+                .unwrap_or(20)
+                .clamp(1, 600),
+        )))
         .user_agent(concat!("trorpad-plugin/", env!("CARGO_PKG_VERSION")))
         .build()
         .into();
@@ -140,14 +151,11 @@ fn http(params: &Value) -> Result<Value, String> {
         .and_then(Value::as_object)
         .map(|m| {
             m.iter()
-                .map(|(k, v)| (k.clone(), v.as_str().unwrap_or_default().to_owned()))
+                .map(|(k, v)| (k.clone(), reveal(v.as_str().unwrap_or_default())))
                 .collect()
         })
         .unwrap_or_default();
-    let body = params
-        .get("body")
-        .and_then(Value::as_str)
-        .map(str::to_owned);
+    let body = params.get("body").and_then(Value::as_str).map(reveal);
     let request = ureq::http::Request::builder()
         .method(method.as_str())
         .uri(url);
@@ -177,6 +185,165 @@ struct Host {
     manifest: Manifest,
     dir: PathBuf,
     limits: StoreLimits,
+    gate: Option<super::gate::Gate>,
+    wake: Option<Box<dyn Fn() + Send>>,
+    session: std::collections::HashSet<String>,
+}
+
+impl Host {
+    fn confirm(
+        &mut self,
+        kind: &str,
+        title: String,
+        detail: String,
+        reason: String,
+    ) -> Result<(), String> {
+        if self.session.contains(kind) {
+            return Ok(());
+        }
+        let gate = self
+            .gate
+            .clone()
+            .ok_or(tr!("подтверждение сейчас недоступно"))?;
+        let question = super::gate::Question::Action {
+            kind: kind.to_owned(),
+            title,
+            detail,
+            reason,
+        };
+        match gate.ask(&self.manifest.name, question, self.wake.as_deref()) {
+            super::gate::Verdict::Allow => Ok(()),
+            super::gate::Verdict::Session => {
+                self.session.insert(kind.to_owned());
+                Ok(())
+            }
+            super::gate::Verdict::Deny => Err(tr!("отклонено пользователем").into()),
+        }
+    }
+
+    fn reach(&mut self, url: &str) -> Result<(), String> {
+        if !(url.starts_with("http://") || url.starts_with("https://")) {
+            return Err(tr!("адрес должен начинаться с http:// или https://").into());
+        }
+        let domain = super::gate::domain_of(url).ok_or(tr!("неверный адрес"))?;
+        if self
+            .manifest
+            .domains
+            .iter()
+            .any(|p| super::gate::matches(p, &domain))
+        {
+            return Ok(());
+        }
+        let path = self.dir.join("grants.json");
+        let mut grants = storage_load(&path);
+        match grants.get(&domain).and_then(Value::as_bool) {
+            Some(true) => return Ok(()),
+            Some(false) => {
+                return Err(tf!(
+                    "доступ к {domain} запрещён в «Управлении плагинами»",
+                    "access to {domain} is denied in Plugin manager"
+                ));
+            }
+            None => {}
+        }
+        let gate = self
+            .gate
+            .clone()
+            .ok_or(tr!("подтверждение сейчас недоступно"))?;
+        let verdict = gate.ask(
+            &self.manifest.name,
+            super::gate::Question::Domain(domain.clone()),
+            self.wake.as_deref(),
+        );
+        let allowed = verdict != super::gate::Verdict::Deny;
+        grants.insert(domain.clone(), json!(allowed));
+        let text = serde_json::to_string_pretty(&grants).map_err(|e| e.to_string())?;
+        std::fs::write(&path, text).map_err(|e| e.to_string())?;
+        if allowed {
+            Ok(())
+        } else {
+            Err(tf!(
+                "доступ к {domain} отклонён",
+                "access to {domain} was denied"
+            ))
+        }
+    }
+
+    fn reveal(&self, text: &str) -> String {
+        let mut out = String::new();
+        let mut rest = text;
+        while let Some(start) = rest.find("{secret:") {
+            out.push_str(&rest[..start]);
+            let after = &rest[start + 8..];
+            let Some(end) = after.find('}') else {
+                out.push_str(&rest[start..]);
+                return out;
+            };
+            let key = &after[..end];
+            if self
+                .manifest
+                .settings
+                .iter()
+                .any(|d| d.key == key && d.kind == "secret")
+            {
+                out.push_str(&secret_get(&self.dir, &self.manifest.id, key).unwrap_or_default());
+            } else {
+                out.push_str(&rest[start..start + 8 + end + 1]);
+            }
+            rest = &after[end + 1..];
+        }
+        out.push_str(rest);
+        out
+    }
+}
+
+pub fn grants(dir: &Path) -> Vec<(String, bool)> {
+    storage_load(&dir.join("grants.json"))
+        .into_iter()
+        .filter_map(|(domain, v)| v.as_bool().map(|allowed| (domain, allowed)))
+        .collect()
+}
+
+pub fn forget_grant(dir: &Path, domain: &str) {
+    let path = dir.join("grants.json");
+    let mut map = storage_load(&path);
+    if map.remove(domain).is_some()
+        && let Ok(text) = serde_json::to_string_pretty(&map)
+    {
+        let _ = std::fs::write(path, text);
+    }
+}
+
+fn secret_account(id: &str, key: &str) -> String {
+    format!("plugin.{id}.{key}")
+}
+
+fn secret_get(dir: &Path, id: &str, key: &str) -> Option<String> {
+    if crate::remote::vault::in_file() {
+        storage_load(&dir.join("secrets.json"))
+            .get(key)
+            .and_then(Value::as_str)
+            .and_then(crate::remote::masked::reveal)
+    } else {
+        crate::remote::vault::secret(&secret_account(id, key))
+            .ok()
+            .flatten()
+    }
+}
+
+fn secret_set(dir: &Path, id: &str, key: &str, value: Option<&str>) -> Result<(), String> {
+    if crate::remote::vault::in_file() {
+        let path = dir.join("secrets.json");
+        let mut map = storage_load(&path);
+        match value {
+            Some(value) => map.insert(key.to_owned(), json!(crate::remote::masked::hide(value))),
+            None => map.remove(key),
+        };
+        let text = serde_json::to_string_pretty(&map).map_err(|e| e.to_string())?;
+        std::fs::write(path, text).map_err(|e| e.to_string())
+    } else {
+        crate::remote::vault::set_secret(&secret_account(id, key), value)
+    }
 }
 
 pub struct Loaded {
@@ -324,6 +491,17 @@ fn request(host: &mut Host, method: &str, params: &Value) -> Result<Value, Strin
             });
             Ok(Value::Null)
         }
+        "setting"
+            if host
+                .manifest
+                .settings
+                .iter()
+                .any(|d| d.key == s("key") && d.kind == "secret") =>
+        {
+            Ok(json!(
+                secret_get(&host.dir, &host.manifest.id, &s("key")).is_some_and(|v| !v.is_empty())
+            ))
+        }
         "setting" => settings_of(&host.dir, &host.manifest)
             .get(&s("key"))
             .cloned()
@@ -350,7 +528,75 @@ fn request(host: &mut Host, method: &str, params: &Value) -> Result<Value, Strin
         }
         "http" => {
             allowed(host, "network")?;
-            http(params)
+            host.reach(&s("url"))?;
+            http(params, &|text| host.reveal(text))
+        }
+        "git" => {
+            allowed(host, "git")?;
+            let root = host
+                .snap
+                .as_ref()
+                .and_then(|s| s.root.clone())
+                .ok_or(tr!("нет открытой папки проекта"))?;
+            let args: Vec<String> = params
+                .get("args")
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .map(|v| v.as_str().unwrap_or_default().to_owned())
+                        .collect()
+                })
+                .unwrap_or_default();
+            if super::gate::git_risky(&args)? {
+                host.confirm(
+                    "git",
+                    format!("git {}", args.join(" ")),
+                    root.display().to_string(),
+                    s("reason"),
+                )?;
+            }
+            super::gate::git(&root, &args).map_err(|e| {
+                if e == "git-not-found" {
+                    tr!("Git не установлен. Как установить: https://jozef2j.github.io/tror/ru/#git")
+                        .to_owned()
+                } else {
+                    e
+                }
+            })
+        }
+        "exec" => {
+            allowed(host, "console")?;
+            let target = s("target");
+            let command = s("command");
+            let local = target.is_empty() || target == "local";
+            let place = if local {
+                tr!("этот компьютер").to_owned()
+            } else {
+                target.clone()
+            };
+            host.confirm(
+                &format!("exec:{place}"),
+                place.clone(),
+                command.clone(),
+                s("reason"),
+            )?;
+            if local {
+                let root = host.snap.as_ref().and_then(|s| s.root.clone());
+                super::gate::shell(root.as_deref(), &command)
+            } else {
+                let store = store();
+                let (profile, known) = store.host_with_key(&target).ok_or_else(|| {
+                    tf!(
+                        "профиль «{target}» не найден",
+                        "profile \"{target}\" not found"
+                    )
+                })?;
+                crate::remote::one_shot(
+                    &profile,
+                    known.as_deref(),
+                    crate::remote::OneShot::Exec(command),
+                )
+            }
         }
         "hosts" | "databases" => {
             allowed(host, if method == "hosts" { "hosts" } else { "db" })?;
@@ -381,13 +627,34 @@ fn request(host: &mut Host, method: &str, params: &Value) -> Result<Value, Strin
             let op = match method {
                 "remote_list" => crate::remote::OneShot::List(s("path")),
                 "remote_read" => crate::remote::OneShot::Read(s("path")),
-                _ => crate::remote::OneShot::Write(s("path"), s("text").into_bytes()),
+                _ => {
+                    let text = s("text");
+                    host.confirm(
+                        &format!("write:{name}"),
+                        name.clone(),
+                        tf!(
+                            "Записать {} ({} байт)",
+                            "Write {} ({} bytes)",
+                            s("path"),
+                            text.len()
+                        ),
+                        s("reason"),
+                    )?;
+                    crate::remote::OneShot::Write(s("path"), text.into_bytes())
+                }
             };
             crate::remote::one_shot(&profile, known.as_deref(), op)
         }
         "db_query" => {
             allowed(host, "db")?;
-            crate::db::one_shot(&store(), &s("profile"), &s("sql"))
+            let profile = s("profile");
+            host.confirm(
+                &format!("db:{profile}"),
+                profile.clone(),
+                s("sql"),
+                s("reason"),
+            )?;
+            crate::db::one_shot(&store(), &profile, &s("sql"))
         }
         "decorate" => {
             let snap = host.snap.as_ref().ok_or(tr!("нет открытого файла"))?;
@@ -572,6 +839,9 @@ impl Loaded {
             manifest: manifest.clone(),
             dir: dir.clone(),
             limits: StoreLimitsBuilder::new().memory_size(MEMORY).build(),
+            gate: None,
+            wake: None,
+            session: std::collections::HashSet::new(),
         };
         let mut store = Store::new(&engine, host);
         store.limiter(|host| &mut host.limits);
@@ -608,6 +878,34 @@ impl Loaded {
             handle,
             broken: None,
         })
+    }
+
+    fn serve(
+        mut self,
+        plugin: usize,
+        jobs: std::sync::mpsc::Receiver<Job>,
+        done: std::sync::mpsc::Sender<Done>,
+        gate: super::gate::Gate,
+    ) {
+        self.store.data_mut().gate = Some(gate);
+        for job in jobs {
+            let started = std::time::Instant::now();
+            self.store.data_mut().wake = Some(job.wake);
+            let outcome = self.send(&job.message, job.snap);
+            let wake = self.store.data_mut().wake.take();
+            let sent = done.send(Done {
+                plugin,
+                doc: job.doc,
+                outcome,
+                took: started.elapsed(),
+            });
+            if let Some(wake) = wake {
+                wake();
+            }
+            if sent.is_err() {
+                break;
+            }
+        }
     }
 
     pub fn send(&mut self, message: &Value, snap: Option<Snapshot>) -> Outcome {
@@ -718,28 +1016,14 @@ pub struct Worker {
 impl Worker {
     pub(super) fn spawn(
         plugin: usize,
-        mut loaded: Loaded,
+        loaded: Loaded,
         done: std::sync::mpsc::Sender<Done>,
+        gate: super::gate::Gate,
     ) -> Self {
         let (tx, rx) = std::sync::mpsc::channel::<Job>();
         let manifest = loaded.manifest.clone();
         let dir = loaded.dir.clone();
-        std::thread::spawn(move || {
-            for job in rx {
-                let started = std::time::Instant::now();
-                let outcome = loaded.send(&job.message, job.snap);
-                let sent = done.send(Done {
-                    plugin,
-                    doc: job.doc,
-                    outcome,
-                    took: started.elapsed(),
-                });
-                (job.wake)();
-                if sent.is_err() {
-                    break;
-                }
-            }
-        });
+        std::thread::spawn(move || loaded.serve(plugin, rx, done, gate));
         Self {
             manifest,
             dir,
@@ -802,11 +1086,25 @@ impl Worker {
     }
 
     pub fn settings(&self) -> serde_json::Map<String, Value> {
-        settings_of(&self.dir, &self.manifest)
+        let mut values = settings_of(&self.dir, &self.manifest);
+        for def in self.manifest.settings.iter().filter(|d| d.kind == "secret") {
+            let stored =
+                secret_get(&self.dir, &self.manifest.id, &def.key).is_some_and(|v| !v.is_empty());
+            values.insert(def.key.clone(), json!({"stored": stored}));
+        }
+        values
     }
 
     pub fn save_settings(&self, values: &serde_json::Map<String, Value>) -> Result<(), String> {
-        save_settings(&self.dir, values)
+        let mut plain = values.clone();
+        for def in self.manifest.settings.iter().filter(|d| d.kind == "secret") {
+            if let Some(Value::String(text)) = plain.remove(&def.key)
+                && !text.is_empty()
+            {
+                secret_set(&self.dir, &self.manifest.id, &def.key, Some(&text))?;
+            }
+        }
+        save_settings(&self.dir, &plain)
     }
 }
 
@@ -922,6 +1220,7 @@ mod tests {
             commands: Vec::new(),
             panels: Vec::new(),
             settings: Vec::new(),
+            domains: Vec::new(),
         };
         let bytes = wat::parse_str(ECHO).unwrap();
         let dir = std::env::temp_dir();
@@ -947,7 +1246,171 @@ mod tests {
             manifest,
             dir,
             limits: StoreLimits::default(),
+            gate: None,
+            wake: None,
+            session: std::collections::HashSet::new(),
         }
+    }
+
+    fn answering(
+        host: &mut Host,
+        verdicts: Vec<super::super::gate::Verdict>,
+    ) -> std::thread::JoinHandle<Vec<String>> {
+        let (gate, asks) = super::super::gate::Gate::new();
+        host.gate = Some(gate);
+        std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            for verdict in verdicts {
+                let Ok(ask) = asks.recv_timeout(std::time::Duration::from_secs(10)) else {
+                    break;
+                };
+                seen.push(match &ask.question {
+                    super::super::gate::Question::Action {
+                        kind,
+                        detail,
+                        reason,
+                        ..
+                    } => {
+                        format!("{kind}|{detail}|{reason}")
+                    }
+                    super::super::gate::Question::Domain(domain) => format!("domain|{domain}"),
+                });
+                ask.answer(verdict);
+            }
+            seen
+        })
+    }
+
+    #[test]
+    fn commands_run_only_after_confirmation() {
+        use super::super::gate::Verdict;
+        let dir = std::env::temp_dir().join(format!("tror-exec-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut host = test_host(snap("x", Some(dir.clone())), dir.clone());
+        host.manifest.permissions.push("console".into());
+        let asked = answering(&mut host, vec![Verdict::Deny, Verdict::Session]);
+        let denied = request(
+            &mut host,
+            "exec",
+            &json!({"command":"echo one","reason":"проверка"}),
+        );
+        assert!(denied.unwrap_err().contains("отклонено"));
+        let out = request(&mut host, "exec", &json!({"command":"echo two"})).unwrap();
+        assert_eq!(out["stdout"].as_str().unwrap().trim(), "two");
+        let again = request(&mut host, "exec", &json!({"command":"echo three"})).unwrap();
+        assert_eq!(again["stdout"].as_str().unwrap().trim(), "three");
+        let seen = asked.join().unwrap();
+        assert_eq!(seen.len(), 2);
+        assert!(seen[0].ends_with("|echo one|проверка"), "{seen:?}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn git_reads_freely_and_asks_before_changes() {
+        use super::super::gate::Verdict;
+        let dir = std::env::temp_dir().join(format!("tror-git-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let init = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&dir)
+            .status();
+        if !init.is_ok_and(|s| s.success()) {
+            return;
+        }
+        std::fs::write(dir.join("a.txt"), "a").unwrap();
+        let mut host = test_host(snap("x", Some(dir.clone())), dir.clone());
+        host.manifest.permissions.push("git".into());
+        let asked = answering(&mut host, vec![Verdict::Allow]);
+        let status = request(&mut host, "git", &json!({"args":["status","--porcelain"]})).unwrap();
+        assert!(status["stdout"].as_str().unwrap().contains("a.txt"));
+        request(&mut host, "git", &json!({"args":["add","a.txt"]})).unwrap();
+        let commit = request(
+            &mut host,
+            "git",
+            &json!({"args":["-c","user.name=x","commit","-m","first"]}),
+        );
+        assert!(commit.is_err());
+        let commit = request(
+            &mut host,
+            "git",
+            &json!({"args":["commit","-m","first","--author","T <t@t>"],"reason":"сохранить"}),
+        )
+        .unwrap();
+        assert!(commit.get("code").is_some());
+        let seen = asked.join().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert!(seen[0].starts_with("git|"), "{seen:?}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn network_asks_for_new_addresses_and_fills_in_secrets() {
+        use super::super::gate::Verdict;
+        use std::io::{Read, Write};
+        let _guard = crate::remote::vault::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buffer = [0u8; 4096];
+            let read = stream.read(&mut buffer).unwrap();
+            let request = String::from_utf8_lossy(&buffer[..read]).into_owned();
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                .unwrap();
+            request
+        });
+        let dir = std::env::temp_dir().join(format!("tror-net-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut host = test_host(snap("x", None), dir.clone());
+        host.manifest.permissions.push("network".into());
+        host.manifest.settings.push(
+            serde_json::from_value(json!({"key":"token","title":"Токен","type":"secret"})).unwrap(),
+        );
+        secret_set(&dir, &host.manifest.id, "token", Some("s3cret")).unwrap();
+        assert_eq!(
+            request(&mut host, "setting", &json!({"key":"token"})).unwrap(),
+            json!(true)
+        );
+        let asked = answering(&mut host, vec![Verdict::Deny, Verdict::Allow]);
+        let url = format!("http://127.0.0.1:{port}/x");
+        let other = "http://localhost:9/y";
+        assert!(request(&mut host, "http", &json!({"url": other})).is_err());
+        assert!(
+            request(&mut host, "http", &json!({"url": other}))
+                .unwrap_err()
+                .contains("запрещён")
+        );
+        let reply = request(
+            &mut host,
+            "http",
+            &json!({"url": url, "headers": {"Authorization": "Bearer {secret:token}", "X-Other": "{secret:nope}"}}),
+        )
+        .unwrap();
+        assert_eq!(reply["body"], "ok");
+        let seen = asked.join().unwrap();
+        assert_eq!(
+            seen,
+            vec!["domain|localhost".to_owned(), "domain|127.0.0.1".to_owned()]
+        );
+        let sent = server.join().unwrap().to_ascii_lowercase();
+        assert!(sent.contains("authorization: bearer s3cret"), "{sent}");
+        assert!(sent.contains("x-other: {secret:nope}"), "{sent}");
+        assert_eq!(
+            grants(&dir),
+            vec![
+                ("127.0.0.1".to_owned(), true),
+                ("localhost".to_owned(), false)
+            ]
+        );
+        forget_grant(&dir, "localhost");
+        assert_eq!(grants(&dir).len(), 1);
+        let _ = secret_set(&dir, &host.manifest.id, "token", None);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     fn snap(text: &str, root: Option<PathBuf>) -> Snapshot {
@@ -1117,7 +1580,7 @@ mod tests {
     #[test]
     fn worker_runs_jobs_in_background() {
         let (tx, rx) = std::sync::mpsc::channel();
-        let mut worker = Worker::spawn(3, plugin(), tx);
+        let mut worker = Worker::spawn(3, plugin(), tx, super::super::gate::Gate::new().0);
         let woke = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let flag = woke.clone();
         worker.run(Job {

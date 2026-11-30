@@ -1,3 +1,4 @@
+pub mod gate;
 pub mod wasm;
 
 use std::io::{Read, Write};
@@ -58,22 +59,40 @@ events   — события: "saved" (файл сохранён), "opened" (фа
            "changed" (через 0,4 с после последней правки, один раз
            на версию), "activeChanged" (сменилась активная вкладка).
 panels   — панели плагина; dock: "left", "bottom" или "center".
-settings — настройки (type: "text", "bool", "number", "choice"),
-           окно «Настройки…» в меню плагина.
+settings — настройки (type: "text", "bool", "number", "choice",
+           "secret"), окно «Настройки…» в меню плагина. Значение
+           "secret" (токен, ключ API) хранится в хранилище паролей ОС,
+           плагин его не получает: setting вернёт только true/false,
+           а в http вместо {secret:ключ} TrorPad сам подставит значение.
+domains  — адреса для http, например ["api.github.com", "*.gitlab.com"].
+           К остальным адресам плагин обратится только после вопроса
+           пользователю; ответ запоминается.
 
 permissions — разрешения:
   без разрешений — текст и выделение активного документа, панели,
            окна ввода, уведомления, собственное хранилище плагина;
   "fs"      — read_file, write_file: файлы только внутри папки проекта,
            выход за неё (в том числе по ссылкам) запрещён;
-  "network" — http, get: только http и https, ожидание до 20 с,
-           ответ до 10 МБ, коды 4xx/5xx возвращаются как обычный ответ;
+  "network" — http, get, http_timeout: только http и https, ожидание
+           до 20 с (http_timeout — до 600 с), ответ до 10 МБ, коды
+           4xx/5xx возвращаются как обычный ответ;
   "hosts"   — hosts, remote_list, remote_read, remote_write: профили
            серверов (имя, протокол, адрес, папка); подключается сам
            TrorPad с паролем из хранилища ОС, неизвестный ключ SFTP
-           отклоняется;
-  "db"      — databases, db_query: SQL к сохранённым профилям баз,
-           ответ {columns, rows, affected, truncated}.
+           отклоняется; remote_write — с подтверждением пользователя;
+  "db"      — databases, db_query: SQL к сохранённым профилям баз
+           с подтверждением пользователя, ответ
+           {columns, rows, affected, truncated};
+  "git"     — git(["status"]) и другие команды Git в папке проекта
+           (нужен установленный Git). Чтение — без вопросов; commit,
+           push, pull, merge и другие изменения — с подтверждением;
+  "console" — exec("local" или имя хоста, команда): команда на этом
+           компьютере или на хосте по SSH, всегда с подтверждением,
+           ответ {code, stdout, stderr}.
+
+Подтверждение показывает сам TrorPad: что именно будет сделано
+и зачем. Причину плагин задаёт перед вызовом: host::because("…").
+Пользователь может разрешить один раз, до конца сеанса или отклонить.
 
 Плагин пишется на Rust с библиотекой trorpad-plugin:
 
@@ -248,6 +267,7 @@ pub struct Plugins {
     pub running: usize,
     tx: Sender<Finished>,
     rx: Receiver<Finished>,
+    asks: Receiver<gate::Ask>,
 }
 
 pub fn load(dir: &Path) -> (Vec<Plugin>, Vec<String>) {
@@ -414,6 +434,7 @@ impl Plugins {
             running: 0,
             tx,
             rx,
+            asks: channel().1,
         };
         plugins.reload();
         plugins
@@ -428,13 +449,17 @@ impl Plugins {
             .unwrap_or_default();
         errors.extend(wasm_errors);
         let (done_tx, done_rx) = channel();
+        let (gate, asks) = gate::Gate::new();
         self.list = list;
         self.wasm = wasm
             .into_iter()
             .enumerate()
-            .map(|(i, loaded)| crate::plugins::wasm::Worker::spawn(i, loaded, done_tx.clone()))
+            .map(|(i, loaded)| {
+                crate::plugins::wasm::Worker::spawn(i, loaded, done_tx.clone(), gate.clone())
+            })
             .collect();
         self.done = done_rx;
+        self.asks = asks;
         self.errors = errors;
         for worker in &self.wasm {
             crate::system::trace::line(format!("[plugin] {}", worker.describe()), false);
@@ -506,7 +531,12 @@ impl Plugins {
                 manifest.wasm
             ));
         }
-        for keep in ["storage.json", "settings.json"] {
+        for keep in [
+            "storage.json",
+            "settings.json",
+            "grants.json",
+            "secrets.json",
+        ] {
             let old = target.join(keep);
             if old.is_file() {
                 let _ = std::fs::copy(&old, staging.join(keep));
@@ -548,6 +578,10 @@ impl Plugins {
         if let Some(worker) = self.wasm.get_mut(index) {
             worker.run(job);
         }
+    }
+
+    pub fn next_ask(&mut self) -> Option<gate::Ask> {
+        self.asks.try_recv().ok()
     }
 
     pub fn enabled(&self, id: &str) -> bool {

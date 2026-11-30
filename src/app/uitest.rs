@@ -511,3 +511,46 @@ fn ui_log_selection_survives_wheel_scroll() {
         .unwrap_or_default();
     assert!(copied.lines().count() > 3, "{copied:?}");
 }
+
+#[test]
+#[ignore]
+fn ui_plugin_confirmation_shows_action_and_returns_answer() {
+    use crate::plugins::gate::{Gate, Question, Verdict};
+    sandbox("ask");
+    let mut harness = app();
+    let (gate, asks) = Gate::new();
+    let waiting = std::thread::spawn(move || {
+        gate.ask(
+            "Git",
+            Question::Action {
+                kind: "db:shop".into(),
+                title: "shop".into(),
+                detail: "UPDATE b_catalog_price SET PRICE = 100 WHERE ID = 7".into(),
+                reason: "исправить цену".into(),
+            },
+            None,
+        )
+    });
+    let ask = asks.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+    harness.state_mut().plugin_ask = Some(ask);
+    harness.run_steps(3);
+    harness.get_by_label_contains("Плагин «Git» просит разрешения");
+    harness.get_by_label_contains("Запрос к базе «shop»");
+    harness.get_by_label_contains("UPDATE b_catalog_price");
+    harness.get_by_label_contains("Зачем: исправить цену");
+    harness.get_by_label("Разрешить до конца сеанса").click();
+    harness.run_steps(3);
+    assert_eq!(waiting.join().unwrap(), Verdict::Session);
+    assert!(harness.state().plugin_ask.is_none());
+    let (gate, asks) = Gate::new();
+    let waiting = std::thread::spawn(move || {
+        gate.ask("Git", Question::Domain("api.github.com".into()), None)
+    });
+    let ask = asks.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+    harness.state_mut().plugin_ask = Some(ask);
+    harness.run_steps(3);
+    harness.get_by_label_contains("api.github.com");
+    harness.key_press(egui::Key::Escape);
+    harness.run_steps(3);
+    assert_eq!(waiting.join().unwrap(), Verdict::Deny);
+}

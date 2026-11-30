@@ -599,6 +599,30 @@ impl TrorApp {
                                                 *value = json!(n);
                                             }
                                         }
+                                        "secret" => {
+                                            let stored = value
+                                                .get("stored")
+                                                .and_then(Value::as_bool)
+                                                .unwrap_or(false);
+                                            let mut text =
+                                                value.as_str().unwrap_or_default().to_owned();
+                                            let hint = if stored {
+                                                tr!("сохранено, введите новое для замены")
+                                            } else {
+                                                ""
+                                            };
+                                            if ui
+                                                .add(
+                                                    TextEdit::singleline(&mut text)
+                                                        .password(true)
+                                                        .hint_text(hint)
+                                                        .desired_width(200.0),
+                                                )
+                                                .changed()
+                                            {
+                                                *value = json!(text);
+                                            }
+                                        }
                                         "choice" => {
                                             let current =
                                                 value.as_str().unwrap_or_default().to_owned();
@@ -699,6 +723,111 @@ impl TrorApp {
             }
             None if done || modal.should_close() => self.focus_editor = true,
             None => self.plugin_dialog = Some(dialog),
+        }
+    }
+
+    pub(in crate::app) fn plugin_ask_modal(&mut self, ctx: &egui::Context, pal: &Palette) {
+        use crate::plugins::gate::{Question, Verdict};
+        if self.plugin_ask.is_none() {
+            self.plugin_ask = self.plugins.next_ask();
+        }
+        let Some(ask) = &self.plugin_ask else {
+            return;
+        };
+        let mut verdict = None;
+        let modal = super::super::dialog(("tror_plugin_ask", &ask.plugin), pal).show(ctx, |ui| {
+            ui.set_width(460.0);
+            let header = tf!(
+                "Плагин «{}» просит разрешения",
+                "Plugin \"{}\" asks for permission",
+                ask.plugin
+            );
+            if window_header(ui, pal, &header, true) {
+                verdict = Some(Verdict::Deny);
+            }
+            match &ask.question {
+                Question::Action {
+                    kind,
+                    title,
+                    detail,
+                    reason,
+                } => {
+                    let (what, place) = kind.split_once(':').unwrap_or((kind.as_str(), ""));
+                    let label = match what {
+                        "git" => tr!("Команда Git").to_owned(),
+                        "db" => tf!("Запрос к базе «{place}»", "Query to database \"{place}\""),
+                        "write" => tf!("Запись на хост «{place}»", "Writing to host \"{place}\""),
+                        _ => tf!("Выполнить команду: {place}", "Run a command: {place}"),
+                    };
+                    ui.label(RichText::new(label).color(pal.subtext));
+                    if title != place {
+                        ui.add_space(4.0);
+                        ui.label(RichText::new(title).strong());
+                    }
+                    ui.add_space(6.0);
+                    egui::Frame::new()
+                        .fill(pal.crust)
+                        .inner_margin(8.0)
+                        .corner_radius(4.0)
+                        .show(ui, |ui| {
+                            ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
+                                ui.add(
+                                    egui::Label::new(RichText::new(detail).monospace())
+                                        .selectable(true)
+                                        .wrap(),
+                                );
+                            });
+                        });
+                    if !reason.is_empty() {
+                        ui.add_space(6.0);
+                        ui.label(tf!("Зачем: {reason}", "Why: {reason}"));
+                    }
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        if dialog_button(ui, pal, tr!("Разрешить"), true) {
+                            verdict = Some(Verdict::Allow);
+                        }
+                        if dialog_button(ui, pal, tr!("Разрешить до конца сеанса"), false) {
+                            verdict = Some(Verdict::Session);
+                        }
+                        if dialog_button(ui, pal, tr!("Отклонить"), false) {
+                            verdict = Some(Verdict::Deny);
+                        }
+                    });
+                }
+                Question::Domain(domain) => {
+                    ui.label(tf!(
+                        "Плагин хочет обращаться к {domain}.",
+                        "The plugin wants to connect to {domain}."
+                    ));
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(tr!(
+                            "Ответ запомнится. Изменить его можно в «Управлении плагинами»."
+                        ))
+                        .small()
+                        .color(pal.subtext),
+                    );
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        if dialog_button(ui, pal, tr!("Разрешить"), true) {
+                            verdict = Some(Verdict::Allow);
+                        }
+                        if dialog_button(ui, pal, tr!("Запретить"), false) {
+                            verdict = Some(Verdict::Deny);
+                        }
+                    });
+                }
+            }
+        });
+        if verdict.is_none() && (modal.should_close() || ctx.input(|i| i.key_pressed(Key::Escape))) {
+            verdict = Some(Verdict::Deny);
+        }
+        if let Some(verdict) = verdict
+            && let Some(ask) = self.plugin_ask.take()
+        {
+            ask.answer(verdict);
+            self.focus_editor = true;
         }
     }
 }

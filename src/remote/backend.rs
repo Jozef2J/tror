@@ -465,20 +465,10 @@ impl Backend {
     }
 
     pub(super) fn exec(&mut self, command: &str, what: &str) -> Result<(), String> {
-        let Backend::Sftp { session, .. } = self else {
-            return Err(tf!("{what}: доступно только по SFTP", "{what}: available over SFTP only"));
-        };
-        let mut channel = session.channel_session().map_err(|e| e.to_string())?;
-        channel.exec(command).map_err(|e| e.to_string())?;
-        let _ = channel.send_eof();
-        let mut out = String::new();
-        let _ = channel.read_to_string(&mut out);
-        let mut err = String::new();
-        let _ = channel.stderr().read_to_string(&mut err);
-        let _ = channel.wait_close();
-        match channel.exit_status() {
-            Ok(0) => Ok(()),
-            Ok(code) => {
+        let (code, _, err) = self.run(command, what)?;
+        match code {
+            0 => Ok(()),
+            code => {
                 let text = err.trim();
                 Err(if text.is_empty() {
                     tf!("код завершения {code}", "exit code {code}")
@@ -486,8 +476,25 @@ impl Backend {
                     text.to_owned()
                 })
             }
-            Err(e) => Err(e.to_string()),
         }
+    }
+
+    pub(super) fn run(&mut self, command: &str, what: &str) -> Result<(i32, String, String), String> {
+        let Backend::Sftp { session, .. } = self else {
+            return Err(tf!("{what}: доступно только по SFTP", "{what}: available over SFTP only"));
+        };
+        let mut channel = session.channel_session().map_err(|e| e.to_string())?;
+        channel.exec(command).map_err(|e| e.to_string())?;
+        let _ = channel.send_eof();
+        let out = drain(&mut channel);
+        let err = drain(&mut channel.stderr());
+        let _ = channel.wait_close();
+        let code = channel.exit_status().map_err(|e| e.to_string())?;
+        Ok((
+            code,
+            String::from_utf8_lossy(&out).into_owned(),
+            String::from_utf8_lossy(&err).into_owned(),
+        ))
     }
 
     pub(super) fn touch(&mut self, path: &str, mtime: u64) -> Result<(), String> {
@@ -565,4 +572,17 @@ pub(super) fn ftp_mode(file: &suppaftp::list::File) -> Option<u32> {
             | file.can_execute(who) as u32
     };
     Some(bits(Who::Owner) << 6 | bits(Who::Group) << 3 | bits(Who::Others))
+}
+
+fn drain(reader: &mut impl Read) -> Vec<u8> {
+    let mut kept = Vec::new();
+    let mut buffer = [0u8; 16384];
+    while let Ok(read) = reader.read(&mut buffer) {
+        if read == 0 {
+            break;
+        }
+        let room = (1usize << 20).saturating_sub(kept.len());
+        kept.extend_from_slice(&buffer[..read.min(room)]);
+    }
+    kept
 }

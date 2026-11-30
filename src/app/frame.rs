@@ -698,6 +698,7 @@ impl eframe::App for TrorApp {
         self.goto_modal(&ctx, &pal);
         self.jump_modal(&ctx, &pal, &mut actions);
         self.plugin_modal(&ctx, &pal);
+        self.plugin_ask_modal(&ctx, &pal);
         self.plugin_manager(&ctx, &pal);
         self.macro_modal(&ctx, &pal);
         self.rename_modal(&ctx, &pal);

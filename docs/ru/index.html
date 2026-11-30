@@ -46,6 +46,7 @@
       <li><a href="#editor">Редактор</a></li>
       <li><a href="#keys">Горячие клавиши</a></li>
       <li><a href="#plugins">Плагины</a></li>
+      <li><a href="#git">Установка Git</a></li>
       <li><a href="#data">Настройки, обновления и приватность</a></li>
     </ol>
   </aside>
@@ -176,6 +177,18 @@ brew install trorpad           # Linux</code></pre>
       <h2>Плагины</h2>
       <p>Плагины пишутся на Rust и собираются в WebAssembly. Плагин работает в песочнице и получает только те разрешения, которые запросил и которые вы приняли при установке: файлы проекта, сеть, профили серверов или базы данных. Пароли плагинам не передаются никогда.</p>
       <p>Установка — <b>Плагины → Управление плагинами… → Установить из zip…</b>. Чтобы написать свой, начните с <a href="https://github.com/Jozef2J/tror/blob/main/sdk/README.md">описания SDK</a> (на английском) и <a href="https://github.com/Jozef2J/tror/tree/main/sdk/examples/text-tools">примера text-tools</a>. Краткая справка на русском лежит в папке плагинов: <b>Плагины → Открыть папку плагинов</b>.</p>
+      <p>Прежде чем плагин запишет файл на сервер, выполнит запрос к базе, запустит команду или изменит репозиторий Git, TrorPad показывает, что именно будет сделано, и ждёт ответа: <b>Разрешить</b>, <b>Разрешить до конца сеанса</b> или <b>Отклонить</b>. В интернет плагин обращается только по адресам из своего описания; про любой другой адрес TrorPad один раз спросит вас.</p>
+    </section>
+
+    <section id="git">
+      <h2>Установка Git</h2>
+      <p>Плагины для работы с Git используют Git, установленный на компьютере, — с вашими настройками и входом. Если TrorPad пишет, что Git не установлен:</p>
+      <ul>
+        <li><b>Windows:</b> выполните в терминале <code>winget install Git.Git</code> или скачайте установщик с <a href="https://git-scm.com/download/win">git-scm.com</a>. После установки перезапустите TrorPad.</li>
+        <li><b>macOS:</b> выполните <code>xcode-select --install</code> или <code>brew install git</code>, если у вас есть Homebrew.</li>
+        <li><b>Linux:</b> установите пакет <code>git</code>, например <code>sudo apt install git</code> или <code>sudo dnf install git</code>.</li>
+      </ul>
+      <p>Проверить: <code>git --version</code>. Чтобы отправлять изменения на GitHub или GitLab, один раз войдите так, как попросит Git (на Windows установщик Git добавляет окно входа).</p>
     </section>
 
     <section id="data">

@@ -275,6 +275,7 @@ pub struct TrorApp {
     goto: Option<String>,
     jump: jump::Jump,
     plugin_dialog: Option<plugins::PluginDialog>,
+    plugin_ask: Option<crate::plugins::gate::Ask>,
     plugin_panels: std::collections::HashMap<u64, plugins::PluginPanel>,
     find_files: crate::remote::findfiles::FindFiles,
     find_out: Option<crate::remote::findfiles::Out>,
@@ -392,6 +393,7 @@ impl TrorApp {
             goto: None,
             jump: Default::default(),
             plugin_dialog: None,
+            plugin_ask: None,
             plugin_panels: Default::default(),
             find_files: Default::default(),
             find_out: None,
@@ -536,6 +538,7 @@ impl TrorApp {
         self.goto.is_some()
             || self.jump.open
             || self.plugin_dialog.is_some()
+            || self.plugin_ask.is_some()
             || self.macro_dialog.is_some()
             || self.rename.is_some()
             || self.confirm.is_some()

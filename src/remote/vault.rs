@@ -34,7 +34,7 @@ pub fn read() -> Result<BTreeMap<String, String>, String> {
     }
     let mut bytes = Vec::new();
     for index in 0.. {
-        match backend::get(index) {
+        match backend::get(&account(index)) {
             Ok(Some(part)) => bytes.extend(part),
             Ok(None) => break,
             Err(e) => {
@@ -76,6 +76,25 @@ pub fn clear() {
     }
 }
 
+fn account(index: usize) -> String {
+    if index == 0 {
+        "connections".to_owned()
+    } else {
+        format!("connections.{index}")
+    }
+}
+
+pub fn secret(account: &str) -> Result<Option<String>, String> {
+    Ok(backend::get(account)?.map(|bytes| String::from_utf8_lossy(&bytes).into_owned()))
+}
+
+pub fn set_secret(account: &str, value: Option<&str>) -> Result<(), String> {
+    match value {
+        Some(value) => backend::set(account, value.as_bytes()),
+        None => backend::delete(account).map(|_| ()),
+    }
+}
+
 fn store(map: &BTreeMap<String, String>) -> Result<(), String> {
     let bytes = if map.is_empty() {
         Vec::new()
@@ -84,10 +103,10 @@ fn store(map: &BTreeMap<String, String>) -> Result<(), String> {
     };
     let parts: Vec<&[u8]> = bytes.chunks(CHUNK).collect();
     for (index, part) in parts.iter().enumerate() {
-        backend::set(index, part)?;
+        backend::set(&account(index), part)?;
     }
     let mut index = parts.len();
-    while backend::delete(index)? {
+    while backend::delete(&account(index))? {
         index += 1;
     }
     Ok(())
@@ -117,30 +136,25 @@ mod backend {
             .clone()
     }
 
-    fn entry(index: usize) -> Result<Entry, String> {
+    fn entry(account: &str) -> Result<Entry, String> {
         ready()?;
-        let account = if index == 0 {
-            "connections".to_owned()
-        } else {
-            format!("connections.{index}")
-        };
-        Entry::new(SERVICE, &account).map_err(|e| e.to_string())
+        Entry::new(SERVICE, account).map_err(|e| e.to_string())
     }
 
-    pub fn get(index: usize) -> Result<Option<Vec<u8>>, String> {
-        match entry(index)?.get_secret() {
+    pub fn get(account: &str) -> Result<Option<Vec<u8>>, String> {
+        match entry(account)?.get_secret() {
             Ok(bytes) => Ok(Some(bytes)),
             Err(Error::NoEntry) => Ok(None),
             Err(e) => Err(e.to_string()),
         }
     }
 
-    pub fn set(index: usize, bytes: &[u8]) -> Result<(), String> {
-        entry(index)?.set_secret(bytes).map_err(|e| e.to_string())
+    pub fn set(account: &str, bytes: &[u8]) -> Result<(), String> {
+        entry(account)?.set_secret(bytes).map_err(|e| e.to_string())
     }
 
-    pub fn delete(index: usize) -> Result<bool, String> {
-        match entry(index)?.delete_credential() {
+    pub fn delete(account: &str) -> Result<bool, String> {
+        match entry(account)?.delete_credential() {
             Ok(()) => Ok(true),
             Err(Error::NoEntry) => Ok(false),
             Err(e) => Err(e.to_string()),
@@ -153,7 +167,7 @@ pub mod backend {
     use std::collections::BTreeMap;
     use std::sync::Mutex;
 
-    pub static ENTRIES: Mutex<BTreeMap<usize, Vec<u8>>> = Mutex::new(BTreeMap::new());
+    pub static ENTRIES: Mutex<BTreeMap<String, Vec<u8>>> = Mutex::new(BTreeMap::new());
     pub static BROKEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
     fn check() -> Result<(), String> {
@@ -164,20 +178,23 @@ pub mod backend {
         }
     }
 
-    pub fn get(index: usize) -> Result<Option<Vec<u8>>, String> {
+    pub fn get(account: &str) -> Result<Option<Vec<u8>>, String> {
         check()?;
-        Ok(ENTRIES.lock().unwrap().get(&index).cloned())
+        Ok(ENTRIES.lock().unwrap().get(account).cloned())
     }
 
-    pub fn set(index: usize, bytes: &[u8]) -> Result<(), String> {
+    pub fn set(account: &str, bytes: &[u8]) -> Result<(), String> {
         check()?;
-        ENTRIES.lock().unwrap().insert(index, bytes.to_vec());
+        ENTRIES
+            .lock()
+            .unwrap()
+            .insert(account.to_owned(), bytes.to_vec());
         Ok(())
     }
 
-    pub fn delete(index: usize) -> Result<bool, String> {
+    pub fn delete(account: &str) -> Result<bool, String> {
         check()?;
-        Ok(ENTRIES.lock().unwrap().remove(&index).is_some())
+        Ok(ENTRIES.lock().unwrap().remove(account).is_some())
     }
 }
 

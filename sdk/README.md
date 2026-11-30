@@ -77,11 +77,12 @@ Put `plugin.json` and the built file (renamed to `plugin.wasm`) into a zip and i
 | --- | --- |
 | `id`, `name`, `version` | Identity shown in the plugin manager. `id` must be unique. |
 | `wasm` | The module file inside the plugin folder. |
-| `permissions` | `fs`, `network`, `hosts`, `db` — see below. Shown to the user before installation. |
+| `permissions` | `fs`, `network`, `hosts`, `db`, `git`, `console` — see below. Shown to the user before installation. |
+| `domains` | Addresses the plugin calls over HTTP, e.g. `["api.github.com", "*.gitlab.com"]`. Any other address needs the user's permission once; the answer is remembered. |
 | `events` | Events the plugin subscribes to: `saved`, `opened`, `changed` (0.4 s after the last edit, once per version), `activeChanged`. |
 | `commands` | Menu items under **Plugins**. `key` is an optional shortcut. |
 | `panels` | Dockable panels. `dock`: `left` (default), `bottom` or `center`. |
-| `settings` | Typed settings (`text`, `bool`, `number`, `choice`) edited in **Settings…** of the plugin; read with `host::setting`. |
+| `settings` | Typed settings (`text`, `bool`, `number`, `choice`, `secret`) edited in **Settings…** of the plugin; read with `host::setting`. A `secret` (token, API key) is kept in the OS credential store and never given to the plugin: `host::setting` returns only `true`/`false`, and TrorPad puts the value in place of `{secret:key}` in the URL, headers or body of `host::http`. |
 
 ## Permissions
 
@@ -89,9 +90,13 @@ Put `plugin.json` and the built file (renamed to `plugin.wasm`) into a zip and i
 | --- | --- | --- |
 | *(none)* | text, selection, panels, dialogs, notifications, own storage | Everything that only touches the active document and the plugin's own data. |
 | `fs` | `host::read_file`, `host::write_file` | Read and write files inside the open project folder only. Paths are resolved, symbolic links included; escaping the folder is refused. |
-| `network` | `host::http`, `host::get` | HTTP and HTTPS only. 20 s timeout, responses up to 10 MB. 4xx/5xx are returned, not treated as errors. |
-| `hosts` | `host::hosts`, `remote_list`, `remote_read`, `remote_write` | Server profiles (name, protocol, host, folder). TrorPad connects with the password from the OS credential store; the plugin never sees it. Unknown SFTP host keys are refused. |
-| `db` | `host::databases`, `host::db_query` | Run SQL on saved database profiles: `{columns, rows, affected, truncated}`. |
+| `network` | `host::http`, `host::get`, `host::http_timeout` | HTTP and HTTPS only, to the addresses in `domains` or allowed by the user. 20 s timeout (`http_timeout`: up to 600 s), responses up to 10 MB. 4xx/5xx are returned, not treated as errors. |
+| `hosts` | `host::hosts`, `remote_list`, `remote_read`, `remote_write` | Server profiles (name, protocol, host, folder). TrorPad connects with the password from the OS credential store; the plugin never sees it. Unknown SFTP host keys are refused. `remote_write` asks the user first. |
+| `db` | `host::databases`, `host::db_query` | Run SQL on saved database profiles: `{columns, rows, affected, truncated}`. Every query asks the user first. |
+| `git` | `host::git(&["status"])` | Git commands in the project folder (Git must be installed). Reading commands run at once; commit, push, pull, merge and other changes ask the user first. Options that run other programs are refused. |
+| `console` | `host::exec("local" or host name, command)` | Runs a command on this computer or on a host over SSH, always after the user agrees: `{code, stdout, stderr}`. |
+
+**Confirmations.** TrorPad itself shows what will be done (the exact command, SQL or file) and why. Set the reason before the call with `host::because("…")`. The user can allow once, allow until TrorPad is closed, or refuse; a refusal comes back as an error.
 
 ## API overview
 
@@ -103,7 +108,8 @@ Put `plugin.json` and the built file (renamed to `plugin.wasm`) into a zip and i
   - dialogs: `prompt`, `pick` (the result arrives in `Plugin::answer`);
   - panels: `panel`, `show_panel`;
   - decorations: `decorate(key, &[Decoration])`, `clear_decorations(key)` — `Decoration::highlight`, `underline`, `gutter`, with `.color("#rrggbb")` and `.message(...)` (hover text); up to 5000 per key;
-  - API 2: `http`, `get`, `hosts`, `remote_list`, `remote_read`, `remote_write`, `databases`, `db_query`.
+  - API 2: `http`, `get`, `hosts`, `remote_list`, `remote_read`, `remote_write`, `databases`, `db_query`;
+  - API 3: `http_timeout`, `git`, `exec`, `because`.
 - **`ui`** (panel elements): `column`, `row`, `heading`, `text`, `strong`, `small`, `code`, `button`, `primary`, `input`, `multiline`, `checkbox`, `select`, `list`, `progress`, `separator`, `space`, `table`, `tree`, `node`. Inputs send an event on Enter or when focus leaves with a changed value; checkboxes, selects, lists, tables and trees send events at once.
 - **`text`:** helpers for character positions (`byte_of`, `slice`, `lines_span`, `chars`). All positions in the API are counted in characters, not bytes.
 

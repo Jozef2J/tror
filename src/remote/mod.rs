@@ -816,6 +816,7 @@ pub enum OneShot {
     List(String),
     Read(String),
     Write(String, Vec<u8>),
+    Exec(String),
 }
 
 pub fn one_shot(profile: &Profile, known: Option<&str>, op: OneShot) -> Result<serde_json::Value, String> {
@@ -850,6 +851,10 @@ pub fn one_shot(profile: &Profile, known: Option<&str>, op: OneShot) -> Result<s
         OneShot::Write(path, data) => {
             backend.upload(&path, &data, &|_, _| {})?;
             Ok(serde_json::Value::Null)
+        }
+        OneShot::Exec(command) => {
+            let (code, stdout, stderr) = backend.run(&command, tr!("команда"))?;
+            Ok(serde_json::json!({"code": code, "stdout": stdout, "stderr": stderr}))
         }
     }
 }
@@ -1552,6 +1557,25 @@ mod tests {
         let _ = next();
         assert!(!doomed.exists(), "папка не удалена");
         assert!(keep.join("data.txt").exists(), "удалено содержимое по ссылке");
+    }
+
+    #[test]
+    #[ignore]
+    fn live_sftp_runs_a_command_and_returns_its_output() {
+        let profile = Profile {
+            name: "test".into(),
+            host: "127.0.0.1".into(),
+            port: 2222,
+            user: "jozef".into(),
+            password: "secret".into(),
+            ..Default::default()
+        };
+        let (session, _) = open_session(&profile, None, &|_, _| true).unwrap();
+        let mut backend = Backend::sftp(session, None).unwrap();
+        let (code, out, err) = backend.run("echo hi; echo oops >&2; exit 3", "test").unwrap();
+        assert_eq!((code, out.trim(), err.trim()), (3, "hi", "oops"));
+        let (code, out, _) = backend.run("head -c 3000000 /dev/zero | tr '\\0' a", "test").unwrap();
+        assert_eq!((code, out.len()), (0, 1 << 20));
     }
 
     #[test]

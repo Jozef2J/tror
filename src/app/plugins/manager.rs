@@ -16,7 +16,15 @@ fn permission(name: &str) -> &'static str {
         "hosts" => {
             tr!("файлы на удалённых хостах из ваших профилей (пароли плагину не передаются)")
         }
-        "db" => tr!("запросы к базам данных из ваших профилей (пароли плагину не передаются)"),
+        "db" => tr!(
+            "запросы к базам данных из ваших профилей — каждый раз с вашего подтверждения (пароли плагину не передаются)"
+        ),
+        "git" => tr!(
+            "команды Git в папке проекта — изменения и отправка с вашего подтверждения (нужен установленный Git)"
+        ),
+        "console" => tr!(
+            "выполнение команд на этом компьютере или на хостах — каждый раз с вашего подтверждения"
+        ),
         _ => tr!("неизвестное разрешение"),
     }
 }
@@ -36,6 +44,7 @@ impl TrorApp {
         let mut toggle: Option<(String, bool)> = None;
         let mut pick_zip = false;
         let mut open_dir: Option<PathBuf> = None;
+        let mut forget: Option<(PathBuf, String)> = None;
         let mut do_install = None;
         let mut do_remove = None;
         let log_lines: Vec<String> = match &manager.log {
@@ -102,6 +111,11 @@ impl TrorApp {
                             for p in &manifest.permissions {
                                 ui.label(RichText::new(format!("• {}", permission(p))).color(pal.text));
                             }
+                        }
+                        if !manifest.domains.is_empty() {
+                            ui.add_space(4.0);
+                            ui.label(tf!("Обращается к: {}", "Connects to: {}", manifest.domains.join(", ")));
+                            ui.label(RichText::new(tr!("К другим адресам — только с вашего разрешения.")).small().color(pal.subtext));
                         }
                         ui.add_space(8.0);
                         ui.horizontal(|ui| {
@@ -188,6 +202,25 @@ impl TrorApp {
                                         let list: Vec<&str> = m.permissions.iter().map(|p| permission(p)).collect();
                                         ui.label(RichText::new(tf!("Разрешения: {}", "Permissions: {}", list.join("; "))).small().color(pal.subtext));
                                     }
+                                    if !m.domains.is_empty() {
+                                        ui.label(RichText::new(tf!("Адреса из описания: {}", "Declared addresses: {}", m.domains.join(", "))).small().color(pal.subtext));
+                                    }
+                                    let grants = crate::plugins::wasm::grants(folder);
+                                    if !grants.is_empty() {
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.label(RichText::new(tr!("Ваши ответы:")).small().color(pal.subtext));
+                                            for (domain, allowed) in grants {
+                                                let mark = if allowed { tr!("разрешён") } else { tr!("запрещён") };
+                                                if ui
+                                                    .small_button(format!("{domain} — {mark} ×"))
+                                                    .on_hover_text(tr!("Забыть ответ: плагин спросит снова"))
+                                                    .clicked()
+                                                {
+                                                    forget = Some((folder.clone(), domain));
+                                                }
+                                            }
+                                        });
+                                    }
                                     if manager.log.as_deref() == Some(m.name.as_str()) {
                                         egui::Frame::new().fill(pal.crust).corner_radius(4).inner_margin(egui::Margin::same(6)).show(ui, |ui| {
                                             ui.set_min_width(ui.available_width());
@@ -234,6 +267,9 @@ impl TrorApp {
                     ))
                 }
             }
+        }
+        if let Some((folder, domain)) = forget {
+            crate::plugins::wasm::forget_grant(&folder, &domain);
         }
         if let Some(path) = open_dir {
             let _ = std::fs::create_dir_all(&path);

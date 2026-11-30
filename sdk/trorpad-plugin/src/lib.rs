@@ -54,7 +54,16 @@ fn exchange(_message: &[u8]) -> Vec<u8> {
         .to_vec()
 }
 
-pub fn request(method: &str, params: Value) -> Result<Value, String> {
+thread_local! {
+    static REASON: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+pub fn request(method: &str, mut params: Value) -> Result<Value, String> {
+    if let Some(reason) = REASON.with(|r| r.borrow_mut().take())
+        && let Some(map) = params.as_object_mut()
+    {
+        map.insert("reason".to_owned(), json!(reason));
+    }
     let message = serde_json::to_vec(&json!({ "method": method, "params": params }))
         .map_err(|e| e.to_string())?;
     let reply: Value = serde_json::from_slice(&exchange(&message)).map_err(|e| e.to_string())?;
@@ -279,6 +288,47 @@ pub mod host {
 
     pub fn get(url: &str) -> Result<Response, String> {
         http("GET", url, &[], None)
+    }
+
+    pub fn http_timeout(
+        method: &str,
+        url: &str,
+        headers: &[(&str, &str)],
+        body: Option<&str>,
+        seconds: u64,
+    ) -> Result<Response, String> {
+        let headers: serde_json::Map<String, Value> = headers
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), json!(v)))
+            .collect();
+        parse(request(
+            "http",
+            json!({ "method": method, "url": url, "headers": headers, "body": body, "timeout": seconds }),
+        )?)
+    }
+
+    pub fn because(reason: &str) {
+        super::REASON.with(|r| *r.borrow_mut() = Some(reason.to_owned()));
+    }
+
+    #[derive(Debug, Clone, Deserialize)]
+    pub struct Output {
+        pub code: i32,
+        pub stdout: String,
+        pub stderr: String,
+        #[serde(default)]
+        pub timeout: bool,
+    }
+
+    pub fn git(args: &[&str]) -> Result<Output, String> {
+        parse(request("git", json!({ "args": args }))?)
+    }
+
+    pub fn exec(target: &str, command: &str) -> Result<Output, String> {
+        parse(request(
+            "exec",
+            json!({ "target": target, "command": command }),
+        )?)
     }
 
     #[derive(Debug, Clone, Deserialize)]
