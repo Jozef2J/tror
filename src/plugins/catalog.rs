@@ -133,6 +133,15 @@ mod tests {
     #[ignore]
     fn live_catalog_downloads_verified_archives() {
         let list = load().recv().unwrap().unwrap();
+        for entry in list.iter().filter(|e| !e.revoked) {
+            let path = entry.download().recv().unwrap().unwrap();
+            let manifest = crate::plugins::peek_manifest(&path).unwrap();
+            assert_eq!(
+                (manifest.id.as_str(), manifest.version.as_str()),
+                (entry.id.as_str(), entry.version.as_str())
+            );
+            let _ = std::fs::remove_file(path);
+        }
         let git = list
             .iter()
             .find(|e| e.id == "git")
