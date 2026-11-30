@@ -53,7 +53,7 @@ impl TrorApp {
         };
         let kind = crate::system::update::kind();
         let mut close = false;
-        let notes = crate::system::update::notes(&release.notes);
+        let notes = crate::system::update::notes(&release.notes, crate::i18n::english());
         egui::Window::new(tr!("Доступно обновление"))
             .title_bar(false)
             .collapsible(false)
@@ -92,7 +92,10 @@ impl TrorApp {
                 if !notes.is_empty() {
                     ui.separator();
                     egui::ScrollArea::vertical()
-                        .max_height(220.0)
+                        .max_height((ctx.content_rect().height() * 0.55).max(220.0))
+                        .scroll_bar_visibility(
+                            egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded,
+                        )
                         .show(ui, |ui| {
                             ui.spacing_mut().item_spacing.y = 5.0;
                             for (i, (bullet, line)) in notes.iter().enumerate() {

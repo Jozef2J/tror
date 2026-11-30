@@ -356,7 +356,7 @@ fn registry_version(version: &str) {
 #[cfg(not(windows))]
 fn registry_version(_version: &str) {}
 
-pub fn notes(text: &str) -> Vec<(bool, String)> {
+pub fn notes(text: &str, english: bool) -> Vec<(bool, String)> {
     let mut out: Vec<(bool, String)> = Vec::new();
     let mut open = false;
     for line in text.lines().map(str::trim) {
@@ -382,7 +382,30 @@ pub fn notes(text: &str) -> Vec<(bool, String)> {
             open = out.len() > 1;
         }
     }
-    out
+    let cyrillic = |s: &str| s.chars().any(|c| ('\u{400}'..='\u{4ff}').contains(&c));
+    let title = |(bullet, s): &(bool, String)| {
+        !bullet
+            && s.strip_prefix("TrorPad ")
+                .is_some_and(|v| v.starts_with(|c: char| c.is_ascii_digit()))
+    };
+    let split = out
+        .iter()
+        .position(|(_, s)| cyrillic(s))
+        .filter(|&at| out[..at].iter().any(|(_, s)| !s.is_empty() && !cyrillic(s)) && at > 0)
+        .map(|at| {
+            if at > 0 && title(&out[at - 1]) {
+                at - 1
+            } else {
+                at
+            }
+        });
+    let mut half = match split {
+        Some(at) if english => out[..at].to_vec(),
+        Some(at) => out[at..].to_vec(),
+        None => out,
+    };
+    half.retain(|line| !title(line));
+    half
 }
 
 pub fn run_setup(path: &Path) -> Result<(), String> {
@@ -443,7 +466,7 @@ mod tests {
     fn notes_join_wrapped_lines_and_drop_attribution() {
         let text = "0.17.0: title\n\nFirst para\ncontinues.\n\n- one\n  more\n- two\n\nCo-Authored-By: X\nClaude-Session: https://claude.ai/code/x\n";
         assert_eq!(
-            notes(text),
+            notes(text, true),
             vec![
                 (false, "0.17.0: title".into()),
                 (false, "First para continues.".into()),
@@ -451,6 +474,28 @@ mod tests {
                 (true, "two".into()),
             ]
         );
+    }
+
+    #[test]
+    fn notes_show_only_the_interface_language() {
+        let text = "TrorPad 0.32.0\n\nPlugin API 3.\n\n- Git\n  commands.\n- Secrets.\n\nTrorPad 0.32.0\n\nAPI плагинов 3.\n\n- Git\n  команды.\n- Секреты.\n\nCo-Authored-By: X\n";
+        assert_eq!(
+            notes(text, true),
+            vec![
+                (false, "Plugin API 3.".into()),
+                (true, "Git commands.".into()),
+                (true, "Secrets.".into()),
+            ]
+        );
+        assert_eq!(
+            notes(text, false),
+            vec![
+                (false, "API плагинов 3.".into()),
+                (true, "Git команды.".into()),
+                (true, "Секреты.".into()),
+            ]
+        );
+        assert_eq!(notes("Только русский.\n- пункт\n", true).len(), 2);
     }
 
     #[test]
