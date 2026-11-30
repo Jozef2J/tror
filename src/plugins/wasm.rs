@@ -550,7 +550,17 @@ fn request(host: &mut Host, method: &str, params: &Value) -> Result<Value, Strin
             if super::gate::git_risky(&args)? {
                 host.confirm(
                     "git",
-                    format!("git {}", args.join(" ")),
+                    format!(
+                        "git {}",
+                        args.iter()
+                            .map(|a| if a.is_empty() || a.contains(char::is_whitespace) {
+                                format!("\"{a}\"")
+                            } else {
+                                a.clone()
+                            })
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    ),
                     root.display().to_string(),
                     s("reason"),
                 )?;
