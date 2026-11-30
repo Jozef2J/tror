@@ -7,6 +7,65 @@ pub(in crate::app) struct Manager {
     remove: Option<(PathBuf, String)>,
     log: Option<String>,
     error: Option<String>,
+    browse: bool,
+    loading: Option<std::sync::mpsc::Receiver<Result<Vec<Entry>, String>>>,
+    catalog: Option<Result<Vec<Entry>, String>>,
+    downloading: Option<(String, std::sync::mpsc::Receiver<Result<PathBuf, String>>)>,
+}
+
+use crate::plugins::catalog::Entry;
+
+fn poll(manager: &mut Manager, ctx: &egui::Context) {
+    if manager.catalog.is_none() && manager.loading.is_none() {
+        manager.loading = Some(crate::plugins::catalog::load());
+    }
+    if let Some(rx) = &manager.loading {
+        match rx.try_recv() {
+            Ok(result) => {
+                manager.catalog = Some(result);
+                manager.loading = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(200))
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => manager.loading = None,
+        }
+    }
+    if let Some((id, rx)) = &manager.downloading {
+        match rx.try_recv() {
+            Ok(result) => {
+                let id = id.clone();
+                manager.downloading = None;
+                match result
+                    .and_then(|path| crate::plugins::peek_manifest(&path).map(|m| (path, m)))
+                {
+                    Ok((_, m)) if m.id != id => {
+                        manager.error = Some(tf!(
+                            "В архиве другой плагин: {}",
+                            "The archive holds another plugin: {}",
+                            m.id
+                        ));
+                    }
+                    Ok(found) => {
+                        manager.install = Some(found);
+                        manager.error = None;
+                    }
+                    Err(e) => {
+                        manager.error =
+                            Some(tf!("Не удалось скачать: {e}", "Could not download: {e}"))
+                    }
+                }
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(200))
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => manager.downloading = None,
+        }
+    }
+}
+
+fn revoked(manager: &Manager, id: &str) -> bool {
+    matches!(&manager.catalog, Some(Ok(list)) if list.iter().any(|e| e.id == id && e.revoked))
 }
 
 fn permission(name: &str) -> &'static str {
@@ -34,6 +93,7 @@ impl TrorApp {
         let Some(manager) = &mut self.manager else {
             return;
         };
+        poll(manager, ctx);
         let dir = self.plugins.dir.clone();
         let installed = dir
             .as_deref()
@@ -79,6 +139,8 @@ impl TrorApp {
                     }
                 });
             });
+            ui.add_space(8.0);
+            ui.horizontal(|ui| crate::widgets::segmented(ui, pal, &mut manager.browse, &[(false, tr!("Установленные")), (true, tr!("Каталог"))], 260.0));
             ui.add_space(8.0);
             if let Some(error) = &manager.error {
                 ui.label(RichText::new(error).color(pal.warn));
@@ -149,6 +211,9 @@ impl TrorApp {
                     });
                 ui.add_space(8.0);
             }
+            if manager.browse {
+                catalog_view(ui, pal, manager, &installed);
+            } else {
             egui::ScrollArea::vertical().max_height(360.0).auto_shrink([false, true]).show(ui, |ui| {
                 if installed.is_empty() && self.plugins.count() == 0 {
                     ui.label(RichText::new(tr!("Плагинов пока нет.")).color(pal.subtext));
@@ -198,6 +263,9 @@ impl TrorApp {
                                         (true, None) => RichText::new(tr!("Не загружен — см. журнал программы")).color(pal.warn),
                                     };
                                     ui.label(status.small());
+                                    if revoked(manager, &m.id) {
+                                        ui.label(RichText::new(tr!("Этот плагин отозван из каталога как опасный. Отключите и удалите его.")).color(pal.warn));
+                                    }
                                     if !m.permissions.is_empty() {
                                         let list: Vec<&str> = m.permissions.iter().map(|p| permission(p)).collect();
                                         ui.label(RichText::new(tf!("Разрешения: {}", "Permissions: {}", list.join("; "))).small().color(pal.subtext));
@@ -245,6 +313,7 @@ impl TrorApp {
                     }
                 }
             });
+            }
             ui.add_space(10.0);
             if dialog_button(ui, pal, tr!("Закрыть"), false) {
                 close = true;
@@ -335,4 +404,93 @@ impl TrorApp {
             self.manager = None;
         }
     }
+}
+
+fn catalog_view(
+    ui: &mut Ui,
+    pal: &Palette,
+    manager: &mut Manager,
+    installed: &[(PathBuf, Result<crate::plugins::wasm::Manifest, String>)],
+) {
+    let list = match &manager.catalog {
+        None => {
+            ui.label(RichText::new(tr!("Загрузка каталога…")).color(pal.subtext));
+            return;
+        }
+        Some(Err(e)) => {
+            ui.label(
+                RichText::new(tf!(
+                    "Каталог недоступен: {e}",
+                    "The catalog is not available: {e}"
+                ))
+                .color(pal.warn),
+            );
+            if ui.button(tr!("Повторить")).clicked() {
+                manager.catalog = None;
+            }
+            return;
+        }
+        Some(Ok(list)) => list.clone(),
+    };
+    egui::ScrollArea::vertical().max_height(360.0).auto_shrink([false, true]).show(ui, |ui| {
+        if list.is_empty() {
+            ui.label(RichText::new(tr!("В каталоге пока нет плагинов.")).color(pal.subtext));
+        }
+        for entry in &list {
+            let current = installed
+                .iter()
+                .find_map(|(_, m)| m.as_ref().ok().filter(|m| m.id == entry.id))
+                .map(|m| m.version.clone());
+            egui::Frame::new()
+                .stroke(Stroke::new(1.0, pal.border))
+                .corner_radius(8)
+                .inner_margin(egui::Margin::same(10))
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(&entry.name).strong());
+                        ui.label(RichText::new(&entry.version).small().color(pal.subtext));
+                        if !entry.author().is_empty() {
+                            ui.label(RichText::new(entry.author()).small().color(pal.faint));
+                        }
+                        if entry.reviewed {
+                            ui.label(RichText::new(tr!("проверен")).small().color(crate::widgets::ok_color(ui)))
+                                .on_hover_text(tr!("Исходный код плагина просмотрен перед добавлением в каталог"));
+                        }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let busy = manager.downloading.as_ref().is_some_and(|(id, _)| *id == entry.id);
+                            let label = match (&current, entry.revoked) {
+                                (_, true) => None,
+                                _ if busy => Some((tr!("Скачивание…"), false)),
+                                (None, _) => Some((tr!("Установить"), true)),
+                                (Some(v), _) if entry.newer_than(v) => Some((tr!("Обновить плагин"), true)),
+                                (Some(_), _) => Some((tr!("Установлен"), false)),
+                            };
+                            if let Some((label, active)) = label
+                                && ui.add_enabled(active && manager.downloading.is_none(), crate::widgets::secondary(label, pal)).clicked()
+                            {
+                                manager.downloading = Some((entry.id.clone(), entry.download()));
+                            }
+                        });
+                    });
+                    if entry.revoked {
+                        ui.label(RichText::new(tr!("Отозван из каталога: не устанавливайте его, а установленный — отключите и удалите.")).color(pal.warn));
+                    }
+                    if !entry.description().is_empty() {
+                        ui.label(RichText::new(entry.description()).color(pal.subtext));
+                    }
+                    if !entry.permissions().is_empty() {
+                        let names: Vec<&str> = entry.permissions().iter().map(|p| permission(p)).collect();
+                        ui.label(RichText::new(tf!("Разрешения: {}", "Permissions: {}", names.join("; "))).small().color(pal.faint));
+                    }
+                    if !entry.domains().is_empty() {
+                        ui.label(RichText::new(tf!("Обращается к: {}", "Connects to: {}", entry.domains().join(", "))).small().color(pal.faint));
+                    }
+                });
+            ui.add_space(6.0);
+        }
+        if ui.link(tr!("Как добавить свой плагин в каталог")).clicked() {
+            let _ = crate::text::preview::open_url(crate::plugins::catalog::PAGE);
+        }
+    });
 }

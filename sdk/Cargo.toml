@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["trorpad-plugin", "examples/text-tools", "plugins/git"]
+members = ["trorpad-plugin", "examples/text-tools"]
 
 [profile.release]
 opt-level = "s"

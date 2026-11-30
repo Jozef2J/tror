@@ -176,13 +176,13 @@ brew install trorpad           # Linux</code></pre>
     <section id="plugins">
       <h2>Plugins</h2>
       <p>Plugins are written in Rust and compiled to WebAssembly. A plugin runs in a sandbox and gets only the permissions it asks for and you accept at installation: files of the project, the network, server profiles or databases. Passwords are never passed to plugins.</p>
-      <p>Install a plugin with <b>Plugins → Manage plugins… → Install from zip…</b>. To write one, start with the <a href="https://github.com/Jozef2J/tror/blob/main/sdk/README.md">SDK guide</a> and the <a href="https://github.com/Jozef2J/tror/tree/main/sdk/examples/text-tools">text-tools example</a>.</p>
+      <p>Install plugins from <b>Plugins → Manage plugins… → Catalog</b> — the <a href="https://github.com/Jozef2J/trorpad-plugins">plugin catalog</a> is checked automatically, and every download is verified — or from a file with <b>Install from zip…</b>. To write one, start with the <a href="https://github.com/Jozef2J/tror/blob/main/sdk/README.md">SDK guide</a> and the <a href="https://github.com/Jozef2J/tror/tree/main/sdk/examples/text-tools">text-tools example</a>.</p>
       <p>Before a plugin writes to a server, queries a database, runs a command or changes the Git repository, TrorPad shows exactly what will be done and waits for your answer: <b>Allow</b>, <b>Allow until closed</b> or <b>Refuse</b>. A plugin reaches only the internet addresses listed in its description; for any other address TrorPad asks you once.</p>
     </section>
 
     <section id="git">
       <h2>Installing Git</h2>
-      <p>The <b>Git</b> plugin (<code>trorpad-plugin-git.zip</code> on the <a href="https://github.com/Jozef2J/tror/releases/latest">releases page</a>) adds a Git panel: changes, commits, branches, pull and push, marks of changed lines next to the line numbers, and pull or merge requests on GitHub and GitLab. For requests, add a token in <b>Plugins → Git → Settings…</b>; it is kept in the system password store.</p>
+      <p>The <b>Git</b> plugin (install it from <b>Plugins → Manage plugins… → Catalog</b>) adds a Git panel: changes, commits, branches, pull and push, marks of changed lines next to the line numbers, and pull or merge requests on GitHub and GitLab. For requests, add a token in <b>Plugins → Git → Settings…</b>; it is kept in the system password store.</p>
       <p>Plugins that work with Git use the Git installed on your computer, with your usual settings and sign-in. If TrorPad says Git is not installed:</p>
       <ul>
         <li><b>Windows:</b> run <code>winget install Git.Git</code> in a terminal, or download the installer from <a href="https://git-scm.com/download/win">git-scm.com</a>. Restart TrorPad afterwards.</li>
