@@ -5,6 +5,7 @@ mod manager;
 mod peek;
 mod scm;
 mod run;
+mod settings;
 mod ui;
 
 pub(in crate::app) use chat::Activity;

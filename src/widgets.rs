@@ -1473,6 +1473,8 @@ pub enum Icon {
     More,
     Search,
     Table,
+    Eye,
+    EyeOff,
 }
 
 impl Icon {
@@ -1495,6 +1497,8 @@ impl Icon {
             Icon::More => tr!("Ещё"),
             Icon::Search => tr!("Поиск"),
             Icon::Table => tr!("Таблица"),
+            Icon::Eye => tr!("Показать"),
+            Icon::EyeOff => tr!("Скрыть"),
         }
     }
 }
@@ -1616,6 +1620,23 @@ pub fn paint_glyph(painter: &egui::Painter, c: Pos2, icon: Icon, color: Color32)
             painter.rect_stroke(grid, 1.5, thin, egui::StrokeKind::Inside);
             painter.line_segment([egui::pos2(grid.left(), grid.top() + 3.0), egui::pos2(grid.right(), grid.top() + 3.0)], thin);
             painter.line_segment([egui::pos2(grid.center().x, grid.top() + 3.0), egui::pos2(grid.center().x, grid.bottom())], thin);
+        }
+        Icon::Eye | Icon::EyeOff => {
+            let arc = |sign: f32| -> Vec<Pos2> {
+                (0..=12)
+                    .map(|i| {
+                        let t = i as f32 / 12.0;
+                        let x = -6.0 + 12.0 * t;
+                        c + v(x, sign * 4.2 * (std::f32::consts::PI * t).sin())
+                    })
+                    .collect()
+            };
+            painter.add(egui::Shape::line(arc(-1.0), Stroke::new(1.3, color)));
+            painter.add(egui::Shape::line(arc(1.0), Stroke::new(1.3, color)));
+            painter.circle_stroke(c, 1.9, Stroke::new(1.3, color));
+            if icon == Icon::EyeOff {
+                line(c + v(-5.0, 5.0), c + v(5.0, -5.0));
+            }
         }
         Icon::More => {
             for dx in [-5.0, 0.0, 5.0] {

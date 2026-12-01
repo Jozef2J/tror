@@ -44,6 +44,14 @@ pub struct SettingDef {
     pub default: Value,
     #[serde(default)]
     pub options: Vec<String>,
+    #[serde(default)]
+    pub section: String,
+    #[serde(default)]
+    pub hint: String,
+    #[serde(default)]
+    pub unit: String,
+    #[serde(default)]
+    pub half: bool,
 }
 
 #[derive(Deserialize, Clone, Debug)]

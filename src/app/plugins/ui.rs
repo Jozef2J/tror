@@ -527,7 +527,8 @@ impl TrorApp {
             .unwrap_or_default();
         let modal =
             super::super::dialog(("tror_plugin_dialog", dialog.plugin), pal).show(ctx, |ui| {
-                ui.set_width(380.0);
+                let form = matches!(dialog.ask, Ask::Settings(_));
+                ui.set_width(if form { 560.0 } else { 380.0 });
                 if window_header(ui, pal, &dialog.title, true) {
                     done = true;
                 }
@@ -587,105 +588,28 @@ impl TrorApp {
                             }
                         }
                     }
-                    Ask::Settings(values) => {
-                        egui::Grid::new("tror_plugin_settings")
-                            .num_columns(2)
-                            .spacing([12.0, 8.0])
-                            .show(ui, |ui| {
-                                for def in &settings {
-                                    ui.label(&def.title);
-                                    let value =
-                                        values.entry(def.key.clone()).or_insert(Value::Null);
-                                    match def.kind.as_str() {
-                                        "bool" => {
-                                            let mut on = value.as_bool().unwrap_or(false);
-                                            if ui.checkbox(&mut on, "").changed() {
-                                                *value = json!(on);
-                                            }
-                                        }
-                                        "number" => {
-                                            let mut n = value.as_f64().unwrap_or(0.0);
-                                            if ui.add(egui::DragValue::new(&mut n)).changed() {
-                                                *value = json!(n);
-                                            }
-                                        }
-                                        "secret" => {
-                                            let stored = value
-                                                .get("stored")
-                                                .and_then(Value::as_bool)
-                                                .unwrap_or(false);
-                                            let mut text =
-                                                value.as_str().unwrap_or_default().to_owned();
-                                            let hint = if stored {
-                                                tr!("сохранено, введите новое для замены")
-                                            } else {
-                                                ""
-                                            };
-                                            if ui
-                                                .add(
-                                                    TextEdit::singleline(&mut text)
-                                                        .password(true)
-                                                        .hint_text(hint)
-                                                        .desired_width(200.0),
-                                                )
-                                                .changed()
-                                            {
-                                                *value = json!(text);
-                                            }
-                                        }
-                                        "choice" => {
-                                            let current =
-                                                value.as_str().unwrap_or_default().to_owned();
-                                            egui::ComboBox::from_id_salt((
-                                                "tror_plugin_choice",
-                                                &def.key,
-                                            ))
-                                            .selected_text(current.clone())
-                                            .show_ui(
-                                                ui,
-                                                |ui| {
-                                                    for option in &def.options {
-                                                        if ui
-                                                            .selectable_label(
-                                                                *option == current,
-                                                                option,
-                                                            )
-                                                            .clicked()
-                                                        {
-                                                            *value = json!(option);
-                                                        }
-                                                    }
-                                                },
-                                            );
-                                        }
-                                        _ => {
-                                            let mut text =
-                                                value.as_str().unwrap_or_default().to_owned();
-                                            if ui
-                                                .add(
-                                                    TextEdit::singleline(&mut text)
-                                                        .desired_width(200.0),
-                                                )
-                                                .changed()
-                                            {
-                                                *value = json!(text);
-                                            }
-                                        }
-                                    }
-                                    ui.end_row();
-                                }
-                            });
-                    }
+                    Ask::Settings(values) => super::settings::form(ui, pal, &settings, values),
                 }
                 ui.add_space(10.0);
-                ui.horizontal(|ui| {
-                    if dialog_button(ui, pal, "OK", true) {
-                        confirm = true;
-                    }
-                    if dialog_button(ui, pal, tr!("Отмена"), false) {
-                        done = true;
-                    }
-                });
+                if form {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if dialog_button(ui, pal, tr!("Сохранить"), true) {
+                            confirm = true;
+                        }
+                        if dialog_button(ui, pal, tr!("Отмена"), false) {
+                            done = true;
+                        }
+                    });
+                } else {
+                    ui.horizontal(|ui| {
+                        if dialog_button(ui, pal, "OK", true) {
+                            confirm = true;
+                        }
+                        if dialog_button(ui, pal, tr!("Отмена"), false) {
+                            done = true;
+                        }
+                    });
+                }
                 if confirm && answer.is_none() {
                     answer = match &dialog.ask {
                         Ask::Text(value) => Some(json!({"value": value})),
