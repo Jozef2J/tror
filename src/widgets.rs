@@ -259,10 +259,7 @@ pub fn dots_button(ui: &mut Ui, pal: &Palette) -> egui::Response {
     } else {
         pal.subtext
     };
-    for dx in [-5.0, 0.0, 5.0] {
-        ui.painter()
-            .circle_filled(rect.center() + egui::vec2(dx, 0.0), 1.6, color);
-    }
+    paint_glyph(ui.painter(), rect.center(), Icon::More, color);
     response
 }
 
@@ -287,23 +284,7 @@ pub fn plus_button(ui: &mut Ui, pal: &Palette, size: egui::Vec2) -> egui::Respon
     } else {
         pal.subtext
     };
-    let scale = ui.ctx().pixels_per_point();
-    let snap = |v: f32| (v * scale).round() / scale;
-    let thick = (1.5 * scale).round().max(1.0) / scale;
-    let arm = snap(5.0);
-    let x = snap(rect.center().x - thick / 2.0);
-    let y = snap(rect.center().y - thick / 2.0);
-    let painter = ui.painter();
-    painter.rect_filled(
-        Rect::from_min_size(egui::pos2(x - arm, y), egui::vec2(arm * 2.0 + thick, thick)),
-        0.0,
-        color,
-    );
-    painter.rect_filled(
-        Rect::from_min_size(egui::pos2(x, y - arm), egui::vec2(thick, arm * 2.0 + thick)),
-        0.0,
-        color,
-    );
+    paint_glyph(ui.painter(), rect.center(), Icon::Plus, color);
     response
 }
 
@@ -446,26 +427,7 @@ pub fn refresh_button(ui: &mut Ui, pal: &Palette) -> egui::Response {
     } else {
         pal.subtext
     };
-    let c = rect.center();
-    let r = 5.5;
-    let points: Vec<Pos2> = (0..=20)
-        .map(|i| {
-            let a = -0.4 + i as f32 / 20.0 * 5.1;
-            c + egui::vec2(a.cos() * r, a.sin() * r)
-        })
-        .collect();
-    let tip = points[0];
-    ui.painter()
-        .add(egui::Shape::line(points, Stroke::new(1.5, color)));
-    ui.painter().add(egui::Shape::convex_polygon(
-        vec![
-            tip + egui::vec2(-3.2, -3.6),
-            tip + egui::vec2(2.6, -2.6),
-            tip + egui::vec2(-0.6, 2.2),
-        ],
-        color,
-        Stroke::NONE,
-    ));
+    paint_glyph(ui.painter(), rect.center(), Icon::Refresh, color);
     response
 }
 
@@ -1565,8 +1527,22 @@ pub fn paint_glyph(painter: &egui::Painter, c: Pos2, icon: Icon, color: Color32)
             );
         }
         Icon::Plus => {
-            line(c + v(-5.0, 0.0), c + v(5.0, 0.0));
-            line(c + v(0.0, -5.0), c + v(0.0, 5.0));
+            let scale = painter.pixels_per_point();
+            let snap = |x: f32| (x * scale).round() / scale;
+            let thick = (1.5 * scale).round().max(1.0) / scale;
+            let arm = snap(5.0);
+            let x = snap(c.x - thick / 2.0);
+            let y = snap(c.y - thick / 2.0);
+            painter.rect_filled(
+                Rect::from_min_size(egui::pos2(x - arm, y), v(arm * 2.0 + thick, thick)),
+                0.0,
+                color,
+            );
+            painter.rect_filled(
+                Rect::from_min_size(egui::pos2(x, y - arm), v(thick, arm * 2.0 + thick)),
+                0.0,
+                color,
+            );
         }
         Icon::History => {
             painter.circle_stroke(c, 5.5, Stroke::new(1.3, color));
@@ -1587,16 +1563,19 @@ pub fn paint_glyph(painter: &egui::Painter, c: Pos2, icon: Icon, color: Color32)
             line(c + v(-5.0, 5.0), c + v(5.0, 5.0));
         }
         Icon::Refresh => {
-            let points: Vec<Pos2> = (0..=12)
+            let points: Vec<Pos2> = (0..=20)
                 .map(|i| {
-                    let a = -2.6 + i as f32 * 0.38;
-                    c + v(a.cos() * 5.0, a.sin() * 5.0)
+                    let a = -0.4 + i as f32 / 20.0 * 5.1;
+                    c + v(a.cos() * 5.5, a.sin() * 5.5)
                 })
                 .collect();
+            let tip = points[0];
             painter.add(egui::Shape::line(points, stroke));
-            let tip = c + v((-2.6f32 + 12.0 * 0.38).cos() * 5.0, (-2.6f32 + 12.0 * 0.38).sin() * 5.0);
-            line(tip, tip + v(-3.0, -0.5));
-            line(tip, tip + v(0.5, -3.0));
+            painter.add(egui::Shape::convex_polygon(
+                vec![tip + v(-3.2, -3.6), tip + v(2.6, -2.6), tip + v(-0.6, 2.2)],
+                color,
+                Stroke::NONE,
+            ));
         }
         Icon::Minus => {
             line(c + v(-5.0, 0.0), c + v(5.0, 0.0));
@@ -1639,8 +1618,8 @@ pub fn paint_glyph(painter: &egui::Painter, c: Pos2, icon: Icon, color: Color32)
             painter.line_segment([egui::pos2(grid.center().x, grid.top() + 3.0), egui::pos2(grid.center().x, grid.bottom())], thin);
         }
         Icon::More => {
-            for dx in [-4.5, 0.0, 4.5] {
-                painter.circle_filled(c + v(dx, 0.0), 1.3, color);
+            for dx in [-5.0, 0.0, 5.0] {
+                painter.circle_filled(c + v(dx, 0.0), 1.6, color);
             }
         }
         Icon::NewTab => {
