@@ -307,6 +307,18 @@ pub mod host {
         )?)
     }
 
+    pub fn status(text: &str, tip: &str) -> Result<(), String> {
+        request("status", json!({ "text": text, "tip": tip, "icon": "" })).map(|_| ())
+    }
+
+    pub fn peek(spec: Value) -> Result<(), String> {
+        request("peek", spec).map(|_| ())
+    }
+
+    pub fn open_file(path: &str) -> Result<(), String> {
+        request("open_file", json!({ "path": path })).map(|_| ())
+    }
+
     pub fn api() -> u32 {
         super::request("api", json!({}))
             .ok()
@@ -522,6 +534,11 @@ pub mod ui {
 
     pub fn chat(mut spec: Value) -> Value {
         spec["type"] = json!("chat");
+        spec
+    }
+
+    pub fn scm(mut spec: Value) -> Value {
+        spec["type"] = json!("scm");
         spec
     }
 

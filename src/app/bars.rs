@@ -224,6 +224,7 @@ impl TrorApp {
                 .request_repaint_after(std::time::Duration::from_millis(500));
         }
         let mut error = None;
+        let mut status_click = None;
         ui.horizontal(|ui| {
             let Some(doc) = self.docs.get_mut(self.active) else {
                 ui.label(
@@ -313,11 +314,15 @@ impl TrorApp {
                     doc.line_count(),
                     size_label(doc.len_bytes())
                 )));
+                status_click = super::plugins::status_items(ui, pal, &self.plugin_status);
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     ui.add(egui::Label::new(small(left)).truncate());
                 });
             });
         });
+        if let Some(plugin) = status_click {
+            self.plugin_status_click(plugin);
+        }
         if let Some(e) = error {
             self.notify(
                 tf!("Не удалось переоткрыть: {e}", "Could not reopen: {e}"),

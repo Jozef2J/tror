@@ -1503,6 +1503,12 @@ pub enum Icon {
     Copy,
     Insert,
     NewTab,
+    Refresh,
+    Minus,
+    Discard,
+    Open,
+    Branch,
+    More,
 }
 
 impl Icon {
@@ -1517,6 +1523,12 @@ impl Icon {
             Icon::Copy => tr!("Копировать"),
             Icon::Insert => tr!("Вставить в редактор"),
             Icon::NewTab => tr!("Открыть во вкладке"),
+            Icon::Refresh => tr!("Обновить"),
+            Icon::Minus => tr!("Убрать из подготовленных"),
+            Icon::Discard => tr!("Отменить изменения"),
+            Icon::Open => tr!("Открыть файл"),
+            Icon::Branch => tr!("Ветка"),
+            Icon::More => tr!("Ещё"),
         }
     }
 }
@@ -1569,6 +1581,52 @@ pub fn paint_glyph(painter: &egui::Painter, c: Pos2, icon: Icon, color: Color32)
             line(c + v(-3.0, -1.0), c + v(0.0, 2.0));
             line(c + v(0.0, 2.0), c + v(3.0, -1.0));
             line(c + v(-5.0, 5.0), c + v(5.0, 5.0));
+        }
+        Icon::Refresh => {
+            let points: Vec<Pos2> = (0..=12)
+                .map(|i| {
+                    let a = -2.6 + i as f32 * 0.38;
+                    c + v(a.cos() * 5.0, a.sin() * 5.0)
+                })
+                .collect();
+            painter.add(egui::Shape::line(points, stroke));
+            let tip = c + v((-2.6f32 + 12.0 * 0.38).cos() * 5.0, (-2.6f32 + 12.0 * 0.38).sin() * 5.0);
+            line(tip, tip + v(-3.0, -0.5));
+            line(tip, tip + v(0.5, -3.0));
+        }
+        Icon::Minus => {
+            line(c + v(-5.0, 0.0), c + v(5.0, 0.0));
+        }
+        Icon::Discard => {
+            let points: Vec<Pos2> = (0..=10)
+                .map(|i| {
+                    let a = -1.6 + i as f32 * 0.32;
+                    c + v(1.0 + a.cos() * 4.0, 1.0 + a.sin() * 4.0)
+                })
+                .collect();
+            painter.add(egui::Shape::line(points, stroke));
+            let start = c + v(1.0, -3.0);
+            line(start, start + v(-6.0, 0.0));
+            line(start + v(-6.0, 0.0), start + v(-3.5, -2.5));
+            line(start + v(-6.0, 0.0), start + v(-3.5, 2.5));
+        }
+        Icon::Open => {
+            let page = Rect::from_center_size(c, v(9.0, 11.0));
+            painter.rect_stroke(page, 1.5, Stroke::new(1.2, color), egui::StrokeKind::Inside);
+            line(c + v(-2.0, -1.5), c + v(2.0, -1.5));
+            line(c + v(-2.0, 1.5), c + v(2.0, 1.5));
+        }
+        Icon::Branch => {
+            painter.circle_stroke(c + v(-3.0, -4.0), 1.6, Stroke::new(1.2, color));
+            painter.circle_stroke(c + v(-3.0, 4.5), 1.6, Stroke::new(1.2, color));
+            painter.circle_stroke(c + v(3.5, -2.0), 1.6, Stroke::new(1.2, color));
+            line(c + v(-3.0, -2.4), c + v(-3.0, 2.9));
+            line(c + v(3.5, -0.4), c + v(-2.0, 3.2));
+        }
+        Icon::More => {
+            for dx in [-4.5, 0.0, 4.5] {
+                painter.circle_filled(c + v(dx, 0.0), 1.3, color);
+            }
         }
         Icon::NewTab => {
             let page = Rect::from_center_size(c + v(-1.0, 0.0), v(8.0, 11.0));

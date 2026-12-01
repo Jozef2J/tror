@@ -708,6 +708,7 @@ impl eframe::App for TrorApp {
             self.plugin_ask = self.next_agent_ask();
         }
         self.plugin_ask_modal(&ctx, &pal);
+        self.plugin_peek_ui(&ctx, &pal);
         self.plugin_manager(&ctx, &pal);
         self.macro_modal(&ctx, &pal);
         self.rename_modal(&ctx, &pal);

@@ -361,7 +361,7 @@ fn activity(
     moving
 }
 
-fn spark(painter: &egui::Painter, c: Pos2, r: f32, turn: f32, color: Color32) {
+pub(super) fn spark(painter: &egui::Painter, c: Pos2, r: f32, turn: f32, color: Color32) {
     for i in 0..6 {
         let angle = turn + i as f32 * std::f32::consts::PI / 3.0;
         let dir = egui::vec2(angle.cos(), angle.sin());

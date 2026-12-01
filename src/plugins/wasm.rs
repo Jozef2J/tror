@@ -13,7 +13,7 @@ use wasmi::{
 const FUEL: u64 = 4_000_000_000;
 #[cfg(test)]
 const FUEL: u64 = 2_000_000;
-const API: u32 = 4;
+const API: u32 = 5;
 const MEMORY: usize = 512 << 20;
 #[cfg(test)]
 const FUEL_PROBE: u64 = 300_000_000;
@@ -101,6 +101,9 @@ pub enum Effect {
     Panel(String, Value),
     ShowPanel(String),
     Decorate(String, Vec<Decoration>),
+    Status(String, String, String),
+    Peek(Value),
+    OpenFile(PathBuf),
 }
 
 fn hex_color(text: &str) -> Option<[u8; 3]> {
@@ -206,6 +209,7 @@ impl Host {
                         | Effect::ShowPanel(..)
                         | Effect::Notify(..)
                         | Effect::Log(..)
+                        | Effect::Status(..)
                 )
             });
         self.effects = kept;
@@ -533,6 +537,18 @@ fn request(host: &mut Host, method: &str, params: &Value) -> Result<Value, Strin
             });
             Ok(Value::Null)
         }
+        "status" => {
+            host.effects.push(Effect::Status(
+                s("text").chars().take(60).collect(),
+                s("tip"),
+                s("icon"),
+            ));
+            Ok(Value::Null)
+        }
+        "peek" => {
+            host.effects.push(Effect::Peek(params.clone()));
+            Ok(Value::Null)
+        }
         "setting"
             if host
                 .manifest
@@ -733,6 +749,16 @@ fn request(host: &mut Host, method: &str, params: &Value) -> Result<Value, Strin
                 }
             }
             host.effects.push(Effect::Decorate(s("key"), items));
+            Ok(Value::Null)
+        }
+        "open_file" => {
+            let root = host
+                .snap
+                .as_ref()
+                .and_then(|s| s.root.clone())
+                .ok_or(tr!("нет открытой папки проекта"))?;
+            let path = inside(&root, &s("path"))?;
+            host.effects.push(Effect::OpenFile(path));
             Ok(Value::Null)
         }
         "read_file" | "write_file" => {
@@ -1316,6 +1342,36 @@ mod tests {
             }
             seen
         })
+    }
+
+    #[test]
+    fn status_peek_and_open_file_become_effects() {
+        let dir = std::env::temp_dir().join(format!("tror-peek-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("src/a.php"), "<?php").unwrap();
+        let mut snap = snap("x", None);
+        snap.root = Some(dir.clone());
+        let mut host = test_host(snap, dir.clone());
+        request(
+            &mut host,
+            "status",
+            &json!({"text": "main ↑1", "tip": "Git", "icon": "branch"}),
+        )
+        .unwrap();
+        request(
+            &mut host,
+            "peek",
+            &json!({"title": "t", "text": "-a\n+b", "diff": true}),
+        )
+        .unwrap();
+        request(&mut host, "open_file", &json!({"path": "src/a.php"})).unwrap();
+        assert!(request(&mut host, "open_file", &json!({"path": "../x"})).is_err());
+        assert!(
+            matches!(&host.effects[0], Effect::Status(t, _, i) if t == "main ↑1" && i == "branch")
+        );
+        assert!(matches!(&host.effects[1], Effect::Peek(v) if v["diff"] == true));
+        assert!(matches!(&host.effects[2], Effect::OpenFile(p) if p.ends_with("src/a.php")));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

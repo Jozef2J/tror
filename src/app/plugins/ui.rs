@@ -445,6 +445,8 @@ impl TrorApp {
         let mut out = Vec::new();
         if panel.tree["type"] == "chat" {
             super::chat::show(ui, pal, key, &panel.tree, &self.agent_feed, &mut out);
+        } else if panel.tree["type"] == "scm" {
+            super::scm::show(ui, pal, key, &panel.tree, &mut out);
         } else {
             ScrollArea::vertical()
             .id_salt(("tror_plugin_pane", key))

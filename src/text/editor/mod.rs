@@ -288,7 +288,7 @@ fn scrollbar(
     offset
 }
 
-pub fn show(ui: &mut Ui, doc: &mut Document, search: &mut SearchState, view: View<'_>) {
+pub fn show(ui: &mut Ui, doc: &mut Document, search: &mut SearchState, view: View<'_>) -> Option<(usize, Pos2)> {
     let View {
         syn,
         pal,
@@ -320,7 +320,7 @@ pub fn show(ui: &mut Ui, doc: &mut Document, search: &mut SearchState, view: Vie
         egui::pos2(full.max.x - BAR, full.max.y - BAR),
     );
     if text_rect.width() < 20.0 || text_rect.height() < row_h {
-        return;
+        return None;
     }
     let m = Metrics {
         font: font.clone(),
@@ -1173,6 +1173,7 @@ pub fn show(ui: &mut Ui, doc: &mut Document, search: &mut SearchState, view: Vie
     let mark_click = gutter_click.clicked()
         && edit.line_numbers
         && pointer_at.is_some_and(|p| p.x < gutter_rect.left() + 14.0);
+    let mut picked = None;
     if mark_click
         && let Some(p) = pointer_at
         && let Some(row) = shown_rows
@@ -1180,7 +1181,11 @@ pub fn show(ui: &mut Ui, doc: &mut Document, search: &mut SearchState, view: Vie
             .rev()
             .find(|r| p.y >= r.1)
     {
-        doc.toggle_mark_at(row.0);
+        if decos.iter().any(|d| d.kind == DecoKind::Gutter && d.start == row.0) {
+            picked = Some((row.0, p));
+        } else {
+            doc.toggle_mark_at(row.0);
+        }
     }
     let in_numbers = |p: Pos2| {
         p.x < fold_x - 7.0 && (!edit.line_numbers || p.x >= gutter_rect.left() + 14.0)
@@ -1420,6 +1425,7 @@ pub fn show(ui: &mut Ui, doc: &mut Document, search: &mut SearchState, view: Vie
                 });
         }
     }
+    picked
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq)]

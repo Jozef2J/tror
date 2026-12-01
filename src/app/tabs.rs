@@ -175,7 +175,7 @@ impl TrorApp {
                 && !self.console.focused()
                 && ui.ctx().memory(|m| m.focused().is_none());
             let focus = (std::mem::take(&mut self.focus_editor) || idle) && !modal_open;
-            editor::show(
+            let picked = editor::show(
                 ui,
                 &mut self.docs[index],
                 &mut self.search,
@@ -196,6 +196,9 @@ impl TrorApp {
                         .unwrap_or(&[]),
                 },
             );
+            if let Some((line, at)) = picked {
+                self.gutter_pick(id, line, at);
+            }
             if ui.ctx().viewport_id() == egui::ViewportId::ROOT {
                 self.find.anchor = Some(pane.right_top() + egui::vec2(-22.0, 8.0));
             }

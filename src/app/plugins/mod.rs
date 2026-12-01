@@ -2,11 +2,14 @@ use super::TrorApp;
 
 mod chat;
 mod manager;
+mod peek;
+mod scm;
 mod run;
 mod ui;
 
 pub(in crate::app) use chat::Activity;
 pub(in crate::app) use manager::Manager;
+pub(in crate::app) use peek::{Peek, status_items};
 pub(in crate::app) use ui::{PluginDialog, PluginPanel};
 
 impl TrorApp {

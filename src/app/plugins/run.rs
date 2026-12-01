@@ -210,6 +210,21 @@ impl TrorApp {
                     | Effect::Pick(..)
                     | Effect::Panel(..)
                     | Effect::ShowPanel(..) => self.plugin_effect_ui(done.plugin, effect),
+                    Effect::OpenFile(path) => self.queued.push(Action::OpenPath(path)),
+                    Effect::Status(text, tip, icon) => {
+                        self.plugin_status.retain(|(p, ..)| *p != done.plugin);
+                        self.plugin_status.push((done.plugin, text, tip, icon));
+                    }
+                    Effect::Peek(spec) => {
+                        if let Some((at, line)) = self.peek_at {
+                            self.plugin_peek = Some(super::Peek {
+                                plugin: done.plugin,
+                                at,
+                                line,
+                                spec,
+                            });
+                        }
+                    }
                     Effect::Decorate(key, items) => {
                         if let Some((id, _)) = done.doc {
                             self.plugin_decos.insert((id, done.plugin, key), items);
