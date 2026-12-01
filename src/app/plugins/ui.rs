@@ -443,7 +443,10 @@ impl TrorApp {
             return;
         };
         let mut out = Vec::new();
-        ScrollArea::vertical()
+        if panel.tree["type"] == "chat" {
+            super::chat::show(ui, pal, key, &panel.tree, &self.agent_feed, &mut out);
+        } else {
+            ScrollArea::vertical()
             .id_salt(("tror_plugin_pane", key))
             .auto_shrink(false)
             .show(ui, |ui| {
@@ -457,6 +460,7 @@ impl TrorApp {
                         }
                     });
             });
+        }
         let (plugin, name) = (panel.plugin, panel.panel.clone());
         let target = self.active_target();
         for (id, value) in out {
@@ -740,15 +744,7 @@ impl TrorApp {
         };
         let mut verdict = None;
         let modal = super::super::dialog(("tror_plugin_ask", &ask.plugin), pal).show(ctx, |ui| {
-            ui.set_width(460.0);
-            let header = tf!(
-                "«{}» просит разрешения",
-                "\"{}\" asks for permission",
-                ask.plugin
-            );
-            if window_header(ui, pal, &header, true) {
-                verdict = Some(Verdict::Deny);
-            }
+            ui.set_width(480.0);
             match &ask.question {
                 Question::Action {
                     kind,
@@ -757,30 +753,43 @@ impl TrorApp {
                     reason,
                 } => {
                     let (what, place) = kind.split_once(':').unwrap_or((kind.as_str(), ""));
-                    let label = match what {
-                        "git" => tr!("Команда Git").to_owned(),
-                        "db" => tf!("Запрос к базе «{place}»", "Query to database \"{place}\""),
-                        "write" => tf!("Запись на хост «{place}»", "Writing to host \"{place}\""),
-                        "read" => tf!("Чтение с хоста «{place}»", "Reading from host \"{place}\""),
-                        "edit" => tr!("Изменение файла — было и стало").to_owned(),
-                        _ => tf!("Выполнить команду: {place}", "Run a command: {place}"),
+                    let file = title.rsplit(['/', '\\']).next().unwrap_or(title);
+                    let wants = match what {
+                        "edit" => tf!("хочет изменить {file}", "wants to change {file}"),
+                        "git" => tf!("хочет выполнить {title}", "wants to run {title}"),
+                        "db" => tf!("хочет выполнить запрос к {place}", "wants to query {place}"),
+                        "write" => tf!("хочет записать файл на {place}", "wants to write a file on {place}"),
+                        "read" => tf!("хочет прочитать с {place}", "wants to read from {place}"),
+                        _ => tf!("хочет выполнить команду на {place}", "wants to run a command on {place}"),
                     };
-                    ui.label(RichText::new(label).color(pal.subtext));
-                    if title != place {
-                        ui.add_space(4.0);
-                        ui.label(RichText::new(title).strong());
+                    let mut line = egui::text::LayoutJob::default();
+                    let font = FontId::proportional(14.5);
+                    line.append(
+                        &ask.plugin,
+                        0.0,
+                        egui::TextFormat::simple(FontId::new(14.5, crate::theme::medium()), pal.text),
+                    );
+                    line.append(&format!(" {wants}"), 0.0, egui::TextFormat::simple(font, pal.text));
+                    ui.add(egui::Label::new(line).wrap());
+                    if !reason.is_empty() {
+                        ui.add_space(2.0);
+                        ui.label(RichText::new(reason).color(pal.subtext));
                     }
-                    ui.add_space(6.0);
+                    if matches!(what, "write" | "read") && title != place {
+                        ui.label(RichText::new(title).small().color(pal.faint));
+                    }
+                    ui.add_space(10.0);
                     egui::Frame::new()
-                        .fill(pal.crust)
+                        .fill(pal.mantle)
+                        .stroke(egui::Stroke::new(1.0, pal.border))
                         .inner_margin(8.0)
-                        .corner_radius(4.0)
+                        .corner_radius(8.0)
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
-                            let tall = if what == "edit" { 340.0 } else { 220.0 };
+                            let tall = if what == "edit" { 340.0 } else { 200.0 };
                             ScrollArea::both().max_height(tall).show(ui, |ui| {
                                 if what == "edit" {
-                                    ui.add(egui::Label::new(diff_job(detail, pal)).selectable(true).extend());
+                                    ui.add(egui::Label::new(super::chat::diff_job(detail, pal)).selectable(true).extend());
                                 } else {
                                     ui.add(
                                         egui::Label::new(RichText::new(detail).monospace())
@@ -790,38 +799,51 @@ impl TrorApp {
                                 }
                             });
                         });
-                    if !reason.is_empty() {
-                        ui.add_space(6.0);
-                        ui.label(tf!("Зачем: {reason}", "Why: {reason}"));
-                    }
-                    ui.add_space(10.0);
+                    ui.add_space(12.0);
                     ui.horizontal(|ui| {
-                        if dialog_button(ui, pal, tr!("Разрешить"), true) {
-                            verdict = Some(Verdict::Allow);
-                        }
-                        if dialog_button(ui, pal, tr!("Разрешить до конца сеанса"), false) {
+                        let session = ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new(tr!("Разрешить до конца сеанса")).small().color(pal.subtext),
+                                )
+                                .frame(false),
+                            )
+                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                        if session.clicked() {
                             verdict = Some(Verdict::Session);
                         }
-                        if dialog_button(ui, pal, tr!("Отклонить"), false) {
-                            verdict = Some(Verdict::Deny);
-                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if dialog_button(ui, pal, tr!("Разрешить"), true) {
+                                verdict = Some(Verdict::Allow);
+                            }
+                            if dialog_button(ui, pal, tr!("Отклонить"), false) {
+                                verdict = Some(Verdict::Deny);
+                            }
+                        });
                     });
                 }
                 Question::Domain(domain) => {
-                    ui.label(tf!(
-                        "Плагин хочет обращаться к {domain}.",
-                        "The plugin wants to connect to {domain}."
-                    ));
-                    ui.add_space(4.0);
+                    let mut line = egui::text::LayoutJob::default();
+                    line.append(
+                        &ask.plugin,
+                        0.0,
+                        egui::TextFormat::simple(FontId::new(14.5, crate::theme::medium()), pal.text),
+                    );
+                    line.append(
+                        &tf!(" хочет обращаться к {domain}", " wants to connect to {domain}"),
+                        0.0,
+                        egui::TextFormat::simple(FontId::proportional(14.5), pal.text),
+                    );
+                    ui.add(egui::Label::new(line).wrap());
+                    ui.add_space(2.0);
                     ui.label(
                         RichText::new(tr!(
                             "Ответ запомнится. Изменить его можно в «Управлении плагинами»."
                         ))
-                        .small()
                         .color(pal.subtext),
                     );
-                    ui.add_space(10.0);
-                    ui.horizontal(|ui| {
+                    ui.add_space(12.0);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if dialog_button(ui, pal, tr!("Разрешить"), true) {
                             verdict = Some(Verdict::Allow);
                         }
@@ -844,34 +866,3 @@ impl TrorApp {
     }
 }
 
-fn diff_job(diff: &str, pal: &Palette) -> egui::text::LayoutJob {
-    let dark = pal.base.r() < 128;
-    let (red, green) = if dark {
-        (Color32::from_rgb(0x3f, 0x20, 0x28), Color32::from_rgb(0x1b, 0x38, 0x28))
-    } else {
-        (Color32::from_rgb(0xff, 0xdc, 0xdc), Color32::from_rgb(0xd8, 0xf5, 0xdc))
-    };
-    let mut job = egui::text::LayoutJob::default();
-    for line in diff.split_inclusive('\n') {
-        let (color, background) = if line.starts_with("@@") {
-            (pal.accent, Color32::TRANSPARENT)
-        } else if line.starts_with('+') && !line.starts_with("+++") {
-            (pal.text, green)
-        } else if line.starts_with('-') && !line.starts_with("---") {
-            (pal.text, red)
-        } else {
-            (pal.subtext, Color32::TRANSPARENT)
-        };
-        job.append(
-            line,
-            0.0,
-            egui::TextFormat {
-                font_id: FontId::monospace(12.5),
-                color,
-                background,
-                ..Default::default()
-            },
-        );
-    }
-    job
-}

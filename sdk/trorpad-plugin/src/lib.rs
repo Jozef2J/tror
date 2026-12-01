@@ -307,6 +307,13 @@ pub mod host {
         )?)
     }
 
+    pub fn api() -> u32 {
+        super::request("api", json!({}))
+            .ok()
+            .and_then(|v| v.as_u64())
+            .unwrap_or(1) as u32
+    }
+
     pub fn because(reason: &str) {
         super::REASON.with(|r| *r.borrow_mut() = Some(reason.to_owned()));
     }
@@ -511,6 +518,11 @@ pub mod ui {
 
     pub fn space(size: f32) -> Value {
         json!({ "type": "space", "size": size })
+    }
+
+    pub fn chat(mut spec: Value) -> Value {
+        spec["type"] = json!("chat");
+        spec
     }
 
     pub fn table<S: AsRef<str>>(

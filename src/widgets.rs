@@ -124,6 +124,29 @@ pub fn toggle(ui: &mut Ui, pal: &Palette, value: &mut bool, label: &str, hint: &
     clicked
 }
 
+pub fn switch(ui: &mut Ui, pal: &Palette, value: &mut bool, label: &str) -> bool {
+    let galley = ui.painter().layout_no_wrap(label.to_owned(), egui::FontId::proportional(14.0), pal.text);
+    let size = egui::vec2(34.0 + 10.0 + galley.size().x, 20.0_f32.max(galley.size().y));
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, *value, label));
+    if response.clicked() {
+        *value = !*value;
+    }
+    let t = ui.ctx().animate_bool_with_time(response.id, *value, 0.15);
+    let track = Rect::from_min_size(egui::pos2(rect.left(), rect.center().y - 10.0), egui::vec2(34.0, 20.0));
+    let fill = pal.surface.lerp_to_gamma(pal.accent, t);
+    ui.painter().rect_filled(track, 10.0, fill);
+    let knob = egui::pos2(track.left() + 10.0 + t * 14.0, track.center().y);
+    ui.painter().circle_filled(knob, 7.0, if *value { pal.base } else { pal.subtext });
+    ui.painter().galley(
+        egui::pos2(track.right() + 10.0, rect.center().y - galley.size().y / 2.0),
+        galley,
+        pal.text,
+    );
+    response.clicked()
+}
+
 pub fn segmented<T: PartialEq + Copy>(
     ui: &mut Ui,
     pal: &Palette,
@@ -1469,29 +1492,99 @@ pub fn dialog(id: impl std::hash::Hash + std::fmt::Debug, pal: &Palette) -> Moda
     Modal::new(egui::Id::unique(id)).frame(window_frame(pal))
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub enum Icon {
     Up,
     Down,
     Close,
     Dock,
+    Plus,
+    History,
+    Copy,
+    Insert,
+    NewTab,
+}
+
+impl Icon {
+    fn hint(self) -> &'static str {
+        match self {
+            Icon::Up => tr!("Вверх"),
+            Icon::Down => tr!("Вниз"),
+            Icon::Close => tr!("Закрыть"),
+            Icon::Dock => tr!("Закрепить"),
+            Icon::Plus => tr!("Новый разговор"),
+            Icon::History => tr!("История"),
+            Icon::Copy => tr!("Копировать"),
+            Icon::Insert => tr!("Вставить в редактор"),
+            Icon::NewTab => tr!("Открыть во вкладке"),
+        }
+    }
+}
+
+pub fn paint_glyph(painter: &egui::Painter, c: Pos2, icon: Icon, color: Color32) {
+    let stroke = Stroke::new(1.5, color);
+    let v = egui::vec2;
+    let d = 4.0;
+    let line = |a: Pos2, b: Pos2| painter.line_segment([a, b], stroke);
+    match icon {
+        Icon::Up => {
+            line(c + v(-d, 2.0), c + v(0.0, -2.5));
+            line(c + v(0.0, -2.5), c + v(d, 2.0));
+        }
+        Icon::Down => {
+            line(c + v(-d, -2.0), c + v(0.0, 2.5));
+            line(c + v(0.0, 2.5), c + v(d, -2.0));
+        }
+        Icon::Close => {
+            line(c + v(-d, -d), c + v(d, d));
+            line(c + v(d, -d), c + v(-d, d));
+        }
+        Icon::Dock => {
+            let frame = Rect::from_center_size(c, v(11.0, 9.0));
+            painter.rect_stroke(frame, 1.5, Stroke::new(1.2, color), egui::StrokeKind::Inside);
+            painter.rect_filled(
+                Rect::from_min_max(frame.min, egui::pos2(frame.min.x + 4.0, frame.max.y)),
+                1.5,
+                color,
+            );
+        }
+        Icon::Plus => {
+            line(c + v(-5.0, 0.0), c + v(5.0, 0.0));
+            line(c + v(0.0, -5.0), c + v(0.0, 5.0));
+        }
+        Icon::History => {
+            painter.circle_stroke(c, 5.5, Stroke::new(1.3, color));
+            line(c, c + v(0.0, -3.5));
+            line(c, c + v(2.5, 1.5));
+        }
+        Icon::Copy => {
+            let back = Rect::from_min_size(c + v(-5.0, -5.0), v(7.0, 7.0));
+            let front = Rect::from_min_size(c + v(-2.0, -2.0), v(7.0, 7.0));
+            painter.rect_stroke(back, 1.5, Stroke::new(1.2, color), egui::StrokeKind::Inside);
+            painter.rect_filled(front.expand(1.0), 2.0, Color32::TRANSPARENT);
+            painter.rect_stroke(front, 1.5, Stroke::new(1.2, color), egui::StrokeKind::Inside);
+        }
+        Icon::Insert => {
+            line(c + v(0.0, -5.0), c + v(0.0, 2.0));
+            line(c + v(-3.0, -1.0), c + v(0.0, 2.0));
+            line(c + v(0.0, 2.0), c + v(3.0, -1.0));
+            line(c + v(-5.0, 5.0), c + v(5.0, 5.0));
+        }
+        Icon::NewTab => {
+            let page = Rect::from_center_size(c + v(-1.0, 0.0), v(8.0, 11.0));
+            painter.rect_stroke(page, 1.5, Stroke::new(1.2, color), egui::StrokeKind::Inside);
+            line(c + v(3.0, 3.0), c + v(7.0, 3.0));
+            line(c + v(5.0, 1.0), c + v(5.0, 5.0));
+        }
+    }
 }
 
 pub fn icon_button(ui: &mut Ui, pal: &Palette, icon: Icon) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(26.0, 24.0), Sense::click());
-    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(
-            egui::Role::Button,
-            true,
-            match icon {
-                Icon::Up => tr!("Вверх"),
-                Icon::Down => tr!("Вниз"),
-                Icon::Close => tr!("Закрыть"),
-                Icon::Dock => tr!("Закрепить"),
-            },
-        )
-    });
+    let response = response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(icon.hint());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, icon.hint()));
     if response.hovered() {
         ui.painter().rect_filled(
             rect,
@@ -1503,45 +1596,7 @@ pub fn icon_button(ui: &mut Ui, pal: &Palette, icon: Icon) -> egui::Response {
             },
         );
     }
-    let color = if response.hovered() {
-        pal.text
-    } else {
-        pal.subtext
-    };
-    let stroke = Stroke::new(1.5, color);
-    let c = rect.center();
-    let d = 4.0;
-    if matches!(icon, Icon::Dock) {
-        let frame = Rect::from_center_size(c, egui::vec2(11.0, 9.0));
-        ui.painter().rect_stroke(
-            frame,
-            1.5,
-            Stroke::new(1.2, color),
-            egui::StrokeKind::Inside,
-        );
-        ui.painter().rect_filled(
-            Rect::from_min_max(frame.min, egui::pos2(frame.min.x + 4.0, frame.max.y)),
-            1.5,
-            color,
-        );
-        return response;
-    }
-    let lines = match icon {
-        Icon::Up => [
-            [c + egui::vec2(-d, 2.0), c + egui::vec2(0.0, -2.5)],
-            [c + egui::vec2(0.0, -2.5), c + egui::vec2(d, 2.0)],
-        ],
-        Icon::Down => [
-            [c + egui::vec2(-d, -2.0), c + egui::vec2(0.0, 2.5)],
-            [c + egui::vec2(0.0, 2.5), c + egui::vec2(d, -2.0)],
-        ],
-        Icon::Close | Icon::Dock => [
-            [c + egui::vec2(-d, -d), c + egui::vec2(d, d)],
-            [c + egui::vec2(d, -d), c + egui::vec2(-d, d)],
-        ],
-    };
-    for line in lines {
-        ui.painter().line_segment(line, stroke);
-    }
+    let color = if response.hovered() { pal.text } else { pal.subtext };
+    paint_glyph(ui.painter(), rect.center(), icon, color);
     response
 }

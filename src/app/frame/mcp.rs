@@ -18,6 +18,7 @@ enum Call {
     Tabs(Sender<Value>),
     Text(String, Sender<Option<String>>),
     Apply(String, String, Sender<Result<String, String>>),
+    Done(crate::app::plugins::Activity),
 }
 
 #[derive(Default)]
@@ -335,7 +336,9 @@ fn answer(message: &Value, link: &Link) -> Option<Value> {
         "tools/call" => {
             let name = params["name"].as_str().unwrap_or_default();
             let args = &params["arguments"];
-            let outcome = call(name, args, link);
+            let mut detail = String::new();
+            let outcome = call(name, args, link, &mut detail);
+            report(name, args, &outcome, detail, link);
             let subject: String = ["path", "location", "host", "database", "target", "query"]
                 .iter()
                 .find_map(|k| args[*k].as_str().filter(|v| !v.is_empty()))
@@ -515,10 +518,7 @@ fn confirm(
         .client
         .clone()
         .filter(|c| !c.is_empty())
-        .map_or_else(
-            || tr!("ИИ-агент").to_owned(),
-            |c| tf!("ИИ-агент {c}", "AI agent {c}"),
-        );
+        .unwrap_or_else(|| tr!("ИИ-агент").to_owned());
     let wake = link.wake.clone();
     let repaint = move || wake.request_repaint();
     let question = Question::Action {
@@ -636,7 +636,101 @@ fn search(root: &Path, query: &str) -> Vec<String> {
     hits
 }
 
-fn call(name: &str, args: &Value, link: &Link) -> Result<String, String> {
+fn report(
+    name: &str,
+    args: &Value,
+    outcome: &Result<String, String>,
+    mut detail: String,
+    link: &Link,
+) {
+    let s = |k: &str| args[k].as_str().unwrap_or_default().to_owned();
+    let shown = |path: String| {
+        if path.is_empty() {
+            tr!("папку проекта").to_owned()
+        } else {
+            path.rsplit(['/', '\\']).next().unwrap_or(&path).to_owned()
+        }
+    };
+    let title = match name {
+        "project_info" | "list_tabs" => tr!("посмотрел открытые вкладки").to_owned(),
+        "read_tab" => tf!(
+            "прочитал вкладку {}",
+            "read the tab {}",
+            shown(s("location"))
+        ),
+        "list_files" => tf!("посмотрел {}", "looked at {}", shown(s("path"))),
+        "read_file" => tf!("прочитал {}", "read {}", shown(s("path"))),
+        "search" => tf!("искал «{}»", "searched for \"{}\"", s("query")),
+        "propose_edit" => tf!("изменил {}", "changed {}", shown(s("path"))),
+        "list_hosts" => tr!("посмотрел список серверов").to_owned(),
+        "list_databases" => tr!("посмотрел список баз данных").to_owned(),
+        "remote_list" => tf!("открыл {} на {}", "opened {} on {}", s("path"), s("host")),
+        "remote_read" => tf!("прочитал {} на {}", "read {} on {}", s("path"), s("host")),
+        "remote_write" => tf!("записал {} на {}", "wrote {} on {}", s("path"), s("host")),
+        "db_query" => tf!("выполнил запрос к {}", "ran a query on {}", s("database")),
+        "run_command" => tf!(
+            "выполнил команду на {}",
+            "ran a command on {}",
+            if s("target").is_empty() || s("target") == "local" {
+                tr!("этом компьютере").to_owned()
+            } else {
+                s("target")
+            }
+        ),
+        "git" => format!(
+            "git {}",
+            args["args"]
+                .as_array()
+                .map(|a| a
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(" "))
+                .unwrap_or_default()
+        ),
+        other => other.to_owned(),
+    };
+    let declined = outcome
+        .as_ref()
+        .is_err_and(|e| e == tr!("Пользователь отклонил действие."));
+    let title = match outcome {
+        Ok(_) => title,
+        Err(_) if declined => tf!("{title} — отклонено", "{title} — declined"),
+        Err(e) => {
+            detail = e.clone();
+            tf!("{title} — ошибка", "{title} — failed")
+        }
+    };
+    if let Ok(out) = outcome
+        && matches!(name, "db_query" | "run_command" | "git")
+    {
+        let cut: String = out.chars().take(3000).collect();
+        if !detail.is_empty() {
+            detail.push_str("\n\n");
+        }
+        detail.push_str(&cut);
+    }
+    let who = link
+        .shared
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .client
+        .clone()
+        .filter(|c| !c.is_empty())
+        .unwrap_or_else(|| tr!("ИИ-агент").to_owned());
+    let diff = name == "propose_edit" && (outcome.is_ok() || declined);
+    let _ = link.calls.send(Call::Done(crate::app::plugins::Activity {
+        at: 0.0,
+        who,
+        title,
+        detail,
+        diff,
+        declined,
+    }));
+    link.wake.request_repaint();
+}
+
+fn call(name: &str, args: &Value, link: &Link, detail: &mut String) -> Result<String, String> {
     let s = |k: &str| args[k].as_str().unwrap_or_default().to_owned();
     let reason = s("reason");
     match name {
@@ -700,6 +794,7 @@ fn call(name: &str, args: &Value, link: &Link) -> Result<String, String> {
                 .context_radius(2)
                 .header(tr!("было"), tr!("стало"))
                 .to_string();
+            *detail = diff.clone();
             confirm(link, "edit", location.clone(), diff, &reason)?;
             ui(link, |tx| Call::Apply(location.clone(), text.clone(), tx))?
         }
@@ -745,6 +840,7 @@ fn call(name: &str, args: &Value, link: &Link) -> Result<String, String> {
         "db_query" => {
             let database = s("database");
             let sql = s("sql");
+            *detail = sql.clone();
             confirm(link, &format!("db:{database}"), database.clone(), sql.clone(), &reason)?;
             crate::db::one_shot(&store(), &database, &sql).map(|v| v.to_string())
         }
@@ -753,6 +849,7 @@ fn call(name: &str, args: &Value, link: &Link) -> Result<String, String> {
             let command = s("command");
             let local = target.is_empty() || target == "local";
             let place = if local { tr!("этот компьютер").to_owned() } else { target.clone() };
+            *detail = format!("$ {command}");
             confirm(link, &format!("exec:{place}"), place.clone(), command.clone(), &reason)?;
             let out = if local {
                 crate::plugins::gate::shell(root(link).ok().as_deref(), &command)?
@@ -898,79 +995,109 @@ impl crate::app::TrorApp {
         let mut close = false;
         let mut renew = false;
         let mut toggled = false;
-        let status = match (&self.mcp, &self.mcp_error) {
+        let (dot, status) = match (&self.mcp, &self.mcp_error) {
             (Some(server), _) => match server.client() {
                 Some(client) => (
-                    tf!("Подключён: {client}", "Connected: {client}"),
                     pal.accent,
+                    tf!("Подключён: {client}", "Connected: {client}"),
                 ),
-                None => (
-                    tr!("Включено, агент ещё не подключался").to_owned(),
-                    pal.subtext,
-                ),
+                None => (pal.faint, tr!("Ждёт подключения").to_owned()),
             },
-            (None, Some(error)) => (error.clone(), pal.warn),
-            (None, None) => (tr!("Выключено").to_owned(), pal.subtext),
+            (None, Some(error)) => (pal.warn, error.clone()),
+            (None, None) => (pal.faint, tr!("Выключено").to_owned()),
         };
+        let tab_id = egui::Id::unique("tror_mcp_client");
+        let mut client: u8 = ctx.data(|d| d.get_temp(tab_id)).unwrap_or(0);
         let modal = dialog("tror_mcp", pal).show(ctx, |ui| {
-            ui.set_width(560.0);
+            ui.set_width(520.0);
             close = window_header(ui, pal, tr!("Подключение ИИ-агентов"), true);
-            ui.label(
-                RichText::new(tr!(
-                    "Агент видит открытые вкладки и файлы проекта. Правки файлов, серверы, базы данных, команды и изменения в Git — только после вашего подтверждения в окне TrorPad. Работает, пока TrorPad запущен, и только на этом компьютере."
-                ))
-                .color(pal.subtext),
-            );
+            ui.horizontal(|ui| {
+                toggled = self.settings.agents_switch(ui, pal);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add(egui::Label::new(RichText::new(&status).color(pal.subtext)).truncate());
+                    let (rect, _) =
+                        ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+                    ui.painter().circle_filled(rect.center(), 4.0, dot);
+                });
+            });
+            ui.add_space(14.0);
+            ui.horizontal(|ui| {
+                crate::widgets::segmented(
+                    ui,
+                    pal,
+                    &mut client,
+                    &[(0, "Claude Code"), (1, "Claude Desktop"), (2, "Cursor")],
+                    110.0,
+                );
+            });
             ui.add_space(8.0);
-            toggled = self.settings.agents_switch(ui);
-            ui.label(RichText::new(&status.0).color(status.1));
-            let block = |ui: &mut egui::Ui, heading: &str, text: &str| {
-                ui.add_space(10.0);
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(heading).strong());
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button(tr!("Копировать")).clicked() {
-                            ui.ctx().copy_text(text.to_owned());
-                        }
+            let (hint, full) = match client {
+                0 => (tr!("Выполните в терминале:"), claude.clone()),
+                1 => (
+                    tr!("Добавьте в claude_desktop_config.json:"),
+                    config.clone(),
+                ),
+                _ => (tr!("Добавьте в ~/.cursor/mcp.json:"), config.clone()),
+            };
+            ui.label(RichText::new(hint).color(pal.subtext));
+            let shown = if secret.is_empty() {
+                full.clone()
+            } else {
+                full.replace(&secret, "••••••••")
+            };
+            egui::Frame::new()
+                .fill(pal.mantle)
+                .stroke(egui::Stroke::new(1.0, pal.border))
+                .inner_margin(egui::Margin {
+                    left: 10,
+                    right: 4,
+                    top: 8,
+                    bottom: 8,
+                })
+                .corner_radius(8.0)
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal_top(|ui| {
+                        let copy = ui.available_width() - 30.0;
+                        ui.scope(|ui| {
+                            ui.set_max_width(copy);
+                            ui.add(
+                                egui::Label::new(RichText::new(&shown).monospace().color(pal.text))
+                                    .wrap(),
+                            );
+                        });
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                            if crate::widgets::icon_button(ui, pal, crate::widgets::Icon::Copy)
+                                .clicked()
+                            {
+                                ui.ctx().copy_text(full.clone());
+                                self.notify(tr!("Скопировано"), ctx.input(|i| i.time));
+                            }
+                        });
                     });
                 });
-                egui::Frame::new()
-                    .fill(pal.crust)
-                    .inner_margin(8.0)
-                    .corner_radius(4.0)
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.add(
-                            egui::Label::new(RichText::new(text).monospace())
-                                .selectable(true)
-                                .wrap(),
-                        );
-                    });
-            };
-            block(ui, tr!("Claude Code — выполните в терминале"), &claude);
-            block(
-                ui,
-                tr!("Claude Desktop, Cursor и другие — добавьте в настройки MCP"),
-                &config,
-            );
-            ui.add_space(6.0);
-            ui.label(
-                RichText::new(tr!(
-                    "В командах есть ключ доступа — не публикуйте их. «Новый ключ» отключит все прежние подключения через Claude Code; вторым способом ключ подставляется сам."
-                ))
-                .small()
-                .color(pal.faint),
-            );
-            ui.add_space(10.0);
+            ui.add_space(14.0);
             ui.horizontal(|ui| {
-                if dialog_button(ui, pal, tr!("Готово"), true) {
-                    close = true;
-                }
-                if dialog_button(ui, pal, tr!("Новый ключ"), false) {
+                let link = ui
+                    .add(
+                        egui::Button::new(
+                            RichText::new(tr!("Новый ключ")).small().color(pal.subtext),
+                        )
+                        .frame(false),
+                    )
+                    .on_hover_text(tr!("Отключит всех, кто подключён по старому ключу"))
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                if link.clicked() {
                     renew = true;
                 }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if dialog_button(ui, pal, tr!("Готово"), true) {
+                        close = true;
+                    }
+                });
             });
         });
+        ctx.data_mut(|d| d.insert_temp(tab_id, client));
         if renew {
             match key(true) {
                 Ok(key) => {
@@ -1029,6 +1156,13 @@ impl crate::app::TrorApp {
             Call::Text(location, reply) => {
                 let text = self.find_tab(&location).map(|i| self.docs[i].text());
                 let _ = reply.send(text);
+            }
+            Call::Done(mut activity) => {
+                activity.at = now;
+                self.agent_feed.push(activity);
+                if self.agent_feed.len() > 200 {
+                    self.agent_feed.remove(0);
+                }
             }
             Call::Apply(location, text, reply) => {
                 let index = match self.find_tab(&location) {
@@ -1169,6 +1303,7 @@ mod tests {
         });
         let mut asked = None;
         let mut applied = None;
+        let mut done = Vec::new();
         let started = std::time::Instant::now();
         while applied.is_none() && started.elapsed() < Duration::from_secs(20) {
             if let Some(ask) = server.next_ask() {
@@ -1188,10 +1323,17 @@ mod tests {
                 Some(Call::Tabs(reply)) => {
                     let _ = reply.send(json!([]));
                 }
+                Some(Call::Done(activity)) => done.push(activity),
                 None => std::thread::sleep(Duration::from_millis(10)),
             }
         }
         let reply = edit.join().unwrap();
+        while let Some(call) = server.next_call() {
+            if let Call::Done(activity) = call {
+                done.push(activity);
+            }
+        }
+        assert!(done.iter().any(|a| a.title.contains("a.txt") && a.diff && a.who == "test-agent"));
         let (who, kind, diff) = asked.unwrap();
         assert!(who.contains("test-agent"));
         assert_eq!(kind, "edit");

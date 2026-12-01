@@ -1,9 +1,11 @@
 use super::TrorApp;
 
+mod chat;
 mod manager;
 mod run;
 mod ui;
 
+pub(in crate::app) use chat::Activity;
 pub(in crate::app) use manager::Manager;
 pub(in crate::app) use ui::{PluginDialog, PluginPanel};
 

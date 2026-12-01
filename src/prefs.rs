@@ -259,8 +259,8 @@ impl Settings {
         }
     }
 
-    pub fn agents_switch(&mut self, ui: &mut Ui) -> bool {
-        ui.checkbox(&mut self.mcp, tr!("Разрешить подключение")).changed()
+    pub fn agents_switch(&mut self, ui: &mut Ui, pal: &Palette) -> bool {
+        crate::widgets::switch(ui, pal, &mut self.mcp, tr!("Разрешить подключение"))
     }
 
     pub fn remember_hosts(&mut self, count: usize) {
