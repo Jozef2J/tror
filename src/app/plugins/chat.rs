@@ -150,7 +150,9 @@ fn header(
                     if node["history"].is_array() && icon_button(ui, pal, Icon::History).clicked() {
                         memory.history = !memory.history;
                     }
-                    if icon_button(ui, pal, Icon::Plus).clicked() {
+                    if crate::widgets::icon_hint(ui, pal, Icon::Plus, tr!("Новый разговор"))
+                        .clicked()
+                    {
                         memory.history = false;
                         memory.queued.clear();
                         out.push(("new".into(), Value::Null));

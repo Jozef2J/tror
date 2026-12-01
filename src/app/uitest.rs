@@ -121,19 +121,11 @@ fn ui_database_search_finds_rows() {
         dock::show(&mut state.dock, Pane::Db, &floats);
     }
     harness.run_steps(3);
-    let connect = harness
-        .get_all_by_label("Подключить")
-        .max_by(|a, b| a.rect().left().total_cmp(&b.rect().left()))
-        .unwrap();
-    connect.click();
+    harness.get_by_label("Подключить «shop»").click();
     wait(&mut harness, "подключение к базе", |h| {
-        h.query_by_label("Отключить").is_some()
+        h.query_by_label("Новый запрос").is_some()
     });
-    harness
-        .get_all_by_label("Поиск")
-        .max_by(|a, b| a.rect().top().total_cmp(&b.rect().top()))
-        .unwrap()
-        .click();
+    harness.get_by_label("Поиск по базе").click();
     harness.run_steps(2);
     let row = harness
         .get_all_by_label("Найти")
@@ -176,7 +168,7 @@ fn ui_database_profiles_add_and_save() {
     harness.run_steps(3);
     let databases = |h: &Harness<'_, TrorApp>| crate::remote::Store::load(stored(h.state())).count::<crate::db::DbProfile>();
     let before = databases(&harness);
-    harness.get_by_label("Создать подключение").click();
+    harness.get_by_label("+ Новое подключение").click();
     harness.run_steps(3);
     harness.get_by_label("Профили баз данных");
     harness
@@ -403,20 +395,16 @@ fn ui_database_structure_renames_column() {
         dock::show(&mut state.dock, Pane::Db, &floats);
     }
     harness.run_steps(3);
-    harness
-        .get_all_by_label("Подключить")
-        .max_by(|a, b| a.rect().left().total_cmp(&b.rect().left()))
-        .unwrap()
-        .click();
+    harness.get_by_label("Подключить «shop»").click();
     wait(&mut harness, "подключение к базе", |h| {
-        h.query_by_label("Отключить").is_some()
+        h.query_by_label("Новый запрос").is_some()
     });
     wait(&mut harness, "список таблиц", |h| {
         h.query_by_label_contains("goods").is_some()
     });
-    harness.get_by_label("Структура").click();
+    harness.get_by_label("goods").click_secondary();
     harness.run_steps(2);
-    harness.get_by_label_contains("goods").click();
+    harness.get_by_label("Структура").click();
     wait(&mut harness, "структура таблицы", |h| {
         h.query_by_label("title").is_some()
     });
@@ -427,7 +415,7 @@ fn ui_database_structure_renames_column() {
     harness.run_steps(2);
     let field = harness
         .get_all_by_role(egui::accesskit::Role::TextInput)
-        .min_by(|a, b| a.rect().top().total_cmp(&b.rect().top()))
+        .find(|n| n.value().as_deref() == Some("title"))
         .unwrap();
     field.click();
     harness.run_steps(1);

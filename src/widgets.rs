@@ -1509,6 +1509,8 @@ pub enum Icon {
     Open,
     Branch,
     More,
+    Search,
+    Table,
 }
 
 impl Icon {
@@ -1518,7 +1520,7 @@ impl Icon {
             Icon::Down => tr!("Вниз"),
             Icon::Close => tr!("Закрыть"),
             Icon::Dock => tr!("Закрепить"),
-            Icon::Plus => tr!("Новый разговор"),
+            Icon::Plus => tr!("Добавить"),
             Icon::History => tr!("История"),
             Icon::Copy => tr!("Копировать"),
             Icon::Insert => tr!("Вставить в редактор"),
@@ -1529,6 +1531,8 @@ impl Icon {
             Icon::Open => tr!("Открыть файл"),
             Icon::Branch => tr!("Ветка"),
             Icon::More => tr!("Ещё"),
+            Icon::Search => tr!("Поиск"),
+            Icon::Table => tr!("Таблица"),
         }
     }
 }
@@ -1623,6 +1627,17 @@ pub fn paint_glyph(painter: &egui::Painter, c: Pos2, icon: Icon, color: Color32)
             line(c + v(-3.0, -2.4), c + v(-3.0, 2.9));
             line(c + v(3.5, -0.4), c + v(-2.0, 3.2));
         }
+        Icon::Search => {
+            painter.circle_stroke(c + v(-1.0, -1.0), 4.0, stroke);
+            line(c + v(2.0, 2.0), c + v(5.0, 5.0));
+        }
+        Icon::Table => {
+            let grid = Rect::from_center_size(c, v(11.0, 9.0));
+            let thin = Stroke::new(1.1, color);
+            painter.rect_stroke(grid, 1.5, thin, egui::StrokeKind::Inside);
+            painter.line_segment([egui::pos2(grid.left(), grid.top() + 3.0), egui::pos2(grid.right(), grid.top() + 3.0)], thin);
+            painter.line_segment([egui::pos2(grid.center().x, grid.top() + 3.0), egui::pos2(grid.center().x, grid.bottom())], thin);
+        }
         Icon::More => {
             for dx in [-4.5, 0.0, 4.5] {
                 painter.circle_filled(c + v(dx, 0.0), 1.3, color);
@@ -1638,11 +1653,15 @@ pub fn paint_glyph(painter: &egui::Painter, c: Pos2, icon: Icon, color: Color32)
 }
 
 pub fn icon_button(ui: &mut Ui, pal: &Palette, icon: Icon) -> egui::Response {
+    icon_hint(ui, pal, icon, icon.hint())
+}
+
+pub fn icon_hint(ui: &mut Ui, pal: &Palette, icon: Icon, hint: &str) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(26.0, 24.0), Sense::click());
     let response = response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(icon.hint());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, icon.hint()));
+        .on_hover_text(hint);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, hint));
     if response.hovered() {
         ui.painter().rect_filled(
             rect,

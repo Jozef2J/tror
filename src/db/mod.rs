@@ -20,6 +20,7 @@ mod search;
 mod history;
 mod sql;
 mod structure;
+mod tabs;
 
 pub use crate::remote::{DbKind, DbProfile};
 pub use engine::{MAX_ROWS, Source, Table};
@@ -403,6 +404,13 @@ pub struct DbPanel {
     structure: structure::State,
     find: Find,
     found: Option<(Hits, usize)>,
+    tabs: Vec<tabs::Tab>,
+    active_tab: usize,
+    pending_tab: Option<usize>,
+    search_open: bool,
+    shown_at: f64,
+    now: f64,
+    filter: String,
 }
 
 impl DbPanel {
@@ -442,6 +450,7 @@ impl DbPanel {
         self.status.clear();
         let source = source_of(&sql, &self.current);
         self.last_sql = sql.clone();
+        self.pending_tab = Some(self.active_tab);
         let profile = self.profile.clone();
         self.history
             .get_or_insert_with(|| {
@@ -454,6 +463,7 @@ impl DbPanel {
     fn run_on(&mut self, sql: String, source: Option<Source>) {
         self.status.clear();
         self.last_sql = sql.clone();
+        self.pending_tab = Some(self.active_tab);
         self.send(Cmd::Query(sql, source));
     }
 
@@ -544,47 +554,8 @@ impl DbPanel {
                     }
                 }
                 Event::Result(table, source, keys) => {
-                    self.status = if table.columns.is_empty() {
-                        tf!("Выполнено: затронуто строк {}, {:.1} мс. {}", "Done: rows affected {}, {:.1} ms. {}",
-                            table.affected,
-                            table.elapsed.as_secs_f64() * 1000.0,
-                            table.info
-                        )
-                    } else {
-                        tf!("Строк: {}{}, {:.1} мс", "Rows: {}{}, {:.1} ms",
-                            table.rows.len(),
-                            if table.truncated {
-                                tf!(" (показаны первые {})", " (first {} shown)", max_rows())
-                            } else {
-                                String::new()
-                            },
-                            table.elapsed.as_secs_f64() * 1000.0
-                        )
-                    };
-                    self.error = false;
-                    self.widths = table
-                        .columns
-                        .iter()
-                        .enumerate()
-                        .map(|(i, name)| {
-                            let widest = table
-                                .rows
-                                .iter()
-                                .take(300)
-                                .map(|row| row[i].as_deref().map_or(4, |c| c.chars().count()))
-                                .max()
-                                .unwrap_or(0);
-                            widest.max(name.chars().count()).clamp(4, 48) as f32
-                        })
-                        .collect();
-                    self.picked = None;
-                    self.keys = keys
-                        .into_iter()
-                        .filter(|k| table.columns.contains(k))
-                        .collect();
-                    self.source = source;
-                    self.edits = Edits::default();
-                    self.result = Some(table);
+                    let now = self.now;
+                    self.deliver(table, source, keys, now);
                 }
                 Event::Found(found, total) => {
                     let hits: u64 = found.iter().map(|f| f.1).sum();
@@ -642,24 +613,60 @@ impl DbPanel {
         }
     }
 
+    pub(super) fn show_result(&mut self, table: Table, source: Option<Source>, keys: Vec<String>, now: f64) {
+        self.status = if table.columns.is_empty() {
+            tf!("Выполнено: затронуто строк {}, {:.1} мс. {}", "Done: rows affected {}, {:.1} ms. {}",
+                table.affected,
+                table.elapsed.as_secs_f64() * 1000.0,
+                table.info
+            )
+        } else {
+            tf!("Строк: {}{} · {:.0} мс", "Rows: {}{} · {:.0} ms",
+                table.rows.len(),
+                if table.truncated {
+                    tf!(" (показаны первые {})", " (first {} shown)", max_rows())
+                } else {
+                    String::new()
+                },
+                table.elapsed.as_secs_f64() * 1000.0
+            )
+        };
+        self.error = false;
+        self.widths = table
+            .columns
+            .iter()
+            .enumerate()
+            .map(|(i, name)| {
+                let widest = table
+                    .rows
+                    .iter()
+                    .take(300)
+                    .map(|row| row[i].as_deref().map_or(4, |c| c.chars().count()))
+                    .max()
+                    .unwrap_or(0);
+                widest.max(name.chars().count()).clamp(4, 48) as f32
+            })
+            .collect();
+        self.picked = None;
+        self.keys = keys
+            .into_iter()
+            .filter(|k| table.columns.contains(k))
+            .collect();
+        self.source = source;
+        self.edits = Edits::default();
+        self.result = Some(table);
+        self.shown_at = now;
+    }
+
     pub fn ui(&mut self, ui: &mut Ui, pal: &Palette, font_size: f32) {
         let ctx = ui.ctx().clone();
         self.reload();
         self.poll();
-        ui.add_space(8.0);
-        if self.store.count::<DbProfile>() == 0 {
-            crate::widgets::wrapped_row(ui, 8.0, |ui| {
-                ui.label(RichText::new(tr!("Подключений к базам пока нет.")).color(pal.subtext));
-                if ui
-                    .add(Button::new(tr!("Создать подключение")))
-                    .clicked()
-                {
-                    self.open_editor(true);
-                }
-            });
-            return;
+        self.now = ui.input(|i| i.time);
+        let count = self.store.count::<DbProfile>();
+        if count > 0 {
+            self.selected = self.selected.min(count - 1);
         }
-        self.selected = self.selected.min(self.store.count::<DbProfile>() - 1);
         let active = self.conn.is_some();
         let names: Vec<(String, String)> = self
             .store
@@ -668,45 +675,120 @@ impl DbPanel {
             .collect();
         let list_id = egui::Id::unique("tror_db_profile");
         let mut action = crate::widgets::profile_dialogs(&ctx, pal, list_id, &names);
-        crate::widgets::wrapped_row(ui, 8.0, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                let width = (ui.available_width() - 32.0).max(40.0);
-                ui.add_enabled_ui(!active, |ui| {
-                    let combo = ComboBox::from_id_salt(list_id)
-                        .width(width)
-                        .truncate()
-                        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                        .selected_text(names[self.selected].0.clone())
-                        .show_ui(ui, |ui| {
-                            if let Some(a) = crate::widgets::profile_list(
-                                ui,
-                                list_id,
-                                &names,
-                                Some(self.selected),
-                                tr!("Добавить подключение…"),
-                            ) {
-                                action = Some(a);
-                            }
-                        });
-                    let current = self.selected;
-                    let name = names[current].0.clone();
-                    if let Some(a) =
-                        crate::widgets::profile_context(ui, list_id, &combo.response, current, &name)
-                    {
-                        action = Some(a);
+        let mut refresh = false;
+        let mut import_sql = false;
+        let mut disconnect = false;
+        egui::Frame::new()
+            .inner_margin(egui::Margin::symmetric(8, 6))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    if count > 0 {
+                        let name = names[self.selected].0.clone();
+                        let place = if self.version.is_some() && !self.current.is_empty() {
+                            format!("  / {}", self.current)
+                        } else {
+                            String::new()
+                        };
+                        let text_width = ui
+                            .painter()
+                            .layout_no_wrap(format!("{name}{place}"), FontId::proportional(13.0), pal.text)
+                            .size()
+                            .x;
+                        let (rect, chip) = ui.allocate_exact_size(egui::vec2(text_width + 46.0, 26.0), Sense::click());
+                        let chip = chip.on_hover_cursor(egui::CursorIcon::PointingHand);
+                        ui.painter().rect_filled(rect, 6.0, if chip.hovered() { pal.surface_hover } else { pal.surface });
+                        let (dot, pulse) = if self.version.is_some() {
+                            (egui::Color32::from_rgb(0x3f, 0xb9, 0x50), false)
+                        } else if self.busy && active {
+                            (pal.accent, true)
+                        } else if self.error {
+                            (pal.warn, false)
+                        } else {
+                            (pal.faint, false)
+                        };
+                        let alpha = if pulse { 0.45 + 0.55 * (self.now * 4.0).sin().abs() as f32 } else { 1.0 };
+                        ui.painter().circle_filled(egui::pos2(rect.left() + 12.0, rect.center().y), 3.5, dot.gamma_multiply(alpha));
+                        let mut job = egui::text::LayoutJob::default();
+                        job.append(&name, 0.0, egui::TextFormat::simple(FontId::proportional(13.0), pal.text));
+                        job.append(&place, 0.0, egui::TextFormat::simple(FontId::proportional(13.0), pal.faint));
+                        let galley = ui.painter().layout_job(job);
+                        ui.painter().galley(egui::pos2(rect.left() + 22.0, rect.center().y - galley.size().y / 2.0), galley, pal.text);
+                        crate::widgets::paint_glyph(ui.painter(), egui::pos2(rect.right() - 11.0, rect.center().y), crate::widgets::Icon::Down, pal.faint);
+                        if pulse {
+                            ui.ctx().request_repaint();
+                        }
+                        egui::Popup::menu(&chip)
+                            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                            .show(|ui| {
+                                if let Some(a) = crate::widgets::profile_list(ui, list_id, &names, Some(self.selected), tr!("Добавить подключение…")) {
+                                    action = Some(a);
+                                    ui.close();
+                                }
+                                if active {
+                                    ui.separator();
+                                    if ui.button(tr!("Отключить")).clicked() {
+                                        disconnect = true;
+                                        ui.close();
+                                    }
+                                }
+                            });
+                        if let Some(a) = crate::widgets::profile_context(ui, list_id, &chip, self.selected, &name) {
+                            action = Some(a);
+                        }
                     }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        use crate::widgets::{Icon, icon_button};
+                        let more = icon_button(ui, pal, Icon::More);
+                        egui::Popup::menu(&more)
+                            .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
+                            .show(|ui| {
+                                ui.set_min_width(220.0);
+                                if ui.button(tr!("Добавить подключение…")).clicked() {
+                                    action = Some(crate::widgets::ProfileAction::Add);
+                                }
+                                if count > 0 && ui.button(tr!("Изменить подключение…")).clicked() {
+                                    action = Some(crate::widgets::ProfileAction::Edit(self.selected));
+                                }
+                                if self.version.is_some() {
+                                    if ui.button(tr!("Импорт SQL…")).on_hover_text(tr!("Выполнить запросы из файла .sql (например, дамп базы) в одной транзакции")).clicked() {
+                                        import_sql = true;
+                                    }
+                                    ui.separator();
+                                    if ui.button(tr!("Отключить")).clicked() {
+                                        disconnect = true;
+                                    }
+                                }
+                            });
+                        if self.version.is_some() {
+                            if icon_button(ui, pal, Icon::Refresh).clicked() {
+                                refresh = true;
+                            }
+                            if crate::widgets::icon_hint(ui, pal, Icon::Search, tr!("Поиск по базе")).clicked()
+                            {
+                                self.search_open = true;
+                                self.mode = Mode::Search;
+                            }
+                            if crate::widgets::icon_hint(ui, pal, Icon::Plus, tr!("Новый запрос")).clicked() {
+                                self.new_query_tab();
+                            }
+                        }
+                    });
                 });
-                if crate::widgets::plus_button(ui, pal, egui::vec2(26.0, 24.0))
-                    .on_hover_text(tr!("Добавить подключение"))
-                    .clicked()
-                {
-                    action = Some(crate::widgets::ProfileAction::Add);
+                if self.error && !self.status.is_empty() {
+                    ui.add(egui::Label::new(RichText::new(&self.status).small().color(pal.warn)).wrap());
                 }
             });
-        });
+        let y = ui.cursor().top();
+        ui.painter().hline(ui.max_rect().x_range(), y, Stroke::new(1.0, pal.border));
         match action {
-            Some(crate::widgets::ProfileAction::Select(i)) => self.selected = i,
+            Some(crate::widgets::ProfileAction::Select(i)) => {
+                if self.conn.is_some() {
+                    self.disconnect();
+                }
+                self.selected = i;
+                self.connect(&ctx);
+            }
             Some(crate::widgets::ProfileAction::Edit(i)) => {
                 self.selected = i;
                 self.open_editor(false);
@@ -715,52 +797,40 @@ impl DbPanel {
                 let _ = self.store.rename::<DbProfile>(i, name);
             }
             Some(crate::widgets::ProfileAction::Delete(i)) => {
-                if i < self.store.count::<DbProfile>() && !active {
+                if i < self.store.count::<DbProfile>() && !(active && i == self.selected) {
                     let _ = self.store.remove::<DbProfile>(i);
                     self.selected = self.selected.min(self.store.count::<DbProfile>().saturating_sub(1));
-                    if self.store.count::<DbProfile>() == 0 {
-                        return;
-                    }
                 }
             }
             Some(crate::widgets::ProfileAction::Add) => self.open_editor(true),
             None => {}
         }
-        crate::widgets::wrapped_row(ui, 8.0, |ui| {
-            let label = if active { tr!("Отключить") } else { tr!("Подключить") };
-            if ui.add(Button::new(label)).clicked() {
-                if active {
-                    self.disconnect();
-                    self.status = tr!("Отключено").into();
-                    self.error = false;
-                } else {
-                    self.connect(&ctx);
+        if disconnect {
+            self.disconnect();
+            self.status = tr!("Отключено").into();
+            self.error = false;
+        }
+        if refresh {
+            self.send(Cmd::Databases);
+        }
+        if import_sql
+            && let Some(path) = rfd::FileDialog::new().add_filter("SQL", &["sql", "txt"]).pick_file()
+        {
+            match std::fs::read(&path) {
+                Ok(bytes) => {
+                    let text = String::from_utf8_lossy(&bytes);
+                    let statements = split_sql(&text);
+                    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    self.import = Some((name, statements));
+                }
+                Err(e) => {
+                    self.status = tf!("Не удалось прочитать {}: {e}", "Could not read {}: {e}", path.display());
+                    self.error = true;
                 }
             }
-            if self.busy {
-                ui.spinner();
-            }
-            ui.add(
-                egui::Label::new(RichText::new(&self.status).small().color(if self.error {
-                    pal.warn
-                } else {
-                    pal.subtext
-                }))
-                .truncate(),
-            );
-        });
-        ui.add_space(6.0);
+        }
         if self.version.is_none() {
-            if !self.busy {
-                ui.add_space(4.0);
-                crate::widgets::wrapped_row(ui, 8.0, |ui| {
-                    ui.label(
-                        RichText::new(tr!("Выберите подключение и нажмите «Подключить». Здесь появятся таблицы, редактор запросов, поиск по базе и структура таблиц."))
-                            .small()
-                            .color(pal.subtext),
-                    );
-                });
-            }
+            self.chooser(ui, pal, &names, &ctx);
             return;
         }
         let rect = ui.available_rect_before_wrap();
@@ -846,61 +916,90 @@ impl DbPanel {
     }
 
     fn tree(&mut self, ui: &mut Ui, pal: &Palette) {
-        let mut refresh = false;
+        let refresh = false;
         let mut csv_into: Option<(String, String)> = None;
         let kind = self.kind;
-        ui.horizontal(|ui| {
-            let title = match kind {
-                DbKind::MySql => tr!("Базы и таблицы"),
-                DbKind::Postgres => tr!("Схемы и таблицы"),
-                DbKind::Sqlite => tr!("Таблицы"),
-            };
-            ui.label(RichText::new(title).small().color(pal.faint));
-            if crate::widgets::refresh_button(ui, pal)
-                .on_hover_text(tr!("Обновить список"))
-                .clicked()
-            {
-                refresh = true;
-            }
-        });
+        ui.add_space(6.0);
+        ui.add(
+            egui::TextEdit::singleline(&mut self.filter)
+                .hint_text(RichText::new(tr!("Найти таблицу")).color(pal.faint))
+                .desired_width(f32::INFINITY)
+                .margin(egui::Margin::symmetric(8, 4)),
+        );
+        ui.add_space(4.0);
+        let filter = self.filter.trim().to_lowercase();
         let mut toggle = None;
         let mut run: Option<(String, String, bool)> = None;
         let mut show: Option<(String, String)> = None;
+        let mut open: Option<(String, String)> = None;
+        let single = self.schemas.len() == 1;
+        let active_table = self.source.clone();
         ScrollArea::vertical()
             .id_salt("tror_db_tree")
             .auto_shrink(false)
             .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 1.0;
+                ui.spacing_mut().item_spacing.y = 0.0;
                 for (index, schema) in self.schemas.iter().enumerate() {
                     let current = schema.name == self.current;
-                    let mark = if schema.open { "▼" } else { "▶" };
-                    let text = RichText::new(format!("{mark}  {}", schema.name))
-                        .color(if current { pal.accent } else { pal.text });
-                    if ui.add(Button::new(text).frame(false).truncate()).clicked() {
-                        toggle = Some(index);
+                    if !single {
+                        let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 24.0), Sense::click());
+                        let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+                        if response.hovered() {
+                            ui.painter().rect_filled(rect, 5.0, pal.surface);
+                        }
+                        let glyph = if schema.open { crate::widgets::Icon::Down } else { crate::widgets::Icon::Up };
+                        let arrow = egui::pos2(rect.left() + 9.0, rect.center().y);
+                        if schema.open {
+                            crate::widgets::paint_glyph(ui.painter(), arrow, glyph, pal.faint);
+                        } else {
+                            let s = Stroke::new(1.4, pal.faint);
+                            ui.painter().line_segment([arrow + egui::vec2(-2.0, -4.0), arrow + egui::vec2(2.5, 0.0)], s);
+                            ui.painter().line_segment([arrow + egui::vec2(2.5, 0.0), arrow + egui::vec2(-2.0, 4.0)], s);
+                        }
+                        ui.painter().text(
+                            egui::pos2(rect.left() + 20.0, rect.center().y),
+                            egui::Align2::LEFT_CENTER,
+                            &schema.name,
+                            FontId::new(13.0, crate::theme::medium()),
+                            if current { pal.text } else { pal.subtext },
+                        );
+                        if response.clicked() {
+                            toggle = Some(index);
+                        }
                     }
-                    if !schema.open {
+                    if !schema.open && !single {
                         continue;
                     }
+                    let indent = if single { 0.0 } else { 14.0 };
                     match &schema.tables {
                         None => {
-                            ui.label(RichText::new("      …").color(pal.faint));
+                            ui.label(RichText::new("   …").color(pal.faint));
                         }
                         Some(tables) => {
-                            for table in tables {
-                                let response = ui.add(
-                                    Button::new(
-                                        RichText::new(format!("      {table}")).color(pal.subtext),
-                                    )
-                                    .frame(false)
-                                    .truncate(),
+                            for table in tables.iter().filter(|t| filter.is_empty() || t.to_lowercase().contains(&filter)) {
+                                let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 24.0), Sense::click());
+                                let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+                                response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, table.as_str()));
+                                let chosen = active_table.as_ref().is_some_and(|s| s.schema == schema.name && &s.table == table);
+                                if chosen || response.hovered() {
+                                    ui.painter().rect_filled(rect, 5.0, if chosen { pal.surface } else { pal.crust });
+                                }
+                                crate::widgets::paint_glyph(
+                                    ui.painter(),
+                                    egui::pos2(rect.left() + indent + 11.0, rect.center().y),
+                                    crate::widgets::Icon::Table,
+                                    if chosen { pal.accent } else { pal.faint },
                                 );
+                                let mut job = egui::text::LayoutJob::simple_singleline(table.clone(), FontId::proportional(13.0), if chosen { pal.text } else { pal.subtext });
+                                job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width() - indent - 30.0);
+                                let galley = ui.painter().layout_job(job);
+                                ui.painter().galley(egui::pos2(rect.left() + indent + 22.0, rect.center().y - galley.size().y / 2.0), galley, pal.text);
                                 let queries = self.table_queries(&schema.name, table);
                                 if response.clicked() {
                                     if self.mode == Mode::Structure {
                                         show = Some((schema.name.clone(), table.clone()));
                                     } else {
-                                        run = Some((schema.name.clone(), queries[0].1.clone(), true));
+                                        open = Some((schema.name.clone(), table.clone()));
                                     }
                                 }
                                 response.context_menu(|ui| {
@@ -925,6 +1024,11 @@ impl DbPanel {
                     }
                 }
             });
+        if let Some((schema, table)) = open {
+            let sql = self.table_queries(&schema, &table)[0].1.clone();
+            self.current = schema.clone();
+            self.open_table_tab(Source { schema, table }, sql);
+        }
         if refresh {
             self.send(Cmd::Databases);
         }
@@ -978,21 +1082,13 @@ impl DbPanel {
     }
 
     fn main(&mut self, ui: &mut Ui, pal: &Palette, font_size: f32) {
-        ui.add_space(2.0);
-        ui.horizontal(|ui| {
-            crate::widgets::segmented(
-                ui,
-                pal,
-                &mut self.mode,
-                &[
-                    (Mode::Query, tr!("Запрос")),
-                    (Mode::Search, tr!("Поиск")),
-                    (Mode::Structure, tr!("Структура")),
-                ],
-                96.0,
-            );
-        });
+        ui.add_space(4.0);
+        self.tab_strip(ui, pal);
         ui.add_space(6.0);
+        if self.mode != Mode::Query && !self.status.is_empty() && !self.error {
+            ui.add(egui::Label::new(RichText::new(&self.status).small().color(pal.subtext)).truncate());
+            ui.add_space(4.0);
+        }
         if self.mode == Mode::Search {
             self.search_view(ui, pal);
             return;
@@ -1003,149 +1099,121 @@ impl DbPanel {
         }
         let font = FontId::monospace(font_size - 1.0);
         let run_key = ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
-        let output = TextEdit::multiline(&mut self.sql)
-            .id_salt("tror_db_sql")
-            .font(font.clone())
-            .hint_text(
-                tr!("SQL-запрос — Ctrl+Enter для выполнения (выделенный фрагмент выполняется отдельно)"),
-            )
-            .desired_rows(4)
-            .desired_width(f32::INFINITY)
-            .show(ui);
-        let selected = output
-            .cursor_range
-            .map(|range| range.as_sorted_char_range())
-            .filter(|range| !range.is_empty())
-            .map(|range| {
-                self.sql
-                    .chars()
-                    .skip(range.start.0)
-                    .take(range.end.0 - range.start.0)
-                    .collect::<String>()
-            });
         let mut export = None;
         let mut apply = false;
         let mut discard = false;
         let mut add_row = false;
-        ui.horizontal_wrapped(|ui| {
-            let run = ui
-                .add_enabled(
-                    !self.busy,
-                    crate::widgets::primary(tr!("Выполнить"), pal),
-                ).lit(ui)
-                .clicked();
-            if (run || (run_key && output.response.has_focus())) && !self.busy {
-                self.run(selected.unwrap_or_else(|| self.sql.clone()));
-            }
-            let history = self.history.get_or_insert_with(|| {
-                History::load(eframe::storage_dir("Tror").map(|d| d.join("db_history.json")))
-            });
-            let recent: Vec<String> = history.recent(&self.profile).take(40).map(str::to_owned).collect();
-            ui.add_enabled_ui(!recent.is_empty(), |ui| {
-                ui.menu_button(tr!("История"), |ui| {
-                    ui.set_min_width(360.0);
-                    ui.set_max_width(520.0);
-                    egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
-                        for sql in &recent {
-                            let line: String = sql.split_whitespace().collect::<Vec<_>>().join(" ");
-                            let short: String = line.chars().take(90).collect();
-                            let label = if short.len() < line.len() { format!("{short}…") } else { short };
-                            if ui
-                                .add(egui::Button::new(RichText::new(label).font(font.clone())).truncate())
-                                .on_hover_text(sql)
-                                .clicked()
-                            {
-                                self.sql.clone_from(sql);
-                                output.response.request_focus();
-                                ui.close();
+        let mut run_now = false;
+        let editor_id = egui::Id::unique("tror_db_sql");
+        let frame = egui::Frame::new()
+            .fill(pal.crust)
+            .stroke(Stroke::new(1.0, pal.border))
+            .corner_radius(8.0)
+            .inner_margin(egui::Margin { left: 8, right: 8, top: 6, bottom: 6 })
+            .show(ui, |ui| {
+                let output = TextEdit::multiline(&mut self.sql)
+                    .id(editor_id)
+                    .font(font.clone())
+                    .frame(egui::Frame::NONE)
+                    .hint_text(RichText::new(tr!("SQL-запрос — Ctrl+Enter для выполнения (выделенный фрагмент выполняется отдельно)")).color(pal.faint))
+                    .desired_rows(3)
+                    .desired_width(f32::INFINITY)
+                    .show(ui);
+                let selected = output
+                    .cursor_range
+                    .map(|range| range.as_sorted_char_range())
+                    .filter(|range| !range.is_empty())
+                    .map(|range| {
+                        self.sql
+                            .chars()
+                            .skip(range.start.0)
+                            .take(range.end.0 - range.start.0)
+                            .collect::<String>()
+                    });
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let label = if self.busy { tr!("Выполняется…") } else { tr!("Выполнить") };
+                        let run = ui
+                            .add_enabled(!self.busy, crate::widgets::primary(label, pal))
+                            .lit(ui)
+                            .on_hover_text("Ctrl+Enter")
+                            .clicked();
+                        if self.busy {
+                            let (rect, _) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), Sense::hover());
+                            let turn = (self.now * 3.0) as f32;
+                            for i in 0..6 {
+                                let a = turn + i as f32 * std::f32::consts::PI / 3.0;
+                                let d = egui::vec2(a.cos(), a.sin());
+                                ui.painter().line_segment([rect.center() + d * 1.5, rect.center() + d * 6.0], Stroke::new(2.0, pal.accent));
                             }
+                            ui.ctx().request_repaint();
+                        }
+                        let history = self.history.get_or_insert_with(|| {
+                            History::load(eframe::storage_dir("Tror").map(|d| d.join("db_history.json")))
+                        });
+                        let recent: Vec<String> = history.recent(&self.profile).take(40).map(str::to_owned).collect();
+                        let clock = crate::widgets::icon_button(ui, pal, crate::widgets::Icon::History);
+                        egui::Popup::menu(&clock)
+                            .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
+                            .show(|ui| {
+                                ui.set_min_width(360.0);
+                                ui.set_max_width(520.0);
+                                if recent.is_empty() {
+                                    ui.label(RichText::new(tr!("История пока пуста")).color(pal.faint));
+                                }
+                                egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                                    for sql in &recent {
+                                        let line: String = sql.split_whitespace().collect::<Vec<_>>().join(" ");
+                                        let short: String = line.chars().take(90).collect();
+                                        let label = if short.len() < line.len() { format!("{short}…") } else { short };
+                                        if ui
+                                            .add(egui::Button::new(RichText::new(label).font(font.clone())).truncate())
+                                            .on_hover_text(sql)
+                                            .clicked()
+                                        {
+                                            self.sql.clone_from(sql);
+                                        }
+                                    }
+                                });
+                            });
+                        if (run || (run_key && output.response.has_focus())) && !self.busy {
+                            run_now = true;
                         }
                     });
                 });
+                selected
             });
-            if ui
-                .add_enabled(!self.busy, egui::Button::new(tr!("Импорт SQL…")))
-                .on_hover_text(tr!("Выполнить запросы из файла .sql (например, дамп базы) в одной транзакции"))
-                .clicked()
-                && let Some(path) = rfd::FileDialog::new()
-                    .add_filter("SQL", &["sql", "txt"])
-                    .pick_file()
-            {
-                match std::fs::read(&path) {
-                    Ok(bytes) => {
-                        let text = String::from_utf8_lossy(&bytes);
-                        let statements = split_sql(&text);
-                        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                        self.import = Some((name, statements));
+        if run_now {
+            let selected = frame.inner;
+            self.run(selected.unwrap_or_else(|| self.sql.clone()));
+        }
+        ui.add_space(6.0);
+        let has_table = self.result.as_ref().is_some_and(|t| !t.columns.is_empty());
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            ui.add(
+                egui::Label::new(RichText::new(&self.status).small().color(if self.error { pal.warn } else { pal.subtext }))
+                    .truncate(),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                use crate::widgets::Icon;
+                if has_table {
+                    if crate::widgets::icon_hint(ui, pal, Icon::Insert, tr!("Экспорт: CSV, JSON или SQL — формат выбирается в окне сохранения")).clicked()
+                    {
+                        export = Some(true);
                     }
-                    Err(e) => {
-                        self.status = tf!("Не удалось прочитать {}: {e}", "Could not read {}: {e}", path.display());
-                        self.error = true;
+                    if crate::widgets::icon_hint(ui, pal, Icon::Copy, tr!("Вся таблица результата в буфер обмена")).clicked()
+                    {
+                        export = Some(false);
                     }
                 }
-            }
-            if self.result.as_ref().is_some_and(|t| !t.columns.is_empty()) {
-                ui.separator();
-                if ui.button(tr!("Экспорт…")).on_hover_text(tr!("В файл CSV, JSON или SQL — формат выбирается в окне сохранения")).clicked() {
-                    export = Some(true);
-                }
-                if ui
-                    .button(tr!("Копировать (TSV)"))
-                    .on_hover_text(tr!("Вся таблица результата в буфер обмена"))
-                    .clicked()
-                {
-                    export = Some(false);
-                }
-            }
-            if self.editable() {
-                if ui
-                    .button(tr!("+ Строка"))
-                    .on_hover_text(tr!("Добавить строку в таблицу"))
-                    .clicked()
-                {
+                if self.editable() && crate::widgets::icon_hint(ui, pal, Icon::Plus, tr!("Добавить строку в таблицу")).clicked() {
                     add_row = true;
                 }
-                let count = self.edits.count();
-                if count > 0 {
-                    if ui
-                        .add(
-                            crate::widgets::primary(tf!("Применить изменения ({count})", "Apply changes ({count})"), pal),
-                        ).lit(ui)
-                        .clicked()
-                    {
-                        apply = true;
-                    }
-                    if ui.button(tr!("Отменить")).clicked() {
-                        discard = true;
-                    }
-                }
-            }
-            if !self.current.is_empty() {
-                let what = match self.kind {
-                    DbKind::MySql => tr!("база"),
-                    DbKind::Postgres => tr!("схема"),
-                    DbKind::Sqlite => tr!("база"),
-                };
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(
-                        RichText::new(format!("{what}: {}", self.current))
-                            .small()
-                            .color(pal.subtext),
-                    );
-                });
-            }
+            });
         });
-        if discard {
-            self.edits = Edits::default();
-        }
         if add_row && let Some(table) = &self.result {
             self.edits.added.push(vec![None; table.columns.len()]);
-        }
-        if apply {
-            let statements = self.statements();
-            if !statements.is_empty() {
-                self.edits.confirm = Some(statements);
-            }
         }
         if let (Some(to_file), Some(table)) = (export, &self.result) {
             if to_file {
@@ -1187,15 +1255,50 @@ impl DbPanel {
                     .small()
                     .color(pal.faint),
             );
-        } else if self.editable() {
-            ui.label(
-                RichText::new(tr!("Двойной щелчок по ячейке — правка, Enter — принять, Esc — отмена. Правый щелчок — NULL и удаление строки."))
-                    .small()
-                    .color(pal.faint),
-            );
         }
         ui.add_space(4.0);
-        self.grid(ui, pal, &font, font_size);
+        let fade = ((self.now - self.shown_at) / 0.25).clamp(0.0, 1.0) as f32;
+        if fade < 1.0 {
+            ui.ctx().request_repaint();
+        }
+        let pending = self.edits.count();
+        let room = ui.available_height() - if pending > 0 { 40.0 } else { 0.0 };
+        ui.allocate_ui(egui::vec2(ui.available_width(), room.max(60.0)), |ui| {
+            ui.set_opacity(fade);
+            self.grid(ui, pal, &font, font_size);
+        });
+        if pending > 0 {
+            egui::Frame::new()
+                .fill(pal.warn.gamma_multiply(0.14))
+                .corner_radius(6.0)
+                .inner_margin(egui::Margin::symmetric(10, 4))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(tf!("Не сохранено изменений: {pending}", "Unsaved changes: {pending}"))
+                                .small()
+                                .color(pal.warn),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.add(crate::widgets::primary(tr!("Применить"), pal)).lit(ui).clicked() {
+                                apply = true;
+                            }
+                            if ui.button(tr!("Отменить")).clicked() {
+                                discard = true;
+                            }
+                        });
+                    });
+                });
+        }
+        if discard {
+            self.edits = Edits::default();
+        }
+        if apply {
+            let statements = self.statements();
+            if !statements.is_empty() {
+                self.edits.confirm = Some(statements);
+            }
+        }
     }
 
 }
