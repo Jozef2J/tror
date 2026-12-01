@@ -149,6 +149,9 @@ pub(super) fn process_events(ui: &Ui, doc: &mut Document, m: &Metrics, events: V
                 let clean: String = text.chars().filter(|c| !c.is_control()).collect();
                 if !clean.is_empty() {
                     doc.insert_text(&clean);
+                    if clean.chars().count() == 1 && clean.ends_with(['}', ']', ')', '>', ';', ':']) {
+                        doc.align_closer();
+                    }
                     typed = Typed::Text;
                 }
             }

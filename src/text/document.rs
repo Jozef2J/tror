@@ -270,7 +270,7 @@ pub fn set_indent(unit: String) {
     }
 }
 
-fn indent_unit() -> String {
+pub(crate) fn indent_unit() -> String {
     INDENT
         .lock()
         .ok()
@@ -719,34 +719,6 @@ impl Document {
             EditKind::Insert
         };
         self.replace(self.selection(), text, kind);
-    }
-
-    pub fn newline(&mut self) {
-        if self.multi() {
-            self.edit_each(EditKind::Other, |doc, c| {
-                let start = c.0.min(c.1);
-                let line = doc.rope.char_to_line(start);
-                let line_start = doc.rope.line_to_char(line);
-                let indent: String = doc
-                    .rope
-                    .slice(line_start..start)
-                    .chars()
-                    .take_while(|c| *c == ' ' || *c == '\t')
-                    .collect();
-                (start..c.0.max(c.1), format!("\n{indent}"))
-            });
-            return;
-        }
-        let start = self.selection().start;
-        let line = self.rope.char_to_line(start);
-        let line_start = self.rope.line_to_char(line);
-        let indent: String = self
-            .rope
-            .slice(line_start..start)
-            .chars()
-            .take_while(|c| *c == ' ' || *c == '\t')
-            .collect();
-        self.replace(self.selection(), &format!("\n{indent}"), EditKind::Other);
     }
 
     pub fn backspace(&mut self, word: bool) {
@@ -1724,7 +1696,8 @@ mod tests {
         doc.move_to(doc.len(), false);
         doc.newline();
         doc.insert_text("y");
-        assert_eq!(text(&doc), "\tif (x) {\n\ty");
+        assert_eq!(text(&doc), "\tif (x) {\n\t\ty");
+        doc.backspace(false);
         doc.backspace(false);
         doc.backspace(false);
         doc.backspace(false);
@@ -1734,6 +1707,39 @@ mod tests {
         doc.move_to(1, false);
         doc.delete(true);
         assert_eq!(text(&doc), "\t (x) ");
+    }
+
+    #[test]
+    fn enter_indents_blocks_and_aligns_closers() {
+        let enter = |source: &str, at: usize| {
+            let mut doc = Document::from_text(source);
+            doc.move_to(at, false);
+            doc.newline();
+            doc.insert_text("|");
+            text(&doc)
+        };
+        assert_eq!(enter("\tf() {}", 6), "\tf() {\n\t\t|\n\t}");
+        assert_eq!(enter("\t<div></div>", 6), "\t<div>\n\t\t|\n\t</div>");
+        assert_eq!(enter("<?if ($a):?>", 12), "<?if ($a):?>\n\t|");
+        assert_eq!(enter("<ul>", 4), "<ul>\n\t|");
+        assert_eq!(enter("<br>", 4), "<br>\n|");
+        assert_eq!(enter("\t<p>a</p>", 9), "\t<p>a</p>\n\t|");
+        assert_eq!(enter("\tx = 1;  ", 10), "\tx = 1;\n\t|");
+        assert_eq!(
+            enter("<?if ($a):?>\n\t<div>\n\t\t<p></p>\n\t</div>\n\t<?endif;?>", 49),
+            "<?if ($a):?>\n\t<div>\n\t\t<p></p>\n\t</div>\n<?endif;?>\n|"
+        );
+        let mut doc = Document::from_text("if (a) {\n\tb();\n\t");
+        doc.move_to(doc.len(), false);
+        doc.insert_text("}");
+        doc.align_closer();
+        assert_eq!(text(&doc), "if (a) {\n\tb();\n}");
+        assert_eq!(doc.sel.1, doc.len());
+        let mut doc = Document::from_text("<ul>\n\t<li></li>\n\t</ul");
+        doc.move_to(doc.len(), false);
+        doc.insert_text(">");
+        doc.align_closer();
+        assert_eq!(text(&doc), "<ul>\n\t<li></li>\n</ul>");
     }
 
     #[test]

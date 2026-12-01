@@ -40,13 +40,16 @@ struct LineLayout {
     len: usize,
     grid: usize,
     starts: Vec<usize>,
+    tail: f64,
+    lead: Vec<f64>,
 }
 
 impl LineLayout {
     fn x_of(&self, col: usize, char_w: f32) -> f64 {
         if col >= self.c0 && col <= self.c1 {
             let local = self.galley.pos_from_cursor(CCursor::new(col - self.c0));
-            self.x0 + local.min.x as f64
+            let tail = if col == self.len { self.tail } else { 0.0 };
+            self.x0 + local.min.x as f64 + tail
         } else {
             col as f64 * char_w as f64
         }
@@ -89,8 +92,15 @@ impl LineLayout {
         } else if self.starts.is_empty() {
             self.x_of(col, char_w)
         } else {
+            if col < self.c0 {
+                return self.lead.get(col).copied().unwrap_or(0.0);
+            }
+            let base = if row == 0 { self.c0 } else { start };
             match self.galley.rows.get(row) {
-                Some(placed) => placed.x_offset(CCursor::new(col - start).index) as f64,
+                Some(placed) => {
+                    let tail = if col == self.len { self.tail } else { 0.0 };
+                    self.x0 + placed.x_offset(CCursor::new(col - base).index) as f64 + tail
+                }
                 None => 0.0,
             }
         }
@@ -120,14 +130,22 @@ impl LineLayout {
             (start + (x / char_w as f64).round().max(0.0) as usize).min(limit)
         } else if self.starts.is_empty() {
             self.col_at(x)
+        } else if row == 0 && self.c0 > 0 && x < self.x0 {
+            (0..=self.c0)
+                .min_by(|a, b| (self.lead[*a] - x).abs().total_cmp(&(self.lead[*b] - x).abs()))
+                .unwrap_or(0)
         } else {
             let y = self
                 .galley
                 .rows
                 .get(row)
                 .map_or(0.0, |r| r.pos.y + r.height() * 0.5);
-            let index = self.galley.cursor_from_pos(egui::vec2(x as f32, y)).index.0;
-            index.clamp(start, limit)
+            let index = self
+                .galley
+                .cursor_from_pos(egui::vec2((x - self.x0) as f32, y))
+                .index
+                .0;
+            (index + self.c0).clamp(start, limit)
         }
     }
 }
@@ -1492,7 +1510,7 @@ mod tests {
     fn tabs_jump_to_stops() {
         let spans = |text: &str| {
             let mut job = LayoutJob::single_section(text.to_owned(), TextFormat::default());
-            tab_stops(&mut job, 10.0);
+            tab_stops(&mut job, 10.0, 0);
             job.sections
                 .iter()
                 .map(|s| (s.byte_range.start.0, s.byte_range.end.0, s.leading_space))
@@ -1502,6 +1520,10 @@ mod tests {
         assert_eq!(spans("abc\tc"), vec![(0, 4, 0.0), (4, 5, 0.0)]);
         assert_eq!(spans("\t\tx"), vec![(0, 1, 0.0), (1, 2, 30.0), (2, 3, 30.0)]);
         assert_eq!(spans("abcd\tx"), vec![(0, 5, 0.0), (5, 6, 30.0)]);
+        let mut job = LayoutJob::single_section("ab\t".to_owned(), TextFormat::default());
+        assert_eq!(tab_stops(&mut job, 10.0, 0), 10.0);
+        let mut job = LayoutJob::single_section("a\t".to_owned(), TextFormat::default());
+        assert_eq!(tab_stops(&mut job, 10.0, 4), 20.0);
     }
 
     #[test]

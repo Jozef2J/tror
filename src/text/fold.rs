@@ -19,15 +19,24 @@ fn indent_of(text: &str) -> Option<usize> {
     None
 }
 
-fn closes_only(text: &str) -> bool {
-    let text = text.trim();
-    !text.is_empty()
-        && text
-            .chars()
-            .all(|c| "}])>;,".contains(c) || c.is_whitespace())
-}
-
 impl Document {
+    fn closing_tail(&self, head: usize, end: usize) -> usize {
+        let Some(base) = self.indent_at(head) else {
+            return end;
+        };
+        let next =
+            (end + 1..self.line_count().min(end + 50)).find(|l| self.indent_at(*l).is_some());
+        match next {
+            Some(l)
+                if self.indent_at(l) == Some(base)
+                    && crate::text::indent::ends_block(&self.short_line(l).unwrap_or_default()) =>
+            {
+                l
+            }
+            _ => end,
+        }
+    }
+
     fn short_line(&self, line: usize) -> Option<String> {
         (line < self.line_count() && self.line_len(line) <= LINE_LIMIT)
             .then(|| self.rope.line(line).to_string())
@@ -71,7 +80,7 @@ impl Document {
     }
 
     fn bracket_end(&self, line: usize, close: usize) -> Option<usize> {
-        let end = if closes_only(&self.short_line(close).unwrap_or_default()) {
+        let end = if crate::text::indent::closes_only(&self.short_line(close).unwrap_or_default()) {
             close
         } else {
             close - 1
@@ -103,7 +112,7 @@ impl Document {
                 _ => break,
             }
         }
-        (end > line).then_some(end)
+        (end > line).then(|| self.closing_tail(line, end))
     }
 
     pub fn block_end(&self, line: usize) -> Option<usize> {
@@ -296,7 +305,7 @@ impl Document {
                         .filter(|end| *end > line)
                         .or(by_indent[line].filter(|_| ends[line].is_none()))
                 } else {
-                    by_indent[line]
+                    by_indent[line].map(|end| self.closing_tail(line, end))
                 };
                 end.map(|end| (line, end))
             })
@@ -400,6 +409,19 @@ mod tests {
         assert_eq!(d.fold_end(0), Some(1));
         assert_eq!(d.fold_end(2), Some(4));
         assert!(!doc("x {\n}\n").foldable(0));
+    }
+
+    #[test]
+    fn indented_blocks_take_their_closing_line() {
+        let source = "<?if ($a):?>\n\t<div>\n\t\t<p></p>\n\t</div>\n<?endif;?>\n<?foreach ($x as $y):?>\n\ta\n<?endforeach?>\nif x:\n\ty\nz";
+        let doc = Document::from_text(source);
+        assert_eq!(doc.fold_end(0), Some(4));
+        assert_eq!(doc.fold_end(1), Some(3));
+        assert_eq!(doc.fold_end(5), Some(7));
+        assert_eq!(doc.fold_end(8), Some(9));
+        let mut all = Document::from_text(source);
+        all.fold_all();
+        assert!(all.folds.contains(&(0, 4)) && all.folds.contains(&(5, 7)));
     }
 
     #[test]

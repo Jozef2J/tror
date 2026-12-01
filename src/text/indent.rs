@@ -1,0 +1,242 @@
+use std::ops::Range;
+
+use crate::text::document::{Document, EditKind, indent_unit};
+
+pub(crate) fn closes_only(text: &str) -> bool {
+    let text = text.trim();
+    !text.is_empty()
+        && text
+            .chars()
+            .all(|c| "}])>;,".contains(c) || c.is_whitespace())
+}
+
+pub(crate) fn block_word(text: &str) -> &str {
+    let mut text = text.trim();
+    for prefix in ["<?php", "<?=", "<?", "{%-", "{%", "<%"] {
+        if let Some(rest) = text.strip_prefix(prefix) {
+            text = rest.trim_start();
+            break;
+        }
+    }
+    let end = text
+        .find(|c: char| !c.is_alphanumeric() && c != '_')
+        .unwrap_or(text.len());
+    &text[..end]
+}
+
+pub(crate) fn ends_block(text: &str) -> bool {
+    let trimmed = text.trim();
+    let word = block_word(trimmed);
+    let alone = trimmed.split_once(word).is_some_and(|(_, rest)| {
+        rest.trim_start().is_empty() || rest.trim_start().starts_with([';', '|', '<', '&', ')'])
+    });
+    closes_only(trimmed)
+        || trimmed.starts_with("</")
+        || matches!(word, "end" | "fi" | "done" | "esac") && alone
+        || matches!(
+            word,
+            "endif"
+                | "endforeach"
+                | "endfor"
+                | "endwhile"
+                | "endswitch"
+                | "enddeclare"
+                | "endblock"
+                | "endmacro"
+                | "endembed"
+                | "endapply"
+                | "endwith"
+                | "endfilter"
+                | "endspaceless"
+                | "endautoescape"
+        )
+}
+
+fn dedent(indent: &str) -> String {
+    let unit = indent_unit();
+    if let Some(rest) = indent.strip_suffix(unit.as_str()) {
+        return rest.to_owned();
+    }
+    if let Some(rest) = indent.strip_suffix('\t') {
+        return rest.to_owned();
+    }
+    let spaces = indent.len() - indent.trim_end_matches(' ').len();
+    indent[..indent.len() - spaces.min(unit.chars().count().max(1))].to_owned()
+}
+
+fn middle_word(body: &str) -> bool {
+    matches!(
+        block_word(body),
+        "else" | "elseif" | "elif" | "except" | "finally"
+    ) && (body.ends_with(':')
+        || body.ends_with("%}")
+        || body.ends_with("?>")
+        || body.ends_with('{'))
+}
+
+const VOID: [&str; 15] = [
+    "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source",
+    "track", "wbr", "!doctype",
+];
+
+fn open_tag(body: &str) -> Option<&str> {
+    if !body.ends_with('>') || body.ends_with("/>") || body.ends_with("?>") || body.ends_with("%>")
+    {
+        return None;
+    }
+    let at = body.rfind('<')?;
+    let rest = &body[at + 1..];
+    let end = rest
+        .find(|c: char| !c.is_alphanumeric() && c != '-' && c != ':' && c != '!')
+        .unwrap_or(rest.len());
+    let name = &rest[..end];
+    let first = name.chars().next()?;
+    if !first.is_alphabetic() && first != '!' || VOID.contains(&name.to_lowercase().as_str()) {
+        return None;
+    }
+    Some(name)
+}
+
+fn opens_block(body: &str) -> bool {
+    let body = body.trim_end();
+    if body.ends_with(['{', '[', '(']) {
+        return true;
+    }
+    let code = body.strip_suffix("?>").map_or(body, str::trim_end);
+    if code.ends_with(':') && !code.ends_with("::") {
+        return true;
+    }
+    if body.starts_with("{%") && body.ends_with("%}") {
+        return matches!(
+            block_word(body),
+            "if" | "for"
+                | "block"
+                | "macro"
+                | "embed"
+                | "apply"
+                | "with"
+                | "filter"
+                | "spaceless"
+                | "autoescape"
+                | "else"
+                | "elseif"
+        );
+    }
+    open_tag(body).is_some_and(|name| !body.contains(&format!("</{name}")))
+}
+
+fn closes_pair(body: &str, rest: &str) -> bool {
+    match body.chars().last() {
+        Some('{') => rest.starts_with('}'),
+        Some('[') => rest.starts_with(']'),
+        Some('(') => rest.starts_with(')'),
+        _ => open_tag(body).is_some_and(|name| rest.starts_with(&format!("</{name}"))),
+    }
+}
+
+impl Document {
+    fn lead_of(&self, line: usize) -> String {
+        self.rope
+            .line(line)
+            .chars()
+            .take_while(|c| *c == ' ' || *c == '\t')
+            .collect()
+    }
+
+    fn closer_indent(&self, line: usize, body: &str) -> Option<(String, bool)> {
+        let lead = self.lead_of(line);
+        if body.starts_with(['}', ']', ')']) {
+            let at = self.rope.line_to_char(line) + lead.chars().count();
+            if let [_, Some(open)] = self.bracket_pair(at) {
+                return Some((self.lead_of(self.rope.char_to_line(open)), true));
+            }
+        }
+        if !ends_block(body) && !middle_word(body) {
+            return None;
+        }
+        let above = (line.saturating_sub(200)..line)
+            .rev()
+            .find(|l| self.rope.line(*l).chars().any(|c| !c.is_whitespace()))?;
+        let prev = self.lead_of(above);
+        let text = self.rope.line(above).to_string();
+        let indent = if opens_block(text.trim()) {
+            prev
+        } else {
+            dedent(&prev)
+        };
+        Some((indent, false))
+    }
+
+    fn break_at(&self, start: usize, end: usize) -> (Range<usize>, String, String) {
+        let line = self.rope.char_to_line(start);
+        let line_start = self.rope.line_to_char(line);
+        let before: String = self.rope.slice(line_start..start).chars().collect();
+        let lead: String = before
+            .chars()
+            .take_while(|c| *c == ' ' || *c == '\t')
+            .collect();
+        let body = before[lead.len()..].trim_end();
+        if body.is_empty() {
+            return (start..end, format!("\n{lead}"), String::new());
+        }
+        let indent = match self.closer_indent(line, body) {
+            Some((indent, exact)) if exact || indent.len() < lead.len() => indent,
+            _ => lead.clone(),
+        };
+        let line_end = line_start + self.line_len(line);
+        let after: String = self.rope.slice(end..line_end).chars().collect();
+        let rest = after.trim_start();
+        let mut head = format!("{indent}{body}\n");
+        if !opens_block(body) {
+            head.push_str(&indent);
+            return (line_start..end, head, String::new());
+        }
+        head.push_str(&indent);
+        head.push_str(&indent_unit());
+        let skip = after.chars().count() - rest.chars().count();
+        if closes_pair(body, rest) {
+            (line_start..end + skip, head, format!("\n{indent}"))
+        } else {
+            (line_start..end + skip, head, String::new())
+        }
+    }
+
+    pub fn newline(&mut self) {
+        if self.multi() {
+            self.edit_each(EditKind::Other, |doc, c| {
+                let (range, head, _) = doc.break_at(c.0.min(c.1), c.0.max(c.1));
+                (range, head)
+            });
+            return;
+        }
+        let range = self.selection();
+        let (range, head, tail) = self.break_at(range.start, range.end);
+        let caret = range.start + head.chars().count();
+        self.replace(range, &format!("{head}{tail}"), EditKind::Other);
+        self.move_to(caret, false);
+    }
+
+    pub fn align_closer(&mut self) {
+        if self.multi() || self.has_selection() {
+            return;
+        }
+        let head = self.sel.1;
+        let line = self.rope.char_to_line(head);
+        let line_start = self.rope.line_to_char(line);
+        let before: String = self.rope.slice(line_start..head).chars().collect();
+        let lead = self.lead_of(line);
+        if before.len() <= lead.len() || !before.starts_with(&lead) {
+            return;
+        }
+        let body = &before[lead.len()..];
+        let Some((indent, exact)) = self.closer_indent(line, body) else {
+            return;
+        };
+        if indent == lead || !exact && indent.len() > lead.len() {
+            return;
+        }
+        let shift = lead.chars().count();
+        self.replace(line_start..line_start + shift, &indent, EditKind::Insert);
+        self.move_to(head - shift + indent.chars().count(), false);
+    }
+}

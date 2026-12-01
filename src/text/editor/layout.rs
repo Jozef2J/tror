@@ -2,13 +2,13 @@ use super::*;
 
 use crate::theme::TAB;
 
-pub(super) fn tab_stops(job: &mut LayoutJob, char_w: f32) {
+pub(super) fn tab_stops(job: &mut LayoutJob, char_w: f32, col0: usize) -> f32 {
     if !job.text.contains('\t') {
-        return;
+        return 0.0;
     }
     let width = TAB.load(std::sync::atomic::Ordering::Relaxed).max(1) as usize;
     let mut gaps: Vec<(usize, f32)> = Vec::new();
-    let mut col = 0;
+    let mut col = col0;
     for (at, ch) in job.text.char_indices() {
         if ch == '\t' {
             let next = (col / width + 1) * width;
@@ -40,6 +40,9 @@ pub(super) fn tab_stops(job: &mut LayoutJob, char_w: f32) {
         });
     }
     job.sections = out;
+    gaps.iter()
+        .find(|(at, _)| *at == job.text.len())
+        .map_or(0.0, |g| g.1)
 }
 
 pub(super) fn plain_job(text: String, m: &Metrics, color: egui::Color32, wrap_width: f32) -> LayoutJob {
@@ -67,16 +70,36 @@ pub(super) fn layout_line(ui: &Ui, doc: &Document, line: usize, m: &Metrics) -> 
             len,
             grid: ((m.view_w / m.char_w) as usize).max(8),
             starts: Vec::new(),
+            tail: 0.0,
+            lead: vec![0.0],
         };
     }
-    let wrap_width = if m.wrap { m.view_w } else { f32::INFINITY };
+    let width = TAB.load(std::sync::atomic::Ordering::Relaxed).max(1) as usize;
+    let mut lead = vec![0.0];
+    let mut lead_cols = 0;
+    if m.wrap {
+        for ch in doc.line(line).chars().take(len) {
+            lead_cols = match ch {
+                ' ' => lead_cols + 1,
+                '\t' => (lead_cols / width + 1) * width,
+                _ => break,
+            };
+            lead.push(lead_cols as f64 * m.char_w as f64);
+        }
+        if lead.len() > len || lead_cols as f32 * m.char_w > m.view_w * 0.6 {
+            lead.truncate(1);
+            lead_cols = 0;
+        }
+    }
+    let hang = lead_cols as f32 * m.char_w;
+    let wrap_width = if m.wrap { m.view_w - hang } else { f32::INFINITY };
     let (c0, c1) = if len > LONG_LINE {
         let first = (doc.scroll_x / m.char_w as f64) as usize;
         let c0 = first.saturating_sub(LONG_PAD).min(len);
         let c1 = (first + (m.view_w / m.char_w) as usize + LONG_PAD).min(len);
         (c0, c1)
     } else {
-        (0, len)
+        (lead.len() - 1, len)
     };
     let text = String::from(doc.slice(start + c0..start + c1));
     let format = |color| TextFormat {
@@ -85,28 +108,29 @@ pub(super) fn layout_line(ui: &Ui, doc: &Document, line: usize, m: &Metrics) -> 
     };
     let default = doc.text_color();
     let mut sections = Vec::new();
-    if c0 == 0 && c1 == len {
+    if c1 == len && c0 == lead.len() - 1 {
         let mut offset = 0;
         for span in doc.spans(line) {
-            let end = (offset + span.len as usize).min(text.len());
+            let from = offset.max(c0) - c0;
+            let end = (offset + span.len as usize).min(c0 + text.len()).max(c0) - c0;
+            offset += span.len as usize;
             if !text.is_char_boundary(end) {
                 sections.clear();
-                offset = 0;
                 break;
             }
-            if end > offset {
+            if end > from {
                 sections.push(LayoutSection {
                     leading_space: 0.0,
-                    byte_range: ByteIndex(offset)..ByteIndex(end),
+                    byte_range: ByteIndex(from)..ByteIndex(end),
                     format: format(span.color),
                 });
             }
-            offset = end;
         }
-        if offset < text.len() {
+        let covered = sections.last().map_or(0, |s: &LayoutSection| s.byte_range.end.0);
+        if !sections.is_empty() && covered < text.len() {
             sections.push(LayoutSection {
                 leading_space: 0.0,
-                byte_range: ByteIndex(offset)..ByteIndex(text.len()),
+                byte_range: ByteIndex(covered)..ByteIndex(text.len()),
                 format: format(default),
             });
         }
@@ -122,26 +146,31 @@ pub(super) fn layout_line(ui: &Ui, doc: &Document, line: usize, m: &Metrics) -> 
         job.wrap.max_width = wrap_width;
         job
     };
-    if c0 == 0 {
-        tab_stops(&mut job, m.char_w);
-    }
+    let tail = if c0 == lead.len() - 1 {
+        tab_stops(&mut job, m.char_w, lead_cols) as f64
+    } else {
+        0.0
+    };
     let galley = ui.fonts_mut(|f| f.layout_job(job));
     let mut starts = Vec::new();
     if m.wrap {
-        let mut at = 0;
-        for row in &galley.rows {
-            starts.push(at);
+        let mut at = c0;
+        for (index, row) in galley.rows.iter().enumerate() {
+            starts.push(if index == 0 { 0 } else { at });
             at += row.char_count_including_newline().0;
         }
     }
+    let x0 = if m.wrap { hang as f64 } else { c0 as f64 * m.char_w as f64 };
     LineLayout {
         galley,
-        x0: c0 as f64 * m.char_w as f64,
+        x0,
         c0,
         c1,
         len,
         grid: 0,
         starts,
+        tail,
+        lead,
     }
 }
 

@@ -2,6 +2,7 @@ pub mod document;
 pub mod editor;
 pub mod highlight;
 pub mod fold;
+pub mod indent;
 pub mod marks;
 pub mod search;
 pub mod complete;
