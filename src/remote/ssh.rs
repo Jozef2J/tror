@@ -7,7 +7,7 @@ pub(super) fn tcp(profile: &Profile) -> Result<TcpStream, String> {
         .map_err(|e| tf!("не удалось найти хост: {e}", "could not resolve the host: {e}"))?
         .next()
         .ok_or(tr!("не удалось найти хост"))?;
-    TcpStream::connect_timeout(&address, CONNECT_TIMEOUT)
+    TcpStream::connect_timeout(&address, crate::remote::connect_timeout())
         .map_err(|e| tf!("нет соединения: {e}", "no connection: {e}"))
 }
 

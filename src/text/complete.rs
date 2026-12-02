@@ -611,6 +611,65 @@ impl Completion {
     }
 }
 
+const DICTIONARY_LANGS: [(&str, &str); 8] = [
+    ("all", "Все языки"),
+    ("php", "PHP"),
+    ("js", "JavaScript"),
+    ("css", "CSS"),
+    ("html", "HTML и Twig"),
+    ("python", "Python"),
+    ("rust", "Rust"),
+    ("sql", "SQL"),
+];
+
+pub fn dictionaries_ui(
+    ui: &mut eframe::egui::Ui,
+    dictionaries: &mut std::collections::BTreeMap<String, String>,
+) {
+    use eframe::egui::{self, ComboBox};
+    let id = ui.scope_id().with("tror_dict_lang");
+    let mut lang: String = ui
+        .data(|d| d.get_temp(id))
+        .unwrap_or_else(|| "php".to_owned());
+    ui.horizontal(|ui| {
+        ui.label(tr!("Язык"));
+        ComboBox::from_id_salt("tror_dict_combo")
+            .width(180.0)
+            .selected_text(
+                DICTIONARY_LANGS
+                    .iter()
+                    .find(|(key, _)| *key == lang)
+                    .map_or("", |(_, label)| tr!(*label)),
+            )
+            .show_ui(ui, |ui| {
+                for (key, label) in DICTIONARY_LANGS {
+                    let label = tr!(label);
+                    let count = dictionaries
+                        .get(key)
+                        .map_or(0, |t| t.lines().filter(|l| !l.trim().is_empty()).count());
+                    let text = if count > 0 {
+                        format!("{label} ({count})")
+                    } else {
+                        label.to_owned()
+                    };
+                    ui.selectable_value(&mut lang, key.to_owned(), text);
+                }
+            });
+    });
+    ui.data_mut(|d| d.insert_temp(id, lang.clone()));
+    let text = dictionaries.entry(lang.clone()).or_default();
+    ui.add(
+        egui::TextEdit::multiline(text)
+            .font(egui::TextStyle::Monospace)
+            .desired_rows(6)
+            .desired_width(f32::INFINITY)
+            .hint_text(tr!("CIBlockElement::GetList($arOrder, $arFilter, $arGroupBy, $arNavStartParams, $arSelectFields) — элементы инфоблока\nLocalRedirect($url)\nmyHelper")),
+    );
+    if dictionaries.get(&lang).is_some_and(|t| t.is_empty()) {
+        dictionaries.remove(&lang);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

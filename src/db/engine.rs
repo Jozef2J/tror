@@ -5,6 +5,11 @@ use mysql::prelude::Queryable;
 use crate::remote::{DbKind, DbProfile};
 
 pub static MAX_ROWS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(5000);
+pub static TIMEOUT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+fn timeout() -> u32 {
+    TIMEOUT.load(std::sync::atomic::Ordering::Relaxed)
+}
 
 pub(super) fn max_rows() -> usize {
     MAX_ROWS.load(std::sync::atomic::Ordering::Relaxed)
@@ -435,7 +440,14 @@ pub(super) fn open_engine(profile: &DbProfile, host: String, port: u16) -> Resul
             } else {
                 opts
             };
-            let conn = mysql::Conn::new(opts).map_err(explain)?;
+            let mut conn = mysql::Conn::new(opts).map_err(explain)?;
+            let seconds = timeout();
+            if seconds > 0 {
+                use mysql::prelude::Queryable;
+                if conn.query_drop(format!("SET SESSION max_statement_time={seconds}")).is_err() {
+                    let _ = conn.query_drop(format!("SET SESSION max_execution_time={}", seconds * 1000));
+                }
+            }
             let (a, b, c) = conn.server_version();
             Ok((Engine::My(Box::new(conn)), format!("MySQL {a}.{b}.{c}")))
         }
@@ -466,6 +478,10 @@ pub(super) fn open_engine(profile: &DbProfile, host: String, port: u16) -> Resul
             } else {
                 config.connect(postgres::NoTls).map_err(explain_pg)?
             };
+            let seconds = timeout();
+            if seconds > 0 {
+                let _ = client.simple_query(&format!("SET statement_timeout = {}", seconds * 1000));
+            }
             let version = client
                 .simple_query("SHOW server_version")
                 .ok()

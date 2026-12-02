@@ -12,7 +12,11 @@ impl RemotePanel {
             });
         }
         let sorted = |entries: &[Entry]| {
-            let mut list = entries.to_vec();
+            let mut list: Vec<Entry> = entries
+                .iter()
+                .filter(|e| self.hidden || !e.name.starts_with('.'))
+                .cloned()
+                .collect();
             self.sort.apply(&mut list, |e| {
                 (e.is_dir, e.name.as_str(), e.size, e.perm.unwrap_or(0), e.mtime.unwrap_or(0))
             });

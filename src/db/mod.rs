@@ -23,7 +23,7 @@ mod structure;
 mod tabs;
 
 pub use crate::remote::{DbKind, DbProfile};
-pub use engine::{MAX_ROWS, Source, Table};
+pub use engine::{MAX_ROWS, Source, TIMEOUT, Table};
 use engine::*;
 use history::History;
 use sql::*;
@@ -375,6 +375,9 @@ enum Mode {
 
 #[derive(Default)]
 pub struct DbPanel {
+    guard: bool,
+    null: String,
+    risky: Option<String>,
     store: Store,
     store_seen: u64,
     selected: usize,
@@ -413,6 +416,15 @@ pub struct DbPanel {
     filter: String,
 }
 
+fn unguarded(sql: &str) -> bool {
+    let words: Vec<String> = sql
+        .split(|c: char| !c.is_alphanumeric() && c != '_')
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+        .collect();
+    matches!(words.first().map(String::as_str), Some("update" | "delete")) && !words.iter().any(|w| w == "where")
+}
+
 impl DbPanel {
     pub fn new() -> Self {
         let path = eframe::storage_dir("Tror").map(|dir| dir.join("connections.json"));
@@ -431,7 +443,7 @@ impl DbPanel {
     }
 
     pub fn modal_open(&self) -> bool {
-        self.editor.is_some() || self.edits.confirm.is_some() || self.structure_modal()
+        self.editor.is_some() || self.edits.confirm.is_some() || self.risky.is_some() || self.structure_modal()
     }
 
     fn send(&mut self, cmd: Cmd) {
@@ -447,6 +459,14 @@ impl DbPanel {
         if sql.is_empty() {
             return;
         }
+        if self.guard && unguarded(&sql) {
+            self.risky = Some(sql);
+            return;
+        }
+        self.run_now(sql);
+    }
+
+    fn run_now(&mut self, sql: String) {
         self.status.clear();
         let source = source_of(&sql, &self.current);
         self.last_sql = sql.clone();
@@ -656,6 +676,13 @@ impl DbPanel {
         self.edits = Edits::default();
         self.result = Some(table);
         self.shown_at = now;
+    }
+
+    pub fn configure(&mut self, guard: bool, null: &str) {
+        self.guard = guard;
+        if self.null != null {
+            self.null = null.to_owned();
+        }
     }
 
     pub fn ui(&mut self, ui: &mut Ui, pal: &Palette, font_size: f32) {
@@ -1306,6 +1333,15 @@ impl DbPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn statements_without_where_are_caught() {
+        assert!(unguarded("DELETE FROM users"));
+        assert!(unguarded("update goods set price = 0"));
+        assert!(!unguarded("UPDATE goods SET price = 0 WHERE id = 5"));
+        assert!(!unguarded("select * from users"));
+        assert!(!unguarded("delete from `users` where `id`=1"));
+    }
 
     #[test]
     fn names_are_quoted_and_csv_is_escaped() {

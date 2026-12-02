@@ -1,26 +1,103 @@
 {
   "id": "text-tools",
   "name": "Текстовые инструменты",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "wasm": "plugin.wasm",
-  "events": ["saved", "opened", "changed", "activeChanged"],
+  "events": [
+    "saved",
+    "opened",
+    "changed",
+    "activeChanged"
+  ],
   "commands": [
-    { "id": "sort", "title": "Сортировать строки" },
-    { "id": "unique", "title": "Удалить повторяющиеся строки" },
-    { "id": "reverse", "title": "Обратный порядок строк" },
-    { "id": "json", "title": "Форматировать JSON", "key": "Ctrl+Alt+J" },
-    { "id": "wrap", "title": "Обернуть в тег…", "key": "Ctrl+Alt+W" },
-    { "id": "case", "title": "Изменить регистр…" },
-    { "id": "stats", "title": "Статистика текста" }
+    {
+      "id": "sort",
+      "title": "Сортировать строки"
+    },
+    {
+      "id": "unique",
+      "title": "Удалить повторяющиеся строки"
+    },
+    {
+      "id": "reverse",
+      "title": "Обратный порядок строк"
+    },
+    {
+      "id": "json",
+      "title": "Форматировать JSON",
+      "key": "Ctrl+Alt+J"
+    },
+    {
+      "id": "wrap",
+      "title": "Обернуть в тег…",
+      "key": "Ctrl+Alt+W"
+    },
+    {
+      "id": "case",
+      "title": "Изменить регистр…"
+    },
+    {
+      "id": "stats",
+      "title": "Статистика текста"
+    }
   ],
   "panels": [
-    { "id": "words", "title": "Частые слова", "dock": "left" },
-    { "id": "tasks", "title": "Задачи (TODO)", "dock": "bottom" }
+    {
+      "id": "words",
+      "title": "Частые слова",
+      "dock": "left"
+    },
+    {
+      "id": "tasks",
+      "title": "Задачи (TODO)",
+      "dock": "bottom"
+    }
   ],
   "settings": [
-    { "key": "numeric", "title": "Числа сортировать по значению", "type": "bool", "default": true },
-    { "key": "indent", "title": "Отступ в JSON", "type": "choice", "options": ["2", "4", "tab"], "default": "4" },
-    { "key": "top", "title": "Слов в панели", "type": "number", "default": 15 },
-    { "key": "marks", "title": "Подсвечивать TODO и пробелы в конце строк", "type": "bool", "default": true }
-  ]
+    {
+      "key": "numeric",
+      "title": "Числа сортировать по значению",
+      "type": "bool",
+      "default": true
+    },
+    {
+      "key": "indent",
+      "title": "Отступ в JSON",
+      "type": "choice",
+      "options": [
+        "2",
+        "4",
+        "tab"
+      ],
+      "default": "4"
+    },
+    {
+      "key": "top",
+      "title": "Слов в панели",
+      "type": "number",
+      "default": 15
+    },
+    {
+      "key": "marks",
+      "title": "Подсвечивать TODO и пробелы в конце строк",
+      "type": "bool",
+      "default": true
+    }
+  ],
+  "en": {
+    "Текстовые инструменты": "Text tools",
+    "Сортировать строки": "Sort lines",
+    "Удалить повторяющиеся строки": "Remove duplicate lines",
+    "Обратный порядок строк": "Reverse line order",
+    "Форматировать JSON": "Format JSON",
+    "Обернуть в тег…": "Wrap in a tag…",
+    "Изменить регистр…": "Change case…",
+    "Статистика текста": "Text statistics",
+    "Частые слова": "Frequent words",
+    "Задачи (TODO)": "Tasks (TODO)",
+    "Числа сортировать по значению": "Sort numbers by value",
+    "Отступ в JSON": "JSON indent",
+    "Слов в панели": "Words in the panel",
+    "Подсвечивать TODO и пробелы в конце строк": "Highlight TODO and trailing spaces"
+  }
 }

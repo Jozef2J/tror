@@ -230,6 +230,8 @@ pub struct Look<'a> {
     pub font: FontId,
     pub cursor: bool,
     pub active: bool,
+    pub copy_select: bool,
+    pub confirm_paste: bool,
 }
 
 pub struct Screen {
@@ -241,6 +243,7 @@ pub struct Screen {
     pub grab_focus: bool,
     pub focused: bool,
     tail: Vec<u8>,
+    held: Option<String>,
 }
 
 impl Screen {
@@ -262,6 +265,7 @@ impl Screen {
             grab_focus: false,
             focused: false,
             tail: Vec::new(),
+            held: None,
         }
     }
 
@@ -423,6 +427,12 @@ impl Screen {
         } else if response.clicked() {
             self.select = None;
         }
+        if look.copy_select
+            && (response.drag_stopped_by(egui::PointerButton::Primary) || response.double_clicked())
+            && let Some(text) = self.selected_text()
+        {
+            ui.ctx().copy_text(text);
+        }
         if response.secondary_clicked() {
             if let Some(text) = self.selected_text() {
                 ui.ctx().copy_text(text);
@@ -446,7 +456,39 @@ impl Screen {
                     },
                 )
             });
-            out = self.input(ui);
+            out = self.input(ui, look.confirm_paste);
+        }
+        if let Some(text) = self.held.clone() {
+            let lines = text.lines().count();
+            let mut answer = None;
+            egui::Area::new(id.with("tror_paste_ask"))
+                .order(egui::Order::Foreground)
+                .fixed_pos(rect.center() - egui::vec2(160.0, 40.0))
+                .show(ui.ctx(), |ui| {
+                    egui::Frame::popup(ui.style()).show(ui, |ui| {
+                        ui.set_width(320.0);
+                        ui.label(tf!("Вставить {lines} строк в консоль?", "Paste {lines} lines into the console?"));
+                        ui.label(
+                            egui::RichText::new(text.lines().next().unwrap_or_default())
+                                .monospace()
+                                .small(),
+                        );
+                        ui.horizontal(|ui| {
+                            if ui.button(tr!("Вставить")).clicked() {
+                                answer = Some(true);
+                            }
+                            if ui.button(tr!("Отмена")).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                                answer = Some(false);
+                            }
+                        });
+                    });
+                });
+            if let Some(yes) = answer {
+                self.held = None;
+                if yes {
+                    out.push(self.paste_bytes(&text));
+                }
+            }
         }
         if response.hovered() {
             let delta = ui.input(|i| i.smooth_scroll_delta.y);
@@ -604,23 +646,28 @@ impl Screen {
         out
     }
 
-    fn input(&mut self, ui: &Ui) -> Vec<Vec<u8>> {
+    fn paste_bytes(&self, text: &str) -> Vec<u8> {
+        let text = text.replace("\r\n", "\r").replace('\n', "\r");
+        if self.parser.screen().bracketed_paste() {
+            format!("\x1b[200~{text}\x1b[201~").into_bytes()
+        } else {
+            text.into_bytes()
+        }
+    }
+
+    fn input(&mut self, ui: &Ui, confirm: bool) -> Vec<Vec<u8>> {
         let mut out = Vec::new();
         let events = ui.input(|i| i.events.clone());
         let app_cursor = self.parser.screen().application_cursor();
-        let bracketed = self.parser.screen().bracketed_paste();
         for event in events {
             let bytes = match event {
                 Event::Text(text) => Some(text.into_bytes()),
                 Event::Ime(egui::ImeEvent::Commit(text)) => Some(text.into_bytes()),
-                Event::Paste(text) => {
-                    let text = text.replace("\r\n", "\r").replace('\n', "\r");
-                    Some(if bracketed {
-                        format!("\x1b[200~{text}\x1b[201~").into_bytes()
-                    } else {
-                        text.into_bytes()
-                    })
+                Event::Paste(text) if confirm && text.trim_end().contains('\n') => {
+                    self.held = Some(text);
+                    None
                 }
+                Event::Paste(text) => Some(self.paste_bytes(&text)),
                 Event::Copy if self.has_selection() => {
                     if let Some(text) = self.selected_text() {
                         ui.ctx().copy_text(text);

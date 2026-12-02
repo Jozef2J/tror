@@ -177,6 +177,21 @@ pub struct Settings {
     pub trash: bool,
     pub diff_ignore_ws: bool,
     pub diff_context: u8,
+    pub remote_hidden: bool,
+    pub connect_timeout: u32,
+    pub reconnect: bool,
+    pub file_mode: String,
+    pub dir_mode: String,
+    pub backups: u32,
+    pub copy_select: bool,
+    pub confirm_paste: bool,
+    pub term_theme: String,
+    pub term_font: String,
+    pub db_warn: bool,
+    pub db_timeout: u32,
+    pub null_text: String,
+    pub plugin_updates: bool,
+    pub git_path: String,
     migrated: bool,
     session: Vec<PathBuf>,
     dark: bool,
@@ -230,6 +245,21 @@ impl Default for Settings {
             trash: true,
             diff_ignore_ws: false,
             diff_context: 3,
+            remote_hidden: true,
+            connect_timeout: 12,
+            reconnect: true,
+            file_mode: String::new(),
+            dir_mode: String::new(),
+            backups: 10,
+            copy_select: false,
+            confirm_paste: true,
+            term_theme: String::new(),
+            term_font: String::new(),
+            db_warn: true,
+            db_timeout: 0,
+            null_text: "NULL".into(),
+            plugin_updates: true,
+            git_path: String::new(),
             migrated: false,
             session: Vec::new(),
             dark: look.dark,
@@ -256,6 +286,10 @@ impl Settings {
         self.look.clamp();
         self.scrollback = self.scrollback.clamp(500, 100_000);
         self.db_rows = self.db_rows.clamp(100, 100_000);
+        self.connect_timeout = self.connect_timeout.clamp(3, 120);
+        self.backups = self.backups.min(100);
+        self.diff_context = self.diff_context.min(20);
+        self.db_timeout = self.db_timeout.min(3600);
         self.edit.indent = self.edit.indent.clamp(1, 8);
     }
 
@@ -520,6 +554,8 @@ impl Settings {
         crate::text::complete::set_custom(&self.dictionaries);
         crate::text::document::set_indent(self.edit.unit());
         crate::text::indent::set_behavior(self.edit.smart_indent, self.edit.autoclose);
+        crate::plugins::gate::set_git(&self.git_path);
+        crate::remote::set_options(self.connect_timeout, self.reconnect, self.backups, &self.file_mode, &self.dir_mode);
     }
 
     pub fn take_session(&mut self) -> Session {
@@ -544,65 +580,6 @@ impl Settings {
     }
 }
 
-pub fn parse_color(text: &str) -> Option<[u8; 3]> {
-    let text = text.trim();
-    let lower = text.to_ascii_lowercase();
-    if let Some(body) = lower
-        .strip_prefix("rgb(")
-        .and_then(|rest| rest.strip_suffix(')'))
-    {
-        let parts: Vec<u8> = body
-            .split([',', ' '])
-            .filter(|p| !p.is_empty())
-            .map(|p| p.parse::<u8>())
-            .collect::<Result<_, _>>()
-            .ok()?;
-        return <[u8; 3]>::try_from(parts).ok();
-    }
-    let hex = lower.strip_prefix('#').unwrap_or(&lower);
-    if !hex.chars().all(|c| c.is_ascii_hexdigit()) {
-        return None;
-    }
-    let value = |s: &str| u8::from_str_radix(s, 16).ok();
-    match hex.len() {
-        3 => {
-            let mut out = [0; 3];
-            for (i, c) in hex.chars().enumerate() {
-                out[i] = value(&format!("{c}{c}"))?;
-            }
-            Some(out)
-        }
-        6 => Some([value(&hex[0..2])?, value(&hex[2..4])?, value(&hex[4..6])?]),
-        _ => None,
-    }
-}
-
-fn color_field(ui: &mut Ui, key: &str, color: &mut [u8; 3]) -> bool {
-    let mut changed = ui.color_edit_button_srgb(color).changed();
-    let id = ui.scope_id().with(("tror_hex", key));
-    let mut text = ui
-        .data(|d| d.get_temp::<String>(id))
-        .unwrap_or_else(|| format!("#{:02x}{:02x}{:02x}", color[0], color[1], color[2]));
-    let field = ui
-        .add(
-            egui::TextEdit::singleline(&mut text)
-                .desired_width(92.0)
-                .font(egui::TextStyle::Monospace),
-        )
-        .on_hover_text(tr!("#rrggbb, #rgb или rgb(r, g, b)"));
-    if field.changed()
-        && let Some(parsed) = parse_color(&text)
-    {
-        *color = parsed;
-        changed = true;
-    }
-    if field.has_focus() {
-        ui.data_mut(|d| d.insert_temp(id, text));
-    } else {
-        ui.data_mut(|d| d.remove::<String>(id));
-    }
-    changed
-}
 
 thread_local! {
     static FIND: std::cell::RefCell<Find> = std::cell::RefCell::new(Find::default());
@@ -717,32 +694,6 @@ fn draw_heading(ui: &mut Ui, pal: &Palette, text: &str, hint: &str) {
     ui.add_space(6.0);
 }
 
-fn font_row(ui: &mut Ui, pal: &Palette, label: &str, builtin: &str, font: &mut Option<PathBuf>) {
-    ui.label(label);
-    ui.horizontal(|ui| {
-        let name = font
-            .as_deref()
-            .and_then(|p| p.file_name())
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| tf!("{builtin} (встроенный)", "{builtin} (built-in)"));
-        ui.label(RichText::new(name).color(pal.subtext));
-        if ui
-            .add(Button::new(tr!("Выбрать файл…")))
-            .clicked()
-            && let Some(path) = rfd::FileDialog::new()
-                .add_filter(tr!("Шрифты"), &["ttf", "otf", "ttc"])
-                .pick_file()
-        {
-            *font = Some(path);
-        }
-        if font.is_some() && ui.button(tr!("Сбросить")).clicked() {
-            *font = None;
-        }
-    });
-    ui.end_row();
-}
-
-
 const SECTIONS: [&str; 13] = [
     "Тема и цвета",
     "Шрифты и размеры",
@@ -828,6 +779,20 @@ fn choice_row<T: PartialEq + Copy>(ui: &mut Ui, pal: &Palette, label: &str, hint
                 *value = *option;
             }
         }
+    });
+    if !hint.is_empty() {
+        ui.label(RichText::new(hint).small().color(pal.faint));
+    }
+    ui.add_space(4.0);
+}
+
+fn text_row(ui: &mut Ui, pal: &Palette, label: &str, hint: &str, value: &mut String, placeholder: &str) {
+    if !shown(ui, pal, label, hint) {
+        return;
+    }
+    ui.horizontal(|ui| {
+        row_label(ui, pal, label);
+        ui.add(egui::TextEdit::singleline(value).hint_text(placeholder).desired_width(200.0));
     });
     if !hint.is_empty() {
         ui.label(RichText::new(hint).small().color(pal.faint));
@@ -1134,7 +1099,15 @@ impl Settings {
             tr!("Появляется после открывающей скобки."),
         );
         if !filtering() {
-            dictionaries_section(ui, pal, &mut self.dictionaries);
+            heading(
+                ui,
+                pal,
+                tr!("Словари подсказок"),
+                tr!(
+                    "Свои слова для автодополнения — по одному в строке. Строка вида «имя(параметры)» добавляет и сигнатуру: она появится в подсказке, когда вы наберёте «имя(». После сигнатуры через « — » можно дописать описание."
+                ),
+            );
+            crate::text::complete::dictionaries_ui(ui, &mut self.dictionaries);
         }
     }
 
@@ -1235,6 +1208,41 @@ impl Settings {
             &mut self.remote_tree,
             &[(true, tr!("Дерево")), (false, tr!("Список"))],
         );
+        toggle_row(ui, pal, &mut self.remote_hidden, tr!("Показывать скрытые файлы на хостах"), tr!("Имена, начинающиеся с точки: .htaccess, .env, .git."));
+        heading(ui, pal, tr!("Соединение"), "");
+        let mut value = self.connect_timeout as f32;
+        if number_row(ui, pal, tr!("Время ожидания подключения, секунд"), "", &mut value, (3.0, 120.0), 1.0) {
+            self.connect_timeout = value as u32;
+        }
+        toggle_row(
+            ui,
+            pal,
+            &mut self.reconnect,
+            tr!("Переподключаться автоматически"),
+            tr!("Если связь пропала посреди действия, TrorPad подключается заново и повторяет его."),
+        );
+        heading(ui, pal, tr!("Файлы на сервере"), "");
+        text_row(
+            ui,
+            pal,
+            tr!("Права новых файлов"),
+            tr!("Восьмеричные, например 644. Пусто — как решит сервер."),
+            &mut self.file_mode,
+            "644",
+        );
+        text_row(ui, pal, tr!("Права новых папок"), tr!("Например 755."), &mut self.dir_mode, "755");
+        let mut value = self.backups as f32;
+        if number_row(
+            ui,
+            pal,
+            tr!("Резервных копий на файл"),
+            tr!("Перед перезаписью файла на сервере TrorPad сохраняет его прежнюю версию у себя. 0 — не сохранять."),
+            &mut value,
+            (0.0, 100.0),
+            1.0,
+        ) {
+            self.backups = value as u32;
+        }
         heading(
             ui,
             pal,
@@ -1288,6 +1296,38 @@ impl Settings {
         ) {
             self.scrollback = value as u32;
         }
+        toggle_row(ui, pal, &mut self.copy_select, tr!("Копировать при выделении"), tr!("Выделенный мышью текст сразу попадает в буфер обмена."));
+        toggle_row(
+            ui,
+            pal,
+            &mut self.confirm_paste,
+            tr!("Спрашивать перед вставкой нескольких строк"),
+            tr!("Каждая строка в консоли — это команда; так случайная вставка не выполнит лишнего."),
+        );
+        if shown(ui, pal, tr!("Тема консоли по умолчанию"), "") {
+            ui.horizontal(|ui| {
+                row_label(ui, pal, tr!("Тема консоли по умолчанию"));
+                let current = if self.term_theme.is_empty() { tr!("Как у приложения").to_owned() } else { self.term_theme.clone() };
+                ComboBox::from_id_salt("tror_prefs_term_theme")
+                    .selected_text(current)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.term_theme, String::new(), tr!("Как у приложения"));
+                        for scheme in crate::theme::SCHEMES {
+                            ui.selectable_value(&mut self.term_theme, scheme.name.to_owned(), scheme.name);
+                        }
+                    });
+            });
+            ui.add_space(4.0);
+        }
+        text_row(
+            ui,
+            pal,
+            tr!("Шрифт консоли по умолчанию"),
+            tr!("Название шрифта, установленного в системе. Пусто — шрифт кода."),
+            &mut self.term_font,
+            "JetBrains Mono",
+        );
+        note_row(ui, pal, tr!("Тема и шрифт, заданные в профиле подключения, важнее этих."));
     }
 
     fn db_section(&mut self, ui: &mut Ui, pal: &Palette) {
@@ -1301,6 +1341,26 @@ impl Settings {
         ) {
             self.db_rows = value as u32;
         }
+        let mut value = self.db_timeout as f32;
+        if number_row(
+            ui,
+            pal,
+            tr!("Время ожидания запроса, секунд"),
+            tr!("0 — без ограничения. MySQL, MariaDB и PostgreSQL; действует для подключений после изменения."),
+            &mut value,
+            (0.0, 3600.0),
+            10.0,
+        ) {
+            self.db_timeout = value as u32;
+        }
+        toggle_row(
+            ui,
+            pal,
+            &mut self.db_warn,
+            tr!("Предупреждать об UPDATE и DELETE без WHERE"),
+            tr!("Такой запрос меняет или удаляет все строки таблицы."),
+        );
+        text_row(ui, pal, tr!("Как показывать NULL"), "", &mut self.null_text, "NULL");
     }
 
     fn diff_section(&mut self, ui: &mut Ui, pal: &Palette) {
@@ -1332,6 +1392,23 @@ impl Settings {
             tr!("Подключение ИИ-агентов (MCP)"),
             tr!("Claude Code, Cursor и другие агенты смогут читать открытые файлы и проект. Правки, серверы, базы, команды и изменения в Git — только после вашего подтверждения. Как подключить: Подключения → Подключение ИИ-агентов…"),
         );
+        heading(ui, pal, tr!("Плагины"), "");
+        toggle_row(
+            ui,
+            pal,
+            &mut self.plugin_updates,
+            tr!("Проверять обновления плагинов при запуске"),
+            tr!("Один запрос к каталогу плагинов на GitHub. Обновляются плагины только по вашей команде."),
+        );
+        text_row(
+            ui,
+            pal,
+            tr!("Путь к git"),
+            tr!("Пусто — git из системного PATH. Нужен плагину Git."),
+            &mut self.git_path,
+            "C:\\Program Files\\Git\\cmd\\git.exe",
+        );
+        note_row(ui, pal, tr!("Включить, выключить и удалить плагины: Плагины → Управление плагинами…"));
     }
 
     fn updates_section(&mut self, ui: &mut Ui, pal: &Palette) {
@@ -1396,6 +1473,30 @@ fn toggle_row(ui: &mut Ui, pal: &Palette, value: &mut bool, label: &str, hint: &
     ui.add_space(4.0);
 }
 
+
+fn font_row(ui: &mut Ui, pal: &Palette, label: &str, builtin: &str, font: &mut Option<PathBuf>) {
+    ui.label(label);
+    ui.horizontal(|ui| {
+        let name = font
+            .as_deref()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| tf!("{builtin} (встроенный)", "{builtin} (built-in)"));
+        ui.label(RichText::new(name).color(pal.subtext));
+        if ui.add(Button::new(tr!("Выбрать файл…"))).clicked()
+            && let Some(path) = rfd::FileDialog::new()
+                .add_filter(tr!("Шрифты"), &["ttf", "otf", "ttc"])
+                .pick_file()
+        {
+            *font = Some(path);
+        }
+        if font.is_some() && ui.button(tr!("Сбросить")).clicked() {
+            *font = None;
+        }
+    });
+    ui.end_row();
+}
+
 fn log_section(ui: &mut Ui, pal: &Palette, look: &mut Look) {
     let mode = if look.dark {
         tr!("тёмной")
@@ -1406,7 +1507,10 @@ fn log_section(ui: &mut Ui, pal: &Palette, look: &mut Look) {
         ui,
         pal,
         tr!("Цвета журнала"),
-        &tf!("Подсветка строк в журнале обмена с сервером. Для {mode} темы.", "Highlighting of lines in the server exchange log. For the {mode} theme."),
+        &tf!(
+            "Подсветка строк в журнале обмена с сервером. Для {mode} темы.",
+            "Highlighting of lines in the server exchange log. For the {mode} theme."
+        ),
     );
     let current = look.log_colors();
     let colors = if look.dark {
@@ -1423,11 +1527,14 @@ fn log_section(ui: &mut Ui, pal: &Palette, look: &mut Look) {
                 ui.horizontal(|ui| {
                     let c = current[index];
                     let mut value = [c.r(), c.g(), c.b()];
-                    if color_field(ui, &format!("log:{key}"), &mut value) {
+                    if crate::theme::color_field(ui, &format!("log:{key}"), &mut value) {
                         colors.insert((*key).to_owned(), value);
                     }
                     if colors.contains_key(*key)
-                        && ui.button("↺").on_hover_text(tr!("Цвет по умолчанию")).clicked()
+                        && ui
+                            .button("↺")
+                            .on_hover_text(tr!("Цвет по умолчанию"))
+                            .clicked()
                     {
                         colors.remove(*key);
                     }
@@ -1435,67 +1542,6 @@ fn log_section(ui: &mut Ui, pal: &Palette, look: &mut Look) {
                 ui.end_row();
             }
         });
-}
-
-const DICTIONARY_LANGS: [(&str, &str); 8] = [
-    ("all", "Все языки"),
-    ("php", "PHP"),
-    ("js", "JavaScript"),
-    ("css", "CSS"),
-    ("html", "HTML и Twig"),
-    ("python", "Python"),
-    ("rust", "Rust"),
-    ("sql", "SQL"),
-];
-
-fn dictionaries_section(ui: &mut Ui, pal: &Palette, dictionaries: &mut BTreeMap<String, String>) {
-    heading(
-        ui,
-        pal,
-        tr!("Словари подсказок"),
-        tr!("Свои слова для автодополнения — по одному в строке. Строка вида «имя(параметры)» добавляет и сигнатуру: она появится в подсказке, когда вы наберёте «имя(». После сигнатуры через « — » можно дописать описание."),
-    );
-    let id = ui.scope_id().with("tror_dict_lang");
-    let mut lang: String = ui
-        .data(|d| d.get_temp(id))
-        .unwrap_or_else(|| "php".to_owned());
-    ui.horizontal(|ui| {
-        ui.label(tr!("Язык"));
-        ComboBox::from_id_salt("tror_dict_combo")
-            .width(180.0)
-            .selected_text(
-                DICTIONARY_LANGS
-                    .iter()
-                    .find(|(key, _)| *key == lang)
-                    .map_or("", |(_, label)| tr!(*label)),
-            )
-            .show_ui(ui, |ui| {
-                for (key, label) in DICTIONARY_LANGS {
-                    let label = tr!(label);
-                    let count = dictionaries
-                        .get(key)
-                        .map_or(0, |t| t.lines().filter(|l| !l.trim().is_empty()).count());
-                    let text = if count > 0 {
-                        format!("{label} ({count})")
-                    } else {
-                        label.to_owned()
-                    };
-                    ui.selectable_value(&mut lang, key.to_owned(), text);
-                }
-            });
-    });
-    ui.data_mut(|d| d.insert_temp(id, lang.clone()));
-    let text = dictionaries.entry(lang.clone()).or_default();
-    ui.add(
-        egui::TextEdit::multiline(text)
-            .font(egui::TextStyle::Monospace)
-            .desired_rows(6)
-            .desired_width(f32::INFINITY)
-            .hint_text(tr!("CIBlockElement::GetList($arOrder, $arFilter, $arGroupBy, $arNavStartParams, $arSelectFields) — элементы инфоблока\nLocalRedirect($url)\nmyHelper")),
-    );
-    if dictionaries.get(&lang).is_some_and(|t| t.is_empty()) {
-        dictionaries.remove(&lang);
-    }
 }
 
 fn body(
@@ -1596,7 +1642,9 @@ fn body(
             ui,
             pal,
             tr!("Цвета интерфейса"),
-            &tf!("Настраиваются отдельно для {mode} темы. Цвет можно выбрать в палитре или ввести: #rrggbb, #rgb, rgb(r, g, b).", "Set separately for the {mode} theme. Pick a color in the palette or type it: #rrggbb, #rgb, rgb(r, g, b)."
+            &tf!(
+                "Настраиваются отдельно для {mode} темы. Цвет можно выбрать в палитре или ввести: #rrggbb, #rgb, rgb(r, g, b).",
+                "Set separately for the {mode} theme. Pick a color in the palette or type it: #rrggbb, #rgb, rgb(r, g, b)."
             ),
         );
         let mut current = *pal;
@@ -1614,11 +1662,14 @@ fn body(
                     ui.horizontal(|ui| {
                         let c = *current.part(index);
                         let mut value = [c.r(), c.g(), c.b()];
-                        if color_field(ui, key, &mut value) {
+                        if crate::theme::color_field(ui, key, &mut value) {
                             colors.insert((*key).to_owned(), value);
                         }
                         if colors.contains_key(*key)
-                            && ui.button("↺").on_hover_text(tr!("Вернуть цвет темы")).clicked()
+                            && ui
+                                .button("↺")
+                                .on_hover_text(tr!("Вернуть цвет темы"))
+                                .clicked()
                         {
                             colors.remove(*key);
                         }
@@ -1636,7 +1687,10 @@ fn body(
             ui,
             pal,
             tr!("Подсветка кода"),
-            &tf!("Схема и собственные цвета для {mode} темы.", "Scheme and custom colors for the {mode} theme."),
+            &tf!(
+                "Схема и собственные цвета для {mode} темы.",
+                "Scheme and custom colors for the {mode} theme."
+            ),
         );
         let (scheme, code) = if dark {
             (&mut look.syntax_dark, &mut look.code_dark)
@@ -1665,7 +1719,9 @@ fn body(
                     let custom = scheme.as_str() != default || !code.is_empty();
                     if ui
                         .add_enabled(custom, Button::new(tr!("Сбросить")))
-                        .on_hover_text(tf!("Схема «{default}» без собственных цветов, только для {mode} темы", "Scheme \"{default}\" without custom colors, for the {mode} theme only"
+                        .on_hover_text(tf!(
+                            "Схема «{default}» без собственных цветов, только для {mode} темы",
+                            "Scheme \"{default}\" without custom colors, for the {mode} theme only"
                         ))
                         .clicked()
                     {
@@ -1678,10 +1734,11 @@ fn body(
                     ui.label(tr!(label));
                     ui.horizontal(|ui| match code.get(key).copied() {
                         Some(mut value) => {
-                            if color_field(ui, &format!("code:{key}"), &mut value) {
+                            if crate::theme::color_field(ui, &format!("code:{key}"), &mut value) {
                                 code.insert(key.to_owned(), value);
                             }
-                            if ui.button("↺").on_hover_text(tr!("Как в схеме")).clicked() {
+                            if ui.button("↺").on_hover_text(tr!("Как в схеме")).clicked()
+                            {
                                 code.remove(key);
                             }
                         }
@@ -1711,7 +1768,13 @@ fn body(
             .spacing([22.0, 10.0])
             .show(ui, |ui| {
                 font_row(ui, pal, tr!("Шрифт интерфейса"), "Inter", &mut look.ui_font);
-                font_row(ui, pal, tr!("Шрифт кода"), "JetBrains Mono", &mut look.code_font);
+                font_row(
+                    ui,
+                    pal,
+                    tr!("Шрифт кода"),
+                    "JetBrains Mono",
+                    &mut look.code_font,
+                );
                 ui.label(tr!("Размер текста интерфейса"));
                 crate::widgets::stepper(
                     ui,
@@ -1762,9 +1825,7 @@ fn body(
     if section == 0 {
         heading(ui, pal, tr!("Оформление целиком"), "");
         ui.horizontal(|ui| {
-            if ui
-                .add(Button::new(tr!("Экспорт в файл…")))
-                .clicked()
+            if ui.add(Button::new(tr!("Экспорт в файл…"))).clicked()
                 && let Some(path) = rfd::FileDialog::new()
                     .set_file_name("tror-theme.json")
                     .save_file()
@@ -1773,13 +1834,18 @@ fn body(
                     .map_err(|e| e.to_string())
                     .and_then(|text| std::fs::write(&path, text).map_err(|e| e.to_string()));
                 *note = Some(match result {
-                    Ok(()) => tf!("Оформление сохранено: {}", "Appearance saved: {}", path.display()),
-                    Err(e) => tf!("Не удалось сохранить оформление: {e}", "Could not save the appearance: {e}"),
+                    Ok(()) => tf!(
+                        "Оформление сохранено: {}",
+                        "Appearance saved: {}",
+                        path.display()
+                    ),
+                    Err(e) => tf!(
+                        "Не удалось сохранить оформление: {e}",
+                        "Could not save the appearance: {e}"
+                    ),
                 });
             }
-            if ui
-                .add(Button::new(tr!("Импорт из файла…")))
-                .clicked()
+            if ui.add(Button::new(tr!("Импорт из файла…"))).clicked()
                 && let Some(path) = rfd::FileDialog::new()
                     .add_filter(tr!("Оформление TrorPad"), &["json"])
                     .pick_file()
@@ -1795,7 +1861,10 @@ fn body(
                         *look = loaded;
                         tr!("Оформление загружено").to_owned()
                     }
-                    Err(e) => tf!("Не удалось прочитать оформление: {e}", "Could not read the appearance: {e}"),
+                    Err(e) => tf!(
+                        "Не удалось прочитать оформление: {e}",
+                        "Could not read the appearance: {e}"
+                    ),
                 });
             }
             if ui
@@ -1812,23 +1881,22 @@ fn body(
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn colors_parse_from_hex_and_rgb() {
-        assert_eq!(parse_color("#8ea6ff"), Some([0x8e, 0xa6, 0xff]));
-        assert_eq!(parse_color("8EA6FF"), Some([0x8e, 0xa6, 0xff]));
-        assert_eq!(parse_color("#fa0"), Some([0xff, 0xaa, 0x00]));
-        assert_eq!(parse_color("rgb(12, 200,7)"), Some([12, 200, 7]));
-        assert_eq!(parse_color("RGB(1 2 3)"), Some([1, 2, 3]));
-        assert_eq!(parse_color("rgb(1,2)"), None);
-        assert_eq!(parse_color("rgb(1,2,300)"), None);
-        assert_eq!(parse_color("#12"), None);
-        assert_eq!(parse_color("#ggg"), None);
-        assert_eq!(parse_color("#ёёё"), None);
+        assert_eq!(crate::theme::parse_color("#8ea6ff"), Some([0x8e, 0xa6, 0xff]));
+        assert_eq!(crate::theme::parse_color("8EA6FF"), Some([0x8e, 0xa6, 0xff]));
+        assert_eq!(crate::theme::parse_color("#fa0"), Some([0xff, 0xaa, 0x00]));
+        assert_eq!(crate::theme::parse_color("rgb(12, 200,7)"), Some([12, 200, 7]));
+        assert_eq!(crate::theme::parse_color("RGB(1 2 3)"), Some([1, 2, 3]));
+        assert_eq!(crate::theme::parse_color("rgb(1,2)"), None);
+        assert_eq!(crate::theme::parse_color("rgb(1,2,300)"), None);
+        assert_eq!(crate::theme::parse_color("#12"), None);
+        assert_eq!(crate::theme::parse_color("#ggg"), None);
+        assert_eq!(crate::theme::parse_color("#ёёё"), None);
     }
 
     #[test]

@@ -244,6 +244,7 @@ pub struct RemotePanel {
     prompt: Option<Prompt>,
     clip: Option<(Vec<String>, bool)>,
     undo: undo::Undo,
+    hidden: bool,
     notes: Vec<PanelEvent>,
     attrs: Option<AttrsDialog>,
     host_key: Option<(String, bool)>,
@@ -332,6 +333,7 @@ impl RemotePanel {
             prompt: None,
             clip: None,
             undo: undo::Undo::default(),
+            hidden: true,
             notes: Vec::new(),
             attrs: None,
             host_key: None,
@@ -414,9 +416,10 @@ impl RemotePanel {
         self.connected
     }
 
-    pub fn arrange(&mut self, shown: bool, tree: bool, labels: &[Option<String>], index: usize) {
+    pub fn arrange(&mut self, (shown, tree, hidden): (bool, bool, bool), labels: &[Option<String>], index: usize) {
         self.visible = shown;
         self.tree = tree;
+        self.hidden = hidden;
         self.peers = labels
             .iter()
             .enumerate()

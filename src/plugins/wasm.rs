@@ -74,6 +74,38 @@ pub struct Manifest {
     pub settings: Vec<SettingDef>,
     #[serde(default)]
     pub domains: Vec<String>,
+    #[serde(default)]
+    pub en: std::collections::HashMap<String, String>,
+}
+
+fn localize(mut manifest: Manifest, english: bool) -> Manifest {
+    if !english || manifest.en.is_empty() {
+        return manifest;
+    }
+    let en = std::mem::take(&mut manifest.en);
+    let swap = |text: &mut String| {
+        if let Some(english) = en.get(text.as_str()) {
+            *text = english.clone();
+        }
+    };
+    swap(&mut manifest.name);
+    manifest
+        .commands
+        .iter_mut()
+        .for_each(|c| swap(&mut c.title));
+    manifest.panels.iter_mut().for_each(|p| swap(&mut p.title));
+    for setting in &mut manifest.settings {
+        swap(&mut setting.title);
+        swap(&mut setting.section);
+        swap(&mut setting.hint);
+        swap(&mut setting.unit);
+    }
+    manifest.en = en;
+    manifest
+}
+
+fn localize_now(manifest: Manifest) -> Manifest {
+    localize(manifest, crate::i18n::english())
 }
 
 fn default_wasm() -> String {
@@ -880,8 +912,8 @@ fn engine() -> Engine {
 impl Loaded {
     pub fn load(dir: &Path) -> Result<Self, String> {
         let text = std::fs::read_to_string(dir.join("plugin.json")).map_err(|e| e.to_string())?;
-        let manifest: Manifest =
-            serde_json::from_str(&text).map_err(|e| format!("plugin.json: {e}"))?;
+        let manifest =
+            localize_now(serde_json::from_str(&text).map_err(|e| format!("plugin.json: {e}"))?);
         let bytes = std::fs::read(dir.join(&manifest.wasm))
             .map_err(|e| format!("{}: {e}", manifest.wasm))?;
         let mut loaded = Self::from_bytes(manifest, dir.to_path_buf(), &bytes)?;
@@ -1193,7 +1225,9 @@ pub fn manifests(dir: &Path) -> Vec<(PathBuf, Result<Manifest, String>)> {
             let manifest = std::fs::read_to_string(d.join("plugin.json"))
                 .map_err(|e| e.to_string())
                 .and_then(|t| {
-                    serde_json::from_str::<Manifest>(&t).map_err(|e| format!("plugin.json: {e}"))
+                    serde_json::from_str::<Manifest>(&t)
+                        .map(localize_now)
+                        .map_err(|e| format!("plugin.json: {e}"))
                 });
             (d, manifest)
         })
@@ -1291,6 +1325,7 @@ mod tests {
             panels: Vec::new(),
             settings: Vec::new(),
             domains: Vec::new(),
+            en: Default::default(),
         };
         let bytes = wat::parse_str(ECHO).unwrap();
         let dir = std::env::temp_dir();
@@ -1350,6 +1385,20 @@ mod tests {
             }
             seen
         })
+    }
+
+    #[test]
+    fn english_names_replace_russian_ones() {
+        let text = r#"{"id":"x","name":"Инструменты","commands":[{"id":"a","title":"Сортировать"}],
+            "settings":[{"key":"k","title":"Ключ","section":"Раздел"}],
+            "en":{"Инструменты":"Tools","Сортировать":"Sort","Ключ":"Key"}}"#;
+        let manifest: Manifest = serde_json::from_str(text).unwrap();
+        let english = localize(manifest.clone(), true);
+        assert_eq!(english.name, "Tools");
+        assert_eq!(english.commands[0].title, "Sort");
+        assert_eq!(english.settings[0].title, "Key");
+        assert_eq!(english.settings[0].section, "Раздел");
+        assert_eq!(localize(manifest, false).name, "Инструменты");
     }
 
     #[test]

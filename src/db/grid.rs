@@ -242,7 +242,7 @@ impl DbPanel {
                             }
                             let (text, color) = match &value {
                                 Some(text) => (text.as_str(), if deleted { pal.faint } else { pal.text }),
-                                None => ("NULL", pal.faint),
+                                None => (if self.null.is_empty() { "NULL" } else { self.null.as_str() }, pal.faint),
                             };
                             let shown: String = text
                                 .chars()

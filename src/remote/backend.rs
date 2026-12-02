@@ -131,7 +131,7 @@ pub(super) fn connect_ftp(profile: &Profile) -> Result<(Backend, String), String
                 false,
             );
         }
-        TcpStream::connect_timeout(&address, CONNECT_TIMEOUT).map_err(suppaftp::FtpError::ConnectionError)
+        TcpStream::connect_timeout(&address, crate::remote::connect_timeout()).map_err(suppaftp::FtpError::ConnectionError)
     });
     let user = if profile.user.trim().is_empty() {
         "anonymous"

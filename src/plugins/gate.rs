@@ -155,8 +155,23 @@ fn git_risky(args: &[String]) -> Result<bool, String> {
     Ok(!read || restore_worktree || branch_delete)
 }
 
+static GIT: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+pub fn set_git(path: &str) {
+    if let Ok(mut current) = GIT.lock()
+        && *current != path.trim()
+    {
+        *current = path.trim().to_owned();
+    }
+}
+
 fn git(root: &Path, args: &[String]) -> Result<Value, String> {
-    let mut command = Command::new("git");
+    let program = GIT
+        .lock()
+        .ok()
+        .filter(|p| !p.is_empty())
+        .map_or_else(|| "git".to_owned(), |p| p.clone());
+    let mut command = Command::new(program);
     command
         .args(args)
         .current_dir(root)

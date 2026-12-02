@@ -576,3 +576,63 @@ pub fn colors(name: &str, pal: &Palette, dark: bool) -> Colors {
         },
     }
 }
+pub fn parse_color(text: &str) -> Option<[u8; 3]> {
+    let text = text.trim();
+    let lower = text.to_ascii_lowercase();
+    if let Some(body) = lower
+        .strip_prefix("rgb(")
+        .and_then(|rest| rest.strip_suffix(')'))
+    {
+        let parts: Vec<u8> = body
+            .split([',', ' '])
+            .filter(|p| !p.is_empty())
+            .map(|p| p.parse::<u8>())
+            .collect::<Result<_, _>>()
+            .ok()?;
+        return <[u8; 3]>::try_from(parts).ok();
+    }
+    let hex = lower.strip_prefix('#').unwrap_or(&lower);
+    if !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let value = |s: &str| u8::from_str_radix(s, 16).ok();
+    match hex.len() {
+        3 => {
+            let mut out = [0; 3];
+            for (i, c) in hex.chars().enumerate() {
+                out[i] = value(&format!("{c}{c}"))?;
+            }
+            Some(out)
+        }
+        6 => Some([value(&hex[0..2])?, value(&hex[2..4])?, value(&hex[4..6])?]),
+        _ => None,
+    }
+}
+
+pub fn color_field(ui: &mut egui::Ui, key: &str, color: &mut [u8; 3]) -> bool {
+    let mut changed = ui.color_edit_button_srgb(color).changed();
+    let id = ui.scope_id().with(("tror_hex", key));
+    let mut text = ui
+        .data(|d| d.get_temp::<String>(id))
+        .unwrap_or_else(|| format!("#{:02x}{:02x}{:02x}", color[0], color[1], color[2]));
+    let field = ui
+        .add(
+            egui::TextEdit::singleline(&mut text)
+                .desired_width(92.0)
+                .font(egui::TextStyle::Monospace),
+        )
+        .on_hover_text(tr!("#rrggbb, #rgb или rgb(r, g, b)"));
+    if field.changed()
+        && let Some(parsed) = parse_color(&text)
+    {
+        *color = parsed;
+        changed = true;
+    }
+    if field.has_focus() {
+        ui.data_mut(|d| d.insert_temp(id, text));
+    } else {
+        ui.data_mut(|d| d.remove::<String>(id));
+    }
+    changed
+}
+

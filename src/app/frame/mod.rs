@@ -77,7 +77,7 @@ impl eframe::App for TrorApp {
         for (index, panel) in self.remotes.iter_mut().enumerate() {
             let pane = Pane::hosts(index);
             let shown = dock::has(&self.dock, pane) || self.settings.is_detached(pane);
-            panel.arrange(shown, self.settings.remote_tree, &labels, index);
+            panel.arrange((shown, self.settings.remote_tree, self.settings.remote_hidden), &labels, index);
         }
         self.project.arrange(
             self.settings.project_tree,
@@ -239,6 +239,11 @@ impl eframe::App for TrorApp {
             self.notify(text, now);
         }
         self.check_missing(&ctx);
+        self.check_plugin_updates(ctx.input(|i| i.time));
+        if self.english != crate::i18n::english() {
+            self.english = crate::i18n::english();
+            self.plugins.reload();
+        }
         let modal_open = self.modal_open();
         self.log.extend(crate::system::trace::take());
         if self.log.len() > 5000 {
@@ -287,6 +292,7 @@ impl eframe::App for TrorApp {
             self.settings.db_rows as usize,
             std::sync::atomic::Ordering::Relaxed,
         );
+        crate::db::TIMEOUT.store(self.settings.db_timeout, std::sync::atomic::Ordering::Relaxed);
         if !modal_open {
             self.shortcuts(&ctx, &mut actions);
         }

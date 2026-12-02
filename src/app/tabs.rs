@@ -563,7 +563,13 @@ impl TabViewer for TrorApp {
             }
             Pane::Console => {
                 app.console_shown = true;
-                side.show(ui, |ui| app.console.ui(ui, &pal, dark, font_size));
+                let prefs = crate::console::Prefs {
+                    theme: app.settings.term_theme.clone(),
+                    font: app.settings.term_font.clone(),
+                    copy_select: app.settings.copy_select,
+                    confirm_paste: app.settings.confirm_paste,
+                };
+                side.show(ui, |ui| app.console.ui(ui, &pal, dark, font_size, &prefs));
             }
             Pane::Log => app.log_pane(ui, &pal),
             Pane::ServerSearch => {
@@ -583,7 +589,10 @@ impl TabViewer for TrorApp {
                     actions.push(Action::Goto(id, line));
                 }
             }
-            Pane::Db => app.db.ui(ui, &pal, font_size),
+            Pane::Db => {
+                app.db.configure(app.settings.db_warn, &app.settings.null_text);
+                app.db.ui(ui, &pal, font_size)
+            }
             Pane::Preview => {}
             Pane::Plugin(key) => app.plugin_pane(ui, key, &pal),
         };

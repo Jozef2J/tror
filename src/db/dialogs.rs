@@ -4,6 +4,7 @@ impl DbPanel {
     pub fn dialogs(&mut self, ctx: &egui::Context, pal: &Palette) {
         self.reload();
         self.confirm_dialog(ctx, pal);
+        self.risky_dialog(ctx, pal);
         self.import_dialog(ctx, pal);
         self.structure_dialogs(ctx, pal);
         let Some(editor) = &mut self.editor else {
@@ -327,6 +328,40 @@ impl DbPanel {
             self.send(Cmd::Import(statements));
         } else if cancel || modal.should_close() {
             self.import = None;
+        }
+    }
+
+    fn risky_dialog(&mut self, ctx: &egui::Context, pal: &Palette) {
+        let Some(sql) = &self.risky else {
+            return;
+        };
+        let mut run = false;
+        let mut cancel = false;
+        let modal = dialog("tror_db_risky", pal).show(ctx, |ui| {
+            ui.set_width(520.0);
+            crate::widgets::title(ui, pal, tr!("Запрос без WHERE"));
+            ui.label(
+                RichText::new(tr!("Запрос изменит или удалит все строки таблицы. Выполнить?"))
+                    .color(pal.warn),
+            );
+            ui.add_space(6.0);
+            ScrollArea::vertical().max_height(160.0).show(ui, |ui| {
+                ui.add(egui::Label::new(RichText::new(sql).monospace().size(12.0)).wrap());
+            });
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if dialog_button(ui, pal, tr!("Выполнить"), true) {
+                    run = true;
+                }
+                if dialog_button(ui, pal, tr!("Отмена"), false) {
+                    cancel = true;
+                }
+            });
+        });
+        if run && let Some(sql) = self.risky.take() {
+            self.run_now(sql);
+        } else if cancel || modal.should_close() {
+            self.risky = None;
         }
     }
 

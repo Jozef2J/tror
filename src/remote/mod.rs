@@ -24,7 +24,7 @@ use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
@@ -32,11 +32,31 @@ use serde::{Deserialize, Serialize};
 
 use crate::system::trace;
 
-pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(12);
+static TIMEOUT: AtomicU64 = AtomicU64::new(12);
+static RECONNECT: AtomicBool = AtomicBool::new(true);
+static BACKUPS: AtomicUsize = AtomicUsize::new(10);
+static MODES: std::sync::Mutex<(Option<u32>, Option<u32>)> = std::sync::Mutex::new((None, None));
+
+pub fn set_options(timeout: u32, reconnect: bool, backups: u32, file_mode: &str, dir_mode: &str) {
+    TIMEOUT.store(timeout.clamp(3, 120) as u64, Ordering::Relaxed);
+    RECONNECT.store(reconnect, Ordering::Relaxed);
+    BACKUPS.store(backups as usize, Ordering::Relaxed);
+    let parse = |text: &str| u32::from_str_radix(text.trim(), 8).ok().filter(|m| *m <= 0o7777);
+    if let Ok(mut modes) = MODES.lock() {
+        *modes = (parse(file_mode), parse(dir_mode));
+    }
+}
+
+pub(crate) fn connect_timeout() -> Duration {
+    Duration::from_secs(TIMEOUT.load(Ordering::Relaxed))
+}
+
+fn new_mode(dir: bool) -> Option<u32> {
+    MODES.lock().ok().and_then(|m| if dir { m.1 } else { m.0 })
+}
 const IO_TIMEOUT_MS: u32 = 20_000;
 const KEEPALIVE: Duration = Duration::from_secs(25);
 const CHECK_LIMIT: u64 = 8 * 1024 * 1024;
-const KEEP_BACKUPS: usize = 10;
 
 pub fn backups_dir() -> Option<PathBuf> {
     eframe::storage_dir("Tror").map(|dir| dir.join("backups"))
@@ -67,7 +87,7 @@ pub fn backup(profile: &str, path: &str, data: &[u8]) -> Result<PathBuf, String>
         .map(|e| e.path())
         .collect();
     old.sort();
-    let extra = old.len().saturating_sub(KEEP_BACKUPS);
+    let extra = old.len().saturating_sub(BACKUPS.load(Ordering::Relaxed).max(1));
     for path in &old[..extra] {
         let _ = std::fs::remove_file(path);
     }
@@ -339,7 +359,11 @@ fn execute(
             if doc.is_some() {
                 trace::client(format!("[SFTP] write {path}"));
             }
+            let fresh = doc.is_none() && new_mode(false).is_some() && backend.stat(path).is_err();
             backend.upload(path, data, progress)?;
+            if let Some(mode) = new_mode(false).filter(|_| fresh) {
+                let _ = backend.chmod_one(path, mode);
+            }
             (
                 Event::Uploaded {
                     path: path.clone(),
@@ -350,6 +374,9 @@ fn execute(
         }
         Cmd::Mkdir(path) => {
             backend.mkdir(path)?;
+            if let Some(mode) = new_mode(true) {
+                let _ = backend.chmod_one(path, mode);
+            }
             (Event::Changed(parent(path)), "ok".into())
         }
         Cmd::Rename(from, to) => {
@@ -631,6 +658,9 @@ fn serve(
         }
     };
     let keep = |path: &str, data: &[u8]| {
+        if BACKUPS.load(Ordering::Relaxed) == 0 {
+            return;
+        }
         if let Err(e) = backup(&profile.name, path, data) {
             trace::line(tf!("[Копии] не удалось сохранить копию {path}: {e}", "[Backups] could not save a copy of {path}: {e}"), true);
         }
@@ -722,6 +752,10 @@ fn serve(
                 log(format!("{tag} {e}"), true);
             }
             backend.abandon();
+            if !RECONNECT.load(Ordering::Relaxed) {
+                send(Event::Closed(tr!("соединение потеряно").into()));
+                return;
+            }
             log(format!("{tag} connection lost, reconnecting"), false);
             match open(known.as_deref()) {
                 Ok((fresh, _, fingerprint)) => {

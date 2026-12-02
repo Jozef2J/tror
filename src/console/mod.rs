@@ -16,6 +16,13 @@ use crate::remote::{self, Profile, Shell, ShellCmd, ShellEvent, Store, TermProfi
 use terminal::Screen;
 use crate::theme::Palette;
 
+pub struct Prefs {
+    pub theme: String,
+    pub font: String,
+    pub copy_select: bool,
+    pub confirm_paste: bool,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Split {
     Single,
@@ -463,7 +470,7 @@ impl ConsolePanel {
         });
     }
 
-    pub fn ui(&mut self, ui: &mut Ui, pal: &Palette, dark: bool, font_size: f32) {
+    pub fn ui(&mut self, ui: &mut Ui, pal: &Palette, dark: bool, font_size: f32, prefs: &Prefs) {
         let ctx = ui.ctx().clone();
         let names: Vec<(String, String)> = self
             .store
@@ -744,13 +751,15 @@ impl ConsolePanel {
                 break;
             };
             let session = &mut self.sessions[*index];
-            let colors = crate::theme::colors(&session.profile.theme, pal, dark);
+            let theme = if session.profile.theme.is_empty() { &prefs.theme } else { &session.profile.theme };
+            let colors = crate::theme::colors(theme, pal, dark);
             let size = if session.profile.font_size > 0.0 {
                 session.profile.font_size
             } else {
                 font_size
             };
-            let family = crate::theme::term_family(session.profile.font.trim())
+            let chosen = if session.profile.font.trim().is_empty() { prefs.font.trim() } else { session.profile.font.trim() };
+            let family = crate::theme::term_family(chosen)
                 .unwrap_or(egui::FontFamily::Monospace);
             let font = FontId::new(size, family);
             let top = if show_labels { 18.0 } else { 0.0 };
@@ -790,6 +799,8 @@ impl ConsolePanel {
                 font,
                 cursor: session.connected,
                 active: show_labels && *index == self.active,
+                copy_select: prefs.copy_select,
+                confirm_paste: prefs.confirm_paste,
             };
             let typed = session.screen.show(ui, body, id, &look);
             if !session.status.is_empty() && !session.connected
@@ -1307,7 +1318,7 @@ pub fn test_terminal(profile: &TermProfile, known: Option<String>) -> Result<Str
                 .map_err(|e| tf!("не удалось найти хост: {e}", "could not resolve the host: {e}"))?
                 .next()
                 .ok_or(tr!("не удалось найти хост"))?;
-            let mut stream = std::net::TcpStream::connect_timeout(&address, remote::CONNECT_TIMEOUT)
+            let mut stream = std::net::TcpStream::connect_timeout(&address, remote::connect_timeout())
                 .map_err(|e| tf!("нет соединения: {e}", "no connection: {e}"))?;
             stream
                 .set_read_timeout(Some(std::time::Duration::from_millis(1500)))

@@ -9,7 +9,7 @@ mod settings;
 mod ui;
 
 pub(in crate::app) use chat::Activity;
-pub(in crate::app) use manager::Manager;
+pub(in crate::app) use manager::{Manager, UpdateCheck};
 pub(in crate::app) use peek::{Peek, status_items};
 pub(in crate::app) use ui::{PluginDialog, PluginPanel};
 

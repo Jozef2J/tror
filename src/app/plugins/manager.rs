@@ -88,7 +88,52 @@ fn permission(name: &str) -> &'static str {
     }
 }
 
+pub(in crate::app) struct UpdateCheck(std::sync::mpsc::Receiver<Result<Vec<Entry>, String>>);
+
 impl TrorApp {
+    pub(in crate::app) fn check_plugin_updates(&mut self, now: f64) {
+        if self.plugin_check.is_none() && self.settings.plugin_updates && !self.plugin_checked {
+            self.plugin_checked = true;
+            self.plugin_check = Some(UpdateCheck(crate::plugins::catalog::load()));
+        }
+        let Some(UpdateCheck(rx)) = &self.plugin_check else {
+            return;
+        };
+        let Ok(result) = rx.try_recv() else {
+            return;
+        };
+        self.plugin_check = None;
+        let Ok(list) = result else {
+            return;
+        };
+        let installed = self
+            .plugins
+            .dir
+            .as_deref()
+            .map(crate::plugins::wasm::manifests)
+            .unwrap_or_default();
+        let names: Vec<String> = list
+            .iter()
+            .filter(|entry| {
+                installed
+                    .iter()
+                    .filter_map(|(_, m)| m.as_ref().ok())
+                    .any(|m| m.id == entry.id && entry.newer_than(&m.version))
+            })
+            .map(|entry| entry.name.clone())
+            .collect();
+        if !names.is_empty() {
+            self.notify(
+                tf!(
+                    "Есть обновления плагинов: {} — Плагины → Управление плагинами",
+                    "Plugin updates available: {} — Plugins → Manage plugins",
+                    names.join(", ")
+                ),
+                now,
+            );
+        }
+    }
+
     pub(in crate::app) fn plugin_manager(&mut self, ctx: &egui::Context, pal: &Palette) {
         let Some(manager) = &mut self.manager else {
             return;
