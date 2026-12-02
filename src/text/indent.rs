@@ -1,6 +1,25 @@
 use std::ops::Range;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::text::document::{Document, EditKind, indent_unit};
+
+static SMART: AtomicBool = AtomicBool::new(true);
+static PAIRS: AtomicBool = AtomicBool::new(false);
+
+pub fn set_behavior(smart: bool, pairs: bool) {
+    SMART.store(smart, Ordering::Relaxed);
+    PAIRS.store(pairs, Ordering::Relaxed);
+}
+
+fn partner(open: char) -> Option<char> {
+    match open {
+        '(' => Some(')'),
+        '[' => Some(']'),
+        '{' => Some('}'),
+        '"' | '\'' | '`' => Some(open),
+        _ => None,
+    }
+}
 
 pub(crate) fn closes_only(text: &str) -> bool {
     let text = text.trim();
@@ -176,7 +195,7 @@ impl Document {
             .take_while(|c| *c == ' ' || *c == '\t')
             .collect();
         let body = before[lead.len()..].trim_end();
-        if body.is_empty() {
+        if body.is_empty() || !SMART.load(Ordering::Relaxed) {
             return (start..end, format!("\n{lead}"), String::new());
         }
         let indent = match self.closer_indent(line, body) {
@@ -216,8 +235,64 @@ impl Document {
         self.move_to(caret, false);
     }
 
+    pub fn type_paired(&mut self, ch: char) -> bool {
+        if !PAIRS.load(Ordering::Relaxed) || self.multi() {
+            return false;
+        }
+        let range = self.selection();
+        let len = self.rope.len_chars();
+        let next = (range.end < len).then(|| self.rope.char(range.end));
+        let prev = (range.start > 0).then(|| self.rope.char(range.start - 1));
+        let quote = matches!(ch, '"' | '\'' | '`');
+        if range.is_empty() && next == Some(ch) && (quote || matches!(ch, ')' | ']' | '}')) {
+            self.move_to(range.end + 1, false);
+            return true;
+        }
+        let Some(close) = partner(ch) else {
+            return false;
+        };
+        if !range.is_empty() {
+            let inner: String = self.rope.slice(range.clone()).chars().collect();
+            self.replace(
+                range.clone(),
+                &format!("{ch}{inner}{close}"),
+                EditKind::Other,
+            );
+            self.move_to(range.start + 1, false);
+            self.move_to(range.end + 1, true);
+            return true;
+        }
+        let free_after = next
+            .is_none_or(|c| c.is_whitespace() || matches!(c, ')' | ']' | '}' | ',' | ';' | '>'));
+        let free_before =
+            !quote || prev.is_none_or(|c| !c.is_alphanumeric() && c != ch && c != '\\');
+        if !free_after || !free_before {
+            return false;
+        }
+        self.replace(range.clone(), &format!("{ch}{close}"), EditKind::Insert);
+        self.move_to(range.start + 1, false);
+        true
+    }
+
+    pub fn backspace_pair(&mut self) -> bool {
+        if !PAIRS.load(Ordering::Relaxed) || self.multi() || self.has_selection() {
+            return false;
+        }
+        let at = self.sel.1;
+        if at == 0 || at >= self.rope.len_chars() {
+            return false;
+        }
+        let (prev, next) = (self.rope.char(at - 1), self.rope.char(at));
+        if partner(prev) != Some(next) {
+            return false;
+        }
+        self.replace(at - 1..at + 1, "", EditKind::Other);
+        self.move_to(at - 1, false);
+        true
+    }
+
     pub fn align_closer(&mut self) {
-        if self.multi() || self.has_selection() {
+        if !SMART.load(Ordering::Relaxed) || self.multi() || self.has_selection() {
             return;
         }
         let head = self.sel.1;

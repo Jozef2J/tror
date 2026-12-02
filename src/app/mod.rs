@@ -130,6 +130,11 @@ enum Action {
     PrevTab,
 }
 
+enum FileUndo {
+    Moved(Vec<(PathBuf, PathBuf)>, bool),
+    Trashed(Vec<PathBuf>),
+}
+
 #[derive(Default)]
 struct Updater {
     rx: Option<std::sync::mpsc::Receiver<crate::system::update::Event>>,
@@ -250,7 +255,8 @@ pub struct TrorApp {
     docs: Vec<Document>,
     active: usize,
     next_id: u64,
-    file_undo: Vec<(Vec<(PathBuf, PathBuf)>, bool)>,
+    file_undo: Vec<FileUndo>,
+    preview_doc: Option<u64>,
     settings: Settings,
     search: SearchState,
     complete: Completion,
@@ -362,6 +368,7 @@ impl TrorApp {
             active: 0,
             next_id: 1,
             file_undo: Vec::new(),
+            preview_doc: None,
             settings,
             search: SearchState::default(),
             complete: Completion::default(),
@@ -489,7 +496,8 @@ impl TrorApp {
             .map(|d| d.untitled)
             .collect();
         let number = (1..).find(|n| !taken.contains(n)).unwrap_or(1);
-        let doc = Document::empty(self.next_id, number);
+        let mut doc = Document::empty(self.next_id, number);
+        doc.start_as(self.settings.edit.new_eol, self.settings.edit.new_encoding == 1);
         self.next_id += 1;
         self.docs.push(doc);
         self.active = self.docs.len() - 1;

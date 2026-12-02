@@ -516,6 +516,7 @@ impl TabViewer for TrorApp {
                 font_id: FontId::new(size, family),
                 color,
                 valign: Align::Center,
+                italics: self.preview_doc == Some(doc.id),
                 strikethrough: if doc.missing {
                     Stroke::new(1.0, pal.warn)
                 } else {
@@ -555,7 +556,8 @@ impl TabViewer for TrorApp {
                     (&mut app.project, &app.project2)
                 };
                 panel.pair_with(other, app.settings.project_size, app.settings.project_date);
-                side.show(ui, |ui| panel.ui(ui, &pal, &recent));
+                let opts = (app.settings.project_hidden, app.settings.open_mode, app.settings.trash);
+                side.show(ui, |ui| panel.ui(ui, &pal, &recent, opts));
                 let (size, date) = panel.columns();
                 app.settings.remember_project_columns(size, date);
             }
@@ -576,6 +578,7 @@ impl TabViewer for TrorApp {
                 }
             }
             Pane::Diff => {
+                app.diff.configure(app.settings.diff_ignore_ws, app.settings.diff_context);
                 if let Some((id, line)) = app.diff.ui(ui, &pal, &app.docs, dark, font_size) {
                     actions.push(Action::Goto(id, line));
                 }
@@ -621,8 +624,11 @@ impl TabViewer for TrorApp {
         let Some(index) = self.docs.iter().position(|d| d.id == id) else {
             return;
         };
-        if response.middle_clicked() && !self.docs[index].pinned {
+        if response.middle_clicked() && !self.docs[index].pinned && self.settings.middle_close {
             self.queued.push(Action::CloseTab(index));
+        }
+        if response.double_clicked() && self.preview_doc == Some(id) {
+            self.preview_doc = None;
         }
         if let Some(location) = self.docs[index].location() {
             response.clone().on_hover_text(location);

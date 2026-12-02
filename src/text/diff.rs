@@ -31,7 +31,6 @@ enum Item {
     Gap(usize, usize),
 }
 
-const CONTEXT: usize = 3;
 
 #[derive(Default)]
 pub struct DiffPanel {
@@ -52,17 +51,19 @@ pub struct DiffPanel {
     opened: std::collections::HashSet<usize>,
     items: Vec<Item>,
     centered: bool,
+    loose: bool,
+    context: usize,
 }
 
-fn collapse(rows: &[Row], only: bool, opened: &std::collections::HashSet<usize>) -> Vec<Item> {
+fn collapse(rows: &[Row], only: bool, opened: &std::collections::HashSet<usize>, context: usize) -> Vec<Item> {
     if !only {
         return (0..rows.len()).map(Item::Row).collect();
     }
     let mut keep = vec![false; rows.len()];
     for (i, row) in rows.iter().enumerate() {
         if row.kind != Kind::Same {
-            let from = i.saturating_sub(CONTEXT);
-            let to = (i + CONTEXT + 1).min(rows.len());
+            let from = i.saturating_sub(context);
+            let to = (i + context + 1).min(rows.len());
             keep[from..to].iter_mut().for_each(|k| *k = true);
         }
     }
@@ -153,9 +154,17 @@ fn lines(doc: &Document) -> Vec<String> {
     lines
 }
 
-fn build(old: &[String], new: &[String]) -> Vec<Row> {
+fn squeeze(lines: &[String]) -> Vec<String> {
+    lines.iter().map(|l| l.split_whitespace().collect::<Vec<_>>().join(" ")).collect()
+}
+
+fn build(old: &[String], new: &[String], loose: bool) -> Vec<Row> {
     let deadline = Instant::now() + Duration::from_millis(1500);
-    let ops = similar::capture_diff_slices_deadline(Algorithm::Myers, old, new, Some(deadline));
+    let ops = if loose {
+        similar::capture_diff_slices_deadline(Algorithm::Myers, &squeeze(old), &squeeze(new), Some(deadline))
+    } else {
+        similar::capture_diff_slices_deadline(Algorithm::Myers, old, new, Some(deadline))
+    };
     let mut rows = Vec::new();
     let mut push = |left: Option<usize>, right: Option<usize>, kind| {
         rows.push(Row {
@@ -248,7 +257,7 @@ impl DiffPanel {
             return;
         }
         self.texts = [lines(a), lines(b)];
-        self.rows = build(&self.texts[0], &self.texts[1]);
+        self.rows = build(&self.texts[0], &self.texts[1], self.loose);
         self.added = 0;
         self.removed = 0;
         let mut inside = false;
@@ -272,7 +281,7 @@ impl DiffPanel {
         }
         self.at = 0;
         self.opened.clear();
-        self.items = collapse(&self.rows, self.only, &self.opened);
+        self.items = collapse(&self.rows, self.only, &self.opened, self.context);
         self.jump = self.hunks.first().map(|&row| self.place(row));
         self.inline.clear();
     }
@@ -288,7 +297,19 @@ impl DiffPanel {
     }
 
     fn regroup(&mut self) {
-        self.items = collapse(&self.rows, self.only, &self.opened);
+        self.items = collapse(&self.rows, self.only, &self.opened, self.context);
+    }
+
+    pub fn configure(&mut self, loose: bool, context: u8) {
+        let context = context as usize;
+        if self.loose != loose {
+            self.loose = loose;
+            self.key = None;
+        }
+        if self.context != context {
+            self.context = context;
+            self.regroup();
+        }
     }
 
     fn picker(&mut self, ui: &mut Ui, pal: &Palette, docs: &[Document], side: usize) {
@@ -602,7 +623,7 @@ mod tests {
     fn rows_align_equal_lines_and_mark_changes() {
         let old = text(&["a", "b", "c", "d", "e"]);
         let new = text(&["a", "B", "c", "e", "f", "g"]);
-        let rows = build(&old, &new);
+        let rows = build(&old, &new, false);
         let kinds: Vec<Kind> = rows.iter().map(|r| r.kind).collect();
         assert_eq!(
             kinds,
@@ -651,21 +672,25 @@ mod tests {
         let old: Vec<String> = (0..40).map(|i| format!("line {i}")).collect();
         let mut new = old.clone();
         new[20] = "changed".into();
-        let rows = build(&old, &new);
+        let rows = build(&old, &new, false);
         let mut opened = std::collections::HashSet::new();
-        let items = collapse(&rows, true, &opened);
+        let items = collapse(&rows, true, &opened, 3);
         assert_eq!(items.first(), Some(&Item::Gap(0, 17)));
         assert!(items.contains(&Item::Row(20)));
         assert_eq!(items.last(), Some(&Item::Gap(24, 16)));
         assert_eq!(items.len(), 1 + 7 + 1);
         opened.insert(0);
-        assert_eq!(collapse(&rows, true, &opened).len(), 17 + 7 + 1);
-        assert_eq!(collapse(&rows, false, &opened).len(), 40);
+        assert_eq!(collapse(&rows, true, &opened, 3).len(), 17 + 7 + 1);
+        assert_eq!(collapse(&rows, false, &opened, 3).len(), 40);
     }
 
     #[test]
     fn identical_texts_have_no_changes() {
         let a = text(&["x", "y"]);
-        assert!(build(&a, &a).iter().all(|r| r.kind == Kind::Same));
+        assert!(build(&a, &a, false).iter().all(|r| r.kind == Kind::Same));
+        let b = text(&["  one", "two  "]);
+        let c = text(&["one", "two"]);
+        assert!(build(&b, &c, true).iter().all(|r| r.kind == Kind::Same));
+        assert!(build(&b, &c, false).iter().any(|r| r.kind != Kind::Same));
     }
 }

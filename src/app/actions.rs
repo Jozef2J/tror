@@ -269,13 +269,13 @@ impl TrorApp {
                 }
                 self.focus_editor = true;
             }
-            Action::ToggleTheme => self.settings.toggle_theme(),
-            Action::ToggleWrap => self.settings.toggle_wrap(),
-            Action::ToggleSpaces => self.settings.toggle_spaces(),
+            Action::ToggleTheme => self.settings.flip(crate::prefs::Flip::Theme),
+            Action::ToggleWrap => self.settings.flip(crate::prefs::Flip::Wrap),
+            Action::ToggleSpaces => self.settings.flip(crate::prefs::Flip::Spaces),
             Action::Zoom(step) => {
                 let now = ctx.input(|i| i.time);
                 if step == 0 {
-                    self.settings.reset_zoom();
+                    self.settings.zoom(0.0);
                     self.notify(tr!("Размер шрифта редактора по умолчанию"), now);
                 } else {
                     let size = self.settings.zoom(step as f32);

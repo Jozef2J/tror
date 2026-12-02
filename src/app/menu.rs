@@ -471,9 +471,7 @@ impl TrorApp {
             ui.menu_button(tr!("Плагины"), |ui| {
                 ui.set_min_width(260.0);
                 for (index, plugin) in self.plugins.external() {
-                    let shortcut = crate::prefs::parse_shortcut(&plugin.shortcut)
-                        .map(|s| crate::prefs::format_shortcut(&s))
-                        .unwrap_or_default();
+                    let shortcut = crate::system::keys::shortcut_label(&plugin.shortcut);
                     if item(ui, &plugin.name, &shortcut, true) {
                         actions.push(Action::Plugin(index));
                     }
@@ -482,9 +480,7 @@ impl TrorApp {
                     let enabled = plugin.broken().is_none();
                     let mut entries = |ui: &mut Ui| {
                         for (command, def) in plugin.commands().iter().enumerate() {
-                            let shortcut = crate::prefs::parse_shortcut(&def.key)
-                                .map(|s| crate::prefs::format_shortcut(&s))
-                                .unwrap_or_default();
+                            let shortcut = crate::system::keys::shortcut_label(&def.key);
                             if item(ui, &def.title, &shortcut, enabled) {
                                 actions.push(Action::PluginCommand(index, command));
                             }

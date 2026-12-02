@@ -85,6 +85,12 @@ impl eframe::App for TrorApp {
             self.settings.project_size,
             self.settings.project_date,
         );
+        if self
+            .preview_doc
+            .is_some_and(|id| self.docs.iter().all(|d| d.id != id || d.dirty()))
+        {
+            self.preview_doc = None;
+        }
         let dropped: Vec<PathBuf> = ctx.input(|i| {
             i.raw
                 .dropped_files
@@ -218,7 +224,7 @@ impl eframe::App for TrorApp {
             zoom -= 1.0;
         }
         if reset {
-            self.settings.reset_zoom();
+            self.settings.zoom(0.0);
             let now = ctx.input(|i| i.time);
             self.notify(tr!("Размер шрифта редактора по умолчанию").to_owned(), now);
         }
@@ -776,8 +782,20 @@ impl TrorApp {
         match event {
             ProjectEvent::Open(paths) => {
                 for path in paths {
+                    if self.preview_doc.is_some_and(|id| {
+                        self.docs.iter().any(|d| d.id == id && d.path.as_deref() == Some(path.as_path()))
+                    }) {
+                        self.preview_doc = None;
+                    }
                     actions.push(Action::OpenPath(path));
                 }
+            }
+            ProjectEvent::Preview(path) => self.preview(path, now),
+            ProjectEvent::Trashed(paths) => {
+                if self.file_undo.len() >= 50 {
+                    self.file_undo.remove(0);
+                }
+                self.file_undo.push(FileUndo::Trashed(paths));
             }
             ProjectEvent::Upload(paths) => {
                 if let Some(panel) = self.remotes.iter_mut().find(|r| r.connected()) {
@@ -886,6 +904,22 @@ impl TrorApp {
         self.project2.reload();
     }
 
+    fn preview(&mut self, path: PathBuf, now: f64) {
+        if let Some(index) = self.docs.iter().position(|d| d.path.as_deref() == Some(path.as_path())) {
+            self.active = index;
+            return;
+        }
+        if let Some(index) = self
+            .preview_doc
+            .and_then(|id| self.docs.iter().position(|d| d.id == id && !d.dirty()))
+        {
+            self.remove_doc(index);
+        }
+        let before = self.docs.len();
+        self.open_path(&path, now);
+        self.preview_doc = (self.docs.len() > before).then(|| self.docs[self.docs.len() - 1].id);
+    }
+
     fn remember_files(&mut self, moved: &[(PathBuf, PathBuf)], keep: bool) {
         if moved.is_empty() {
             return;
@@ -893,13 +927,25 @@ impl TrorApp {
         if self.file_undo.len() >= 50 {
             self.file_undo.remove(0);
         }
-        self.file_undo.push((moved.to_vec(), keep));
+        self.file_undo.push(FileUndo::Moved(moved.to_vec(), keep));
     }
 
     fn undo_files(&mut self, second: bool, now: f64) {
-        let Some((moved, keep)) = self.file_undo.pop() else {
+        let Some(step) = self.file_undo.pop() else {
             self.notify(tr!("Нечего отменять"), now);
             return;
+        };
+        let (moved, keep) = match step {
+            FileUndo::Moved(moved, keep) => (moved, keep),
+            FileUndo::Trashed(paths) => {
+                match crate::files::untrash(&paths) {
+                    Ok(n) => self.notify(tf!("Возвращено из корзины: {n}", "Restored from the trash: {n}"), now),
+                    Err(e) => self.notify(e, now),
+                }
+                self.project.reload();
+                self.project2.reload();
+                return;
+            }
         };
         if keep {
             let copies = moved.into_iter().map(|(_, to)| to).collect();

@@ -49,6 +49,17 @@ impl Document {
         self.set_syntax(syntax);
     }
 
+    pub fn start_as(&mut self, eol: u8, cp1251: bool) {
+        match eol {
+            1 => self.eol = Eol::Lf,
+            2 => self.eol = Eol::Crlf,
+            _ => {}
+        }
+        if cp1251 {
+            self.encoding = encoding_rs::WINDOWS_1251;
+        }
+    }
+
     pub fn set_eol(&mut self, eol: Eol) {
         if self.eol != eol {
             self.eol = eol;

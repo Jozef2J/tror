@@ -1710,6 +1710,39 @@ mod tests {
     }
 
     #[test]
+    fn brackets_and_quotes_close_themselves() {
+        crate::text::indent::set_behavior(true, true);
+        let mut doc = Document::from_text("");
+        for ch in ['f', '(', '"'] {
+            if !doc.type_paired(ch) {
+                doc.insert_text(&ch.to_string());
+            }
+        }
+        assert_eq!(text(&doc), "f(\"\")");
+        doc.insert_text("a");
+        assert!(doc.type_paired('"'));
+        assert!(doc.type_paired(')'));
+        assert_eq!(text(&doc), "f(\"a\")");
+        assert_eq!(doc.sel.1, doc.len());
+        let mut doc = Document::from_text("don");
+        doc.move_to(3, false);
+        assert!(!doc.type_paired('\''));
+        let mut doc = Document::from_text("x");
+        doc.move_to(0, false);
+        assert!(!doc.type_paired('('));
+        let mut doc = Document::from_text("word");
+        doc.select(0, 4);
+        assert!(doc.type_paired('['));
+        assert_eq!(text(&doc), "[word]");
+        let mut doc = Document::from_text("");
+        assert!(doc.type_paired('{'));
+        assert!(doc.backspace_pair());
+        assert_eq!(text(&doc), "");
+        crate::text::indent::set_behavior(true, false);
+        assert!(!Document::from_text("").type_paired('('));
+    }
+
+    #[test]
     fn enter_indents_blocks_and_aligns_closers() {
         let enter = |source: &str, at: usize| {
             let mut doc = Document::from_text(source);

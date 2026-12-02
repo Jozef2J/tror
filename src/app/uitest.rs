@@ -214,9 +214,16 @@ fn ui_settings_open_and_switch_page() {
         dock::show(&mut state.dock, Pane::Settings, &floats);
     }
     harness.run_steps(3);
-    harness.get_by_label("Общие").click();
+    harness.get_by_label("Обновления и язык").click();
     harness.run_steps(2);
     harness.get_by_label_contains("Установлена версия");
+    harness.get_by_role(egui::accesskit::Role::TextInput).click();
+    harness.run_steps(2);
+    harness.get_by_role(egui::accesskit::Role::TextInput).type_text("пробел");
+    harness.run_steps(4);
+    harness.get_by_label_contains("Редактор · ");
+    harness.get_by_label_contains("Показывать пробелы и табуляции");
+    assert!(harness.query_by_label_contains("Номера строк").is_none());
 }
 
 #[test]

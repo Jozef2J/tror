@@ -147,7 +147,10 @@ pub(super) fn process_events(ui: &Ui, doc: &mut Document, m: &Metrics, events: V
         match event {
             Event::Text(text) => {
                 let clean: String = text.chars().filter(|c| !c.is_control()).collect();
-                if !clean.is_empty() {
+                let single = (clean.chars().count() == 1).then(|| clean.chars().next()).flatten();
+                if single.is_some_and(|ch| doc.type_paired(ch)) {
+                    typed = Typed::Text;
+                } else if !clean.is_empty() {
                     doc.insert_text(&clean);
                     if clean.chars().count() == 1 && clean.ends_with(['}', ']', ')', '>', ';', ':']) {
                         doc.align_closer();
@@ -256,7 +259,9 @@ pub(super) fn process_events(ui: &Ui, doc: &mut Document, m: &Metrics, events: V
                     Key::Tab if shift => doc.outdent(),
                     Key::Tab => doc.indent(),
                     Key::Backspace => {
-                        doc.backspace(cmd);
+                        if cmd || !doc.backspace_pair() {
+                            doc.backspace(cmd);
+                        }
                         typed = Typed::Backspace;
                     }
                     Key::Delete => doc.delete(cmd),

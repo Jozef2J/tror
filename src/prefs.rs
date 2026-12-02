@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use eframe::egui::{
-    self, Button, Color32, ComboBox, Key, KeyboardShortcut, Modifiers, RichText, ScrollArea, Sense, Stroke, Ui,
+    self, Button, Color32, ComboBox, RichText, ScrollArea, Sense, Stroke, Ui,
 };
 use serde::{Deserialize, Serialize};
 
@@ -13,7 +13,15 @@ use crate::text::editor::Edit;
 use crate::text::highlight::{self, SYNTAX_PARTS};
 use crate::theme::{self, PARTS, Palette};
 
+use crate::system::keys::{Keys, KeysEdit, keys_section};
+
 type Colors = BTreeMap<String, [u8; 3]>;
+
+pub enum Flip {
+    Theme,
+    Wrap,
+    Spaces,
+}
 
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
 #[serde(default)]
@@ -163,6 +171,12 @@ pub struct Settings {
     pub columns: [f32; 3],
     pub pinned: Vec<PathBuf>,
     pub section: usize,
+    pub middle_close: bool,
+    pub open_mode: u8,
+    pub project_hidden: bool,
+    pub trash: bool,
+    pub diff_ignore_ws: bool,
+    pub diff_context: u8,
     migrated: bool,
     session: Vec<PathBuf>,
     dark: bool,
@@ -210,6 +224,12 @@ impl Default for Settings {
             columns: crate::widgets::COLUMN_DEFAULTS,
             pinned: Vec::new(),
             section: 0,
+            middle_close: true,
+            open_mode: 0,
+            project_hidden: true,
+            trash: true,
+            diff_ignore_ws: false,
+            diff_context: 3,
             migrated: false,
             session: Vec::new(),
             dark: look.dark,
@@ -222,7 +242,7 @@ impl Default for Settings {
 }
 
 impl Settings {
-    pub fn migrate(&mut self) {
+    fn migrate(&mut self) {
         if !self.migrated {
             self.migrated = true;
             self.look.dark = self.dark;
@@ -459,24 +479,21 @@ impl Settings {
         self.look.palette()
     }
 
-    pub fn toggle_theme(&mut self) {
-        self.look.dark = !self.look.dark;
-    }
-
-    pub fn toggle_spaces(&mut self) {
-        self.edit.whitespace = !self.edit.whitespace;
-    }
-
-    pub fn toggle_wrap(&mut self) {
-        self.wrap = !self.wrap;
-    }
-
-    pub fn reset_zoom(&mut self) {
-        self.look.font_size = Look::default().font_size;
+    pub fn flip(&mut self, what: Flip) {
+        let value = match what {
+            Flip::Theme => &mut self.look.dark,
+            Flip::Wrap => &mut self.wrap,
+            Flip::Spaces => &mut self.edit.whitespace,
+        };
+        *value = !*value;
     }
 
     pub fn zoom(&mut self, step: f32) -> f32 {
-        self.look.font_size = (self.look.font_size + step).clamp(7.0, 48.0);
+        self.look.font_size = if step == 0.0 {
+            Look::default().font_size
+        } else {
+            (self.look.font_size + step).clamp(7.0, 48.0)
+        };
         self.look.font_size
     }
 
@@ -502,6 +519,7 @@ impl Settings {
     pub fn apply_editing(&self) {
         crate::text::complete::set_custom(&self.dictionaries);
         crate::text::document::set_indent(self.edit.unit());
+        crate::text::indent::set_behavior(self.edit.smart_indent, self.edit.autoclose);
     }
 
     pub fn take_session(&mut self) -> Session {
@@ -586,7 +604,107 @@ fn color_field(ui: &mut Ui, key: &str, color: &mut [u8; 3]) -> bool {
     changed
 }
 
+thread_local! {
+    static FIND: std::cell::RefCell<Find> = std::cell::RefCell::new(Find::default());
+}
+
+#[derive(Default)]
+struct Find {
+    words: Vec<String>,
+    heading: Option<(String, String)>,
+    hits: usize,
+}
+
+fn stems(query: &str) -> Vec<String> {
+    query
+        .to_lowercase()
+        .split_whitespace()
+        .map(|word| {
+            let count = word.chars().count();
+            word.chars().take(if count > 4 { count - 1 } else { count }).collect()
+        })
+        .collect()
+}
+
+fn filtering() -> bool {
+    FIND.with(|f| !f.borrow().words.is_empty())
+}
+
+fn shown(ui: &mut Ui, pal: &Palette, label: &str, hint: &str) -> bool {
+    let pending = FIND.with(|f| {
+        let mut find = f.borrow_mut();
+        if find.words.is_empty() {
+            return Some(None);
+        }
+        let text = format!("{} {}", label.to_lowercase(), hint.to_lowercase());
+        if !find.words.iter().all(|w| text.contains(w.as_str())) {
+            return None;
+        }
+        find.hits += 1;
+        Some(find.heading.take())
+    });
+    match pending {
+        None => false,
+        Some(heading) => {
+            if let Some((text, hint)) = heading {
+                draw_heading(ui, pal, &text, &hint);
+            }
+            true
+        }
+    }
+}
+
+fn marked(ui: &Ui, pal: &Palette, label: &str) -> egui::WidgetText {
+    let words = FIND.with(|f| f.borrow().words.clone());
+    let lower: Vec<char> = label.chars().flat_map(char::to_lowercase).collect();
+    let chars: Vec<char> = label.chars().collect();
+    let mut hit = vec![false; chars.len()];
+    if lower.len() == chars.len() {
+        for word in &words {
+            let needle: Vec<char> = word.chars().collect();
+            if needle.is_empty() || needle.len() > lower.len() {
+                continue;
+            }
+            if let Some(at) = (0..=lower.len() - needle.len()).find(|&i| lower[i..].starts_with(&needle)) {
+                hit[at..at + needle.len()].iter_mut().for_each(|h| *h = true);
+            }
+        }
+    }
+    if !hit.contains(&true) {
+        return label.into();
+    }
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let mut job = egui::text::LayoutJob::default();
+    for (ch, on) in chars.iter().zip(&hit) {
+        job.append(
+            &ch.to_string(),
+            0.0,
+            egui::TextFormat {
+                font_id: font.clone(),
+                color: pal.text,
+                background: if *on { pal.match_bg } else { Color32::TRANSPARENT },
+                ..Default::default()
+            },
+        );
+    }
+    job.into()
+}
+
 fn heading(ui: &mut Ui, pal: &Palette, text: &str, hint: &str) {
+    let stored = FIND.with(|f| {
+        let mut find = f.borrow_mut();
+        if find.words.is_empty() {
+            return false;
+        }
+        find.heading = Some((text.to_owned(), hint.to_owned()));
+        true
+    });
+    if !stored {
+        draw_heading(ui, pal, text, hint);
+    }
+}
+
+fn draw_heading(ui: &mut Ui, pal: &Palette, text: &str, hint: &str) {
     ui.add_space(18.0);
     ui.label(
         RichText::new(text)
@@ -624,64 +742,192 @@ fn font_row(ui: &mut Ui, pal: &Palette, label: &str, builtin: &str, font: &mut O
     ui.end_row();
 }
 
-pub struct KeysEdit<'a> {
-    pub custom: &'a mut BTreeMap<String, String>,
-    pub capturing: &'a mut Option<usize>,
-}
 
-const SECTIONS: [&str; 9] = [
+const SECTIONS: [&str; 13] = [
     "Тема и цвета",
     "Шрифты и размеры",
     "Подсветка кода",
     "Редактор",
-    "Общие",
-    "Файлы и хосты",
+    "Вкладки и сеанс",
+    "Проект",
+    "Хосты",
     "Консоль и журнал",
     "База данных",
+    "Сравнение файлов",
+    "ИИ и плагины",
+    "Обновления и язык",
     "Горячие клавиши",
 ];
 
-const KEYWORDS: [&str; 9] = [
+const KEYWORDS: [&str; 13] = [
     "тема режим тёмная светлая акцент цвета интерфейса цветовая схема фон кнопки поля наведение",
     "шрифт интерфейса кода размер текста межстрочный интервал масштаб окна скругление углов оформление экспорт импорт сбросить",
     "подсветка кода синтаксис схема цвета ключевые слова строки комментарии",
-    "редактор перенос строк номера строк подсветка строки курсор мигающий парная скобка пробелы табуляция отступы ширина tab автодополнение подсказки параметров",
-    "общие язык интерфейса english русский language вкладки сеанс восстановление закреплённые сохранение при выходе обновления панели",
-    "файлы хосты структура проект дерево список колонки размер дата пароли подключений хранить пароли",
-    "консоль строк истории сеанс журнал цвета журнала html twig",
-    "база данных строк результата sql запрос",
+    "",
+    "",
+    "",
+    "",
+    "консоль журнал цвета журнала",
+    "",
+    "",
+    "",
+    "язык interface language english русский",
     "горячие клавиши сочетание клавиш shortcut",
 ];
 
-fn matches_query(index: usize, query: &str) -> bool {
-    let query = query.trim().to_lowercase();
-    query.is_empty()
-        || tr!(SECTIONS[index]).to_lowercase().contains(&query)
-        || query.split_whitespace().all(|word| {
-            let count = word.chars().count();
-            let stem: String = word.chars().take(if count > 4 { count - 1 } else { count }).collect();
-            KEYWORDS[index].contains(&stem) || tr!(KEYWORDS[index]).contains(&stem)
+fn keyword_match(index: usize, words: &[String]) -> bool {
+    let title = tr!(SECTIONS[index]).to_lowercase();
+    !words.is_empty()
+        && words.iter().all(|w| {
+            title.contains(w.as_str()) || KEYWORDS[index].contains(w.as_str()) || tr!(KEYWORDS[index]).contains(w.as_str())
         })
 }
 
+fn row_label(ui: &mut Ui, pal: &Palette, label: &str) {
+    ui.label(marked(ui, pal, label));
+}
+
+fn number_row(
+    ui: &mut Ui,
+    pal: &Palette,
+    label: &str,
+    hint: &str,
+    value: &mut f32,
+    range: (f32, f32),
+    step: f32,
+) -> bool {
+    if !shown(ui, pal, label, hint) {
+        return false;
+    }
+    let changed = ui
+        .horizontal(|ui| {
+            row_label(ui, pal, label);
+            crate::widgets::stepper(ui, pal, label, value, range, step, "")
+        })
+        .inner;
+    if !hint.is_empty() {
+        ui.label(RichText::new(hint).small().color(pal.faint));
+    }
+    ui.add_space(4.0);
+    changed
+}
+
+fn choice_row<T: PartialEq + Copy>(ui: &mut Ui, pal: &Palette, label: &str, hint: &str, value: &mut T, options: &[(T, &str)]) {
+    if !shown(ui, pal, label, hint) {
+        return;
+    }
+    ui.horizontal_wrapped(|ui| {
+        row_label(ui, pal, label);
+        ui.add_space(6.0);
+        for (option, text) in options {
+            let mut button = Button::new(*text);
+            if *value == *option {
+                button = button.fill(pal.selection);
+            }
+            if ui.add(button).clicked() {
+                *value = *option;
+            }
+        }
+    });
+    if !hint.is_empty() {
+        ui.label(RichText::new(hint).small().color(pal.faint));
+    }
+    ui.add_space(4.0);
+}
+
+fn note_row(ui: &mut Ui, pal: &Palette, text: &str) {
+    if !filtering() {
+        ui.label(RichText::new(text).small().color(pal.faint));
+    }
+}
+
 impl Settings {
-    pub fn ui(
+    fn section(
         &mut self,
+        index: usize,
         ui: &mut Ui,
         pal: &Palette,
         capturing: &mut Option<usize>,
-    ) -> Option<String> {
+        note: &mut Option<String>,
+    ) {
+        let ctx = ui.ctx().clone();
+        match index {
+            0..=2 => body(ui, pal, index, &mut self.look, &ctx, note),
+            3 => self.editor_section(ui, pal),
+            4 => self.tabs_section(ui, pal),
+            5 => self.project_section(ui, pal),
+            6 => self.hosts_section(ui, pal),
+            7 => {
+                self.console_section(ui, pal);
+                log_section(ui, pal, &mut self.look);
+            }
+            8 => self.db_section(ui, pal),
+            9 => self.diff_section(ui, pal),
+            10 => self.agents_section(ui, pal),
+            11 => self.updates_section(ui, pal),
+            _ => {
+                heading(
+                    ui,
+                    pal,
+                    tr!("Горячие клавиши"),
+                    tr!("Нажмите на сочетание и введите новое. Esc — отмена. Подходят сочетания с Ctrl или Alt и клавиши F1–F12."),
+                );
+                keys_section(
+                ui,
+                pal,
+                KeysEdit {
+                    custom: &mut self.keys,
+                    capturing,
+                },
+                note,
+            )
+            }
+        }
+    }
+
+    fn hits(&mut self, ui: &mut Ui, pal: &Palette, words: &[String], capturing: &mut Option<usize>) -> Vec<usize> {
+        let mut counts = Vec::new();
+        let mut note = None;
+        let mut idle = None;
+        for index in 0..SECTIONS.len() {
+            FIND.with(|f| {
+                let mut find = f.borrow_mut();
+                find.words = words.to_vec();
+                find.hits = 0;
+                find.heading = None;
+            });
+            let mut ghost = ui.new_child(
+                egui::UiBuilder::new()
+                    .id_salt(("tror_prefs_ghost", index))
+                    .invisible()
+                    .max_rect(ui.max_rect()),
+            );
+            let keys = if index == 12 { &mut idle } else { &mut *capturing };
+            self.section(index, &mut ghost, pal, keys, &mut note);
+            counts.push(FIND.with(|f| f.borrow().hits));
+        }
+        counts
+    }
+
+    pub fn ui(&mut self, ui: &mut Ui, pal: &Palette, capturing: &mut Option<usize>) -> Option<String> {
         let mut note = None;
         let ctx = ui.ctx().clone();
         self.section = self.section.min(SECTIONS.len() - 1);
         let query_id = egui::Id::unique("tror_prefs_query");
         let mut query: String = ctx.data_mut(|d| d.get_temp(query_id)).unwrap_or_default();
-        let shown: Vec<usize> = (0..SECTIONS.len())
-            .filter(|i| matches_query(*i, &query))
+        let words = stems(&query);
+        let counts = if words.is_empty() {
+            vec![0; SECTIONS.len()]
+        } else {
+            self.hits(ui, pal, &words, capturing)
+        };
+        let shown_sections: Vec<usize> = (0..SECTIONS.len())
+            .filter(|&i| words.is_empty() || counts[i] > 0 || keyword_match(i, &words))
             .collect();
-        if !shown.is_empty() && !shown.contains(&self.section) {
-            self.section = shown[0];
+        if !shown_sections.is_empty() && !shown_sections.contains(&self.section) {
+            self.section = shown_sections[0];
         }
+        let filter = !words.is_empty() && counts[self.section] > 0;
         let wide = ui.available_width() >= 560.0;
         let mut page = |ui: &mut Ui, this: &mut Settings| {
             ScrollArea::vertical()
@@ -692,57 +938,53 @@ impl Settings {
                         .inner_margin(egui::Margin::symmetric(22, 4))
                         .show(ui, |ui| {
                             ui.set_max_width(ui.available_width().min(680.0));
-                            match this.section {
-                                0..=2 => body(
-                                    ui,
-                                    pal,
-                                    this.section,
-                                    &mut this.look,
-                                    &ctx,
-                                    &mut note,
-                                ),
-                                3 => this.editor_section(ui, pal),
-                                4 => this.tabs_section(ui, pal),
-                                5 => this.files_section(ui, pal),
-                                6 => {
-                                    this.console_section(ui, pal);
-                                    log_section(ui, pal, &mut this.look);
-                                }
-                                7 => this.db_section(ui, pal),
-                                _ => keys_section(
-                                    ui,
-                                    pal,
-                                    KeysEdit {
-                                        custom: &mut this.keys,
-                                        capturing,
-                                    },
-                                    &mut note,
-                                ),
+                            FIND.with(|f| {
+                                let mut find = f.borrow_mut();
+                                find.words = if filter { words.clone() } else { Vec::new() };
+                                find.heading = None;
+                                find.hits = 0;
+                            });
+                            if !shown_sections.is_empty() {
+                                this.section(this.section, ui, pal, capturing, &mut note);
                             }
+                            FIND.with(|f| f.borrow_mut().words.clear());
                             ui.add_space(24.0);
                         });
                 });
+        };
+        let label = |index: usize| {
+            let title = tr!(SECTIONS[index]).to_owned();
+            if counts[index] > 0 { format!("{title} · {}", counts[index]) } else { title }
         };
         if wide {
             ui.horizontal_top(|ui| {
                 ui.add_space(8.0);
                 ui.allocate_ui_with_layout(
-                    egui::vec2(190.0, ui.available_height()),
+                    egui::vec2(200.0, ui.available_height()),
                     egui::Layout::top_down_justified(egui::Align::Min),
                     |ui| {
                         ui.add_space(14.0);
                         ui.add(
                             egui::TextEdit::singleline(&mut query)
+                                .id_salt("tror_prefs_search")
                                 .hint_text(tr!("Поиск настроек"))
                                 .margin(egui::Margin::symmetric(8, 5)),
                         );
                         ui.add_space(8.0);
+                        if !words.is_empty() && !shown_sections.is_empty() {
+                            let total: usize = counts.iter().sum();
+                            ui.label(
+                                RichText::new(tf!("Найдено: {total}", "Found: {total}"))
+                                    .small()
+                                    .color(pal.faint),
+                            );
+                            ui.add_space(4.0);
+                        }
                         ui.spacing_mut().item_spacing.y = 2.0;
                         ui.spacing_mut().button_padding = egui::vec2(12.0, 6.0);
-                        for &index in &shown {
+                        for &index in &shown_sections {
                             let on = self.section == index;
-                            let text = RichText::new(tr!(SECTIONS[index]))
-                                .color(if on { pal.text } else { pal.subtext });
+                            let text = RichText::new(label(index)).color(if on { pal.text } else { pal.subtext });
                             let mut button = Button::new(text).frame_when_inactive(on);
                             if on {
                                 button = button.fill(pal.surface);
@@ -751,7 +993,7 @@ impl Settings {
                                 self.section = index;
                             }
                         }
-                        if shown.is_empty() {
+                        if shown_sections.is_empty() {
                             ui.label(RichText::new(tr!("Ничего не найдено")).color(pal.subtext));
                         }
                     },
@@ -764,14 +1006,15 @@ impl Settings {
                 ui.add_space(22.0);
                 ComboBox::from_id_salt("tror_prefs_section")
                     .width(220.0)
-                    .selected_text(tr!(SECTIONS[self.section]))
+                    .selected_text(label(self.section))
                     .show_ui(ui, |ui| {
-                        for &index in &shown {
-                            ui.selectable_value(&mut self.section, index, tr!(SECTIONS[index]));
+                        for &index in &shown_sections {
+                            ui.selectable_value(&mut self.section, index, label(index));
                         }
                     });
                 ui.add(
                     egui::TextEdit::singleline(&mut query)
+                        .id_salt("tror_prefs_search")
                         .hint_text(tr!("Поиск настроек"))
                         .desired_width(180.0),
                 );
@@ -784,21 +1027,17 @@ impl Settings {
 
     fn editor_section(&mut self, ui: &mut Ui, pal: &Palette) {
         heading(ui, pal, tr!("Редактор"), "");
-        toggle_row(
+        toggle_row(ui, pal, &mut self.wrap, tr!("Переносить длинные строки (Alt+Z)"), "");
+        choice_row(
             ui,
             pal,
-            &mut self.wrap,
-            tr!("Переносить длинные строки (Alt+Z)"),
+            tr!("Отступ перенесённых строк"),
             "",
+            &mut self.edit.wrap_indent,
+            &[(0, tr!("Как у строки")), (2, tr!("Без отступа"))],
         );
         toggle_row(ui, pal, &mut self.edit.line_numbers, tr!("Номера строк"), "");
-        toggle_row(
-            ui,
-            pal,
-            &mut self.edit.current_line,
-            tr!("Подсвечивать строку с курсором"),
-            "",
-        );
+        toggle_row(ui, pal, &mut self.edit.current_line, tr!("Подсвечивать строку с курсором"), "");
         toggle_row(
             ui,
             pal,
@@ -806,13 +1045,8 @@ impl Settings {
             tr!("Мигающий курсор"),
             tr!("Без мигания окно в покое не перерисовывается совсем."),
         );
-        toggle_row(
-            ui,
-            pal,
-            &mut self.edit.brackets,
-            tr!("Подсвечивать парную скобку"),
-            "",
-        );
+        toggle_row(ui, pal, &mut self.edit.block_cursor, tr!("Курсор-блок вместо черты"), "");
+        toggle_row(ui, pal, &mut self.edit.brackets, tr!("Подсвечивать парную скобку"), "");
         toggle_row(
             ui,
             pal,
@@ -820,15 +1054,29 @@ impl Settings {
             tr!("Показывать пробелы и табуляции"),
             tr!("Пробел — точка, табуляция — стрелка."),
         );
+        toggle_row(ui, pal, &mut self.edit.guides, tr!("Линии отступов"), tr!("Вертикальные линии на каждом уровне отступа."));
+        toggle_row(ui, pal, &mut self.edit.fold_marks, tr!("Значки сворачивания блоков"), "");
+        toggle_row(
+            ui,
+            pal,
+            &mut self.edit.past_end,
+            tr!("Прокрутка дальше последней строки"),
+            tr!("Последнюю строку можно поднять к верху окна."),
+        );
+        let mut ruler = self.edit.ruler as f32;
+        if number_row(ui, pal, tr!("Вертикальная линейка, столбец"),
+            tr!("0 — линейки нет. Без переноса строк."),
+            &mut ruler,
+            (0.0, 200.0),
+            10.0,
+        ) {
+            self.edit.ruler = ruler as u16;
+        }
         heading(ui, pal, tr!("Отступы"), "");
-        ui.horizontal(|ui| {
-            ui.label(tr!("Ширина табуляции, в пробелах"));
-            let mut value = self.look.tab_width as f32;
-            if crate::widgets::stepper(ui, pal, "tab_width", &mut value, (1.0, 16.0), 1.0, "") {
-                self.look.tab_width = value as u8;
-            }
-        });
-        ui.add_space(4.0);
+        let mut tab = self.look.tab_width as f32;
+        if number_row(ui, pal, tr!("Ширина табуляции, в пробелах"), "", &mut tab, (1.0, 16.0), 1.0) {
+            self.look.tab_width = tab as u8;
+        }
         toggle_row(
             ui,
             pal,
@@ -837,22 +1085,47 @@ impl Settings {
             tr!("Иначе вставляется символ табуляции."),
         );
         if self.edit.spaces {
-            ui.horizontal(|ui| {
-                ui.label(tr!("Пробелов в отступе"));
-                let mut value = self.edit.indent as f32;
-                if crate::widgets::stepper(ui, pal, "indent", &mut value, (1.0, 8.0), 1.0, "") {
-                    self.edit.indent = value as u8;
-                }
-            });
+            let mut indent = self.edit.indent as f32;
+            if number_row(ui, pal, tr!("Пробелов в отступе"), "", &mut indent, (1.0, 8.0), 1.0) {
+                self.edit.indent = indent as u8;
+            }
         }
-        heading(ui, pal, tr!("Подсказки"), "");
         toggle_row(
             ui,
             pal,
-            &mut self.edit.suggest,
-            tr!("Автодополнение при наборе"),
-            "",
+            &mut self.edit.smart_indent,
+            tr!("Умные отступы"),
+            tr!("Enter после { ( [ : или открывающего тега сдвигает строку глубже; } </div> endif; встают на отступ своего блока."),
         );
+        toggle_row(
+            ui,
+            pal,
+            &mut self.edit.autoclose,
+            tr!("Закрывать скобки и кавычки"),
+            tr!("( [ { \" ' ` вставляются парой; Backspace между пустой парой удаляет обе."),
+        );
+        heading(ui, pal, tr!("Сохранение"), "");
+        toggle_row(ui, pal, &mut self.edit.trim_on_save, tr!("Удалять пробелы в конце строк при сохранении"), "");
+        toggle_row(ui, pal, &mut self.edit.final_newline, tr!("Добавлять пустую строку в конце файла"), "");
+        heading(ui, pal, tr!("Новые файлы"), "");
+        choice_row(
+            ui,
+            pal,
+            tr!("Конец строки"),
+            "",
+            &mut self.edit.new_eol,
+            &[(0, tr!("Как в системе")), (1, "LF"), (2, "CRLF")],
+        );
+        choice_row(
+            ui,
+            pal,
+            tr!("Кодировка"),
+            "",
+            &mut self.edit.new_encoding,
+            &[(0, "UTF-8"), (1, "Windows-1251")],
+        );
+        heading(ui, pal, tr!("Подсказки"), "");
+        toggle_row(ui, pal, &mut self.edit.suggest, tr!("Автодополнение при наборе"), "");
         toggle_row(
             ui,
             pal,
@@ -860,36 +1133,12 @@ impl Settings {
             tr!("Подсказка параметров функции"),
             tr!("Появляется после открывающей скобки."),
         );
-        dictionaries_section(ui, pal, &mut self.dictionaries);
+        if !filtering() {
+            dictionaries_section(ui, pal, &mut self.dictionaries);
+        }
     }
 
     fn tabs_section(&mut self, ui: &mut Ui, pal: &Palette) {
-        heading(ui, pal, "Язык интерфейса · Interface language", "");
-        let options = [("", tr!("Как в системе")), ("ru", "Русский"), ("en", "English")];
-        let current = options
-            .iter()
-            .find(|(code, _)| *code == self.language)
-            .map_or(options[0].1, |(_, label)| *label);
-        ComboBox::from_id_salt("tror_language")
-            .width(220.0)
-            .selected_text(current)
-            .show_ui(ui, |ui| {
-                for (code, label) in options {
-                    if ui.selectable_label(self.language == code, label).clicked() {
-                        self.language = code.to_owned();
-                        crate::i18n::set_english(match code {
-                            "ru" => false,
-                            "en" => true,
-                            _ => crate::i18n::system_english(),
-                        });
-                    }
-                }
-            });
-        ui.label(
-            RichText::new(tr!("Меню, окна и сообщения переключаются сразу; заголовки уже открытых окон — после перезапуска."))
-                .small()
-                .color(pal.faint),
-        );
         heading(ui, pal, tr!("Вкладки"), "");
         toggle_row(
             ui,
@@ -912,32 +1161,13 @@ impl Settings {
             tr!("Не спрашивать о сохранении при выходе — запоминать правки"),
             tr!("Несохранённые изменения всех вкладок сохраняются при закрытии программы и открываются при следующем запуске. Сами файлы не перезаписываются."),
         );
-        toggle_row(
+        toggle_row(ui, pal, &mut self.middle_close, tr!("Закрывать вкладку средней кнопкой мыши"), "");
+        note_row(
             ui,
             pal,
-            &mut self.updates,
-            tr!("Проверять обновления при запуске"),
-            &tf!(
-                "Один запрос к github.com о последнем выпуске. Ничего не скачивается без вашего согласия. Установлена версия {}.",
-                "One request to github.com about the latest release. Nothing is downloaded without your consent. Installed version: {}.",
-                env!("CARGO_PKG_VERSION")
-            ),
-        );
-        toggle_row(
-            ui,
-            pal,
-            &mut self.mcp,
-            tr!("Подключение ИИ-агентов (MCP)"),
-            tr!("Claude Code, Cursor и другие агенты смогут читать открытые файлы и проект. Правки, серверы, базы, команды и изменения в Git — только после вашего подтверждения. Как подключить: Инструменты → Подключение ИИ-агентов…"),
-        );
-        ui.label(
-            RichText::new(
-                tr!("Вкладку можно перетащить по панели вкладок — соседние сразу расступаются. \
-                 Закреплённые вкладки стоят в начале и меняются местами только между собой. \
-                 Закрепить, покрасить или вынести вкладку в новую область можно из её меню по правому щелчку."),
-            )
-            .small()
-            .color(pal.faint),
+            tr!("Вкладку можно перетащить по панели вкладок — соседние сразу расступаются. \
+             Закреплённые вкладки стоят в начале и меняются местами только между собой. \
+             Закрепить, покрасить или вынести вкладку в новую область можно из её меню по правому щелчку."),
         );
         heading(
             ui,
@@ -948,117 +1178,63 @@ impl Settings {
         );
     }
 
-    fn console_section(&mut self, ui: &mut Ui, pal: &Palette) {
-        heading(
+    fn project_section(&mut self, ui: &mut Ui, pal: &Palette) {
+        heading(ui, pal, tr!("Папка проекта"), "");
+        choice_row(
             ui,
             pal,
-            tr!("Консоль"),
-            tr!("Цветовая схема и шрифт задаются в профиле подключения и в меню сеанса «⋯ → Оформление сеанса»."),
+            tr!("Вид папок проекта"),
+            "",
+            &mut self.project_tree,
+            &[(true, tr!("Дерево")), (false, tr!("Список"))],
         );
-        ui.horizontal(|ui| {
-            ui.label(tr!("Строк истории в сеансе"));
-            let mut value = self.scrollback as f32;
-            if crate::widgets::stepper(
-                ui,
-                pal,
-                "scrollback",
-                &mut value,
-                (500.0, 100_000.0),
-                500.0,
-                "",
-            ) {
-                self.scrollback = value as u32;
-            }
-        });
-        ui.label(
-            RichText::new(tr!("Действует для сеансов, открытых после изменения."))
-                .small()
-                .color(pal.faint),
-        );
-    }
-
-    fn db_section(&mut self, ui: &mut Ui, pal: &Palette) {
-        heading(
+        choice_row(
             ui,
             pal,
-            tr!("База данных"),
-            tr!("Сколько строк результата запроса загружать в таблицу. Чем больше, тем больше памяти."),
+            tr!("Открывать файл"),
+            tr!("Во временной вкладке название курсивом; её заменяет следующий файл, пока вы не начнёте править или не щёлкнете по вкладке дважды."),
+            &mut self.open_mode,
+            &[
+                (0, tr!("Двойным щелчком")),
+                (1, tr!("Одним щелчком")),
+                (2, tr!("Одним щелчком во временной вкладке")),
+            ],
         );
-        ui.horizontal(|ui| {
-            ui.label(tr!("Строк результата"));
-            let mut value = self.db_rows as f32;
-            if crate::widgets::stepper(
-                ui,
-                pal,
-                "db_rows",
-                &mut value,
-                (100.0, 100_000.0),
-                100.0,
-                "",
-            ) {
-                self.db_rows = value as u32;
-            }
-        });
-    }
-
-    fn files_section(&mut self, ui: &mut Ui, pal: &Palette) {
-        heading(
+        toggle_row(ui, pal, &mut self.project_hidden, tr!("Показывать скрытые файлы проекта"), tr!("Имена, начинающиеся с точки: .git, .htaccess, .env."));
+        toggle_row(
             ui,
             pal,
-            tr!("Структура файлов"),
-            tr!("Как показывать папки: деревом с раскрывающимися папками или списком одной папки, как в обычном файловом менеджере."),
+            &mut self.trash,
+            tr!("Удалять в корзину"),
+            tr!("Удалённое можно вернуть через Ctrl+Z в списке файлов или из корзины системы."),
         );
-        egui::Grid::new("tror_prefs_files")
-            .num_columns(2)
-            .spacing([22.0, 8.0])
-            .show(ui, |ui| {
-                for (label, value) in [
-                    (tr!("Папка проекта"), &mut self.project_tree),
-                    (tr!("Удалённые хосты"), &mut self.remote_tree),
-                ] {
-                    ui.label(label);
-                    ui.horizontal(|ui| {
-                        for (tree, text) in [(true, tr!("Дерево")), (false, tr!("Список"))] {
-                            let mut button = Button::new(text);
-                            if *value == tree {
-                                button = button.fill(pal.selection);
-                            }
-                            if ui.add(button).clicked() {
-                                *value = tree;
-                            }
-                        }
-                    });
-                    ui.end_row();
-                }
-            });
         heading(
             ui,
             pal,
             tr!("Колонки"),
-            tr!("Ширину колонки меняют перетаскиванием границы в заголовке списка; двойной щелчок по границе возвращает исходную. Колонки удалённых хостов включаются в меню панели (кнопка с тремя точками)."),
+            tr!("Ширину колонки меняют перетаскиванием границы в заголовке списка; двойной щелчок по границе возвращает исходную."),
         );
-        toggle_row(
-            ui,
-            pal,
-            &mut self.project_size,
-            tr!("Проект: показывать размер"),
-            "",
-        );
-        toggle_row(
-            ui,
-            pal,
-            &mut self.project_date,
-            tr!("Проект: показывать дату изменения"),
-            "",
-        );
-        if self.columns != crate::widgets::COLUMN_DEFAULTS
-            && ui
-                .add(Button::new(tr!("Сбросить ширину колонок")))
-                .clicked()
+        toggle_row(ui, pal, &mut self.project_size, tr!("Проект: показывать размер"), "");
+        toggle_row(ui, pal, &mut self.project_date, tr!("Проект: показывать дату изменения"), "");
+        if !filtering()
+            && self.columns != crate::widgets::COLUMN_DEFAULTS
+            && ui.add(Button::new(tr!("Сбросить ширину колонок"))).clicked()
         {
             self.columns = crate::widgets::COLUMN_DEFAULTS;
             crate::widgets::set_columns(self.columns);
         }
+    }
+
+    fn hosts_section(&mut self, ui: &mut Ui, pal: &Palette) {
+        heading(ui, pal, tr!("Удалённые хосты"), tr!("Колонки списка включаются в меню панели (кнопка с тремя точками)."));
+        choice_row(
+            ui,
+            pal,
+            tr!("Вид папок на хостах"),
+            "",
+            &mut self.remote_tree,
+            &[(true, tr!("Дерево")), (false, tr!("Список"))],
+        );
         heading(
             ui,
             pal,
@@ -1095,10 +1271,118 @@ impl Settings {
             );
         }
     }
+
+    fn console_section(&mut self, ui: &mut Ui, pal: &Palette) {
+        heading(
+            ui,
+            pal,
+            tr!("Консоль"),
+            tr!("Цветовая схема и шрифт задаются в профиле подключения и в меню сеанса «⋯ → Оформление сеанса»."),
+        );
+        let mut value = self.scrollback as f32;
+        if number_row(ui, pal, tr!("Строк истории в сеансе"),
+            tr!("Действует для сеансов, открытых после изменения."),
+            &mut value,
+            (500.0, 100_000.0),
+            500.0,
+        ) {
+            self.scrollback = value as u32;
+        }
+    }
+
+    fn db_section(&mut self, ui: &mut Ui, pal: &Palette) {
+        heading(ui, pal, tr!("База данных"), "");
+        let mut value = self.db_rows as f32;
+        if number_row(ui, pal, tr!("Строк результата"),
+            tr!("Сколько строк результата запроса загружать в таблицу. Чем больше, тем больше памяти."),
+            &mut value,
+            (100.0, 100_000.0),
+            100.0,
+        ) {
+            self.db_rows = value as u32;
+        }
+    }
+
+    fn diff_section(&mut self, ui: &mut Ui, pal: &Palette) {
+        heading(ui, pal, tr!("Сравнение файлов"), "");
+        toggle_row(
+            ui,
+            pal,
+            &mut self.diff_ignore_ws,
+            tr!("Не учитывать пробелы"),
+            tr!("Строки, которые отличаются только пробелами и табуляцией, считаются одинаковыми."),
+        );
+        let mut value = self.diff_context as f32;
+        if number_row(ui, pal, tr!("Строк вокруг отличия"),
+            tr!("Сколько одинаковых строк показывать вокруг изменения в режиме «Только отличия»."),
+            &mut value,
+            (0.0, 20.0),
+            1.0,
+        ) {
+            self.diff_context = value as u8;
+        }
+    }
+
+    fn agents_section(&mut self, ui: &mut Ui, pal: &Palette) {
+        heading(ui, pal, tr!("ИИ-агенты"), "");
+        toggle_row(
+            ui,
+            pal,
+            &mut self.mcp,
+            tr!("Подключение ИИ-агентов (MCP)"),
+            tr!("Claude Code, Cursor и другие агенты смогут читать открытые файлы и проект. Правки, серверы, базы, команды и изменения в Git — только после вашего подтверждения. Как подключить: Подключения → Подключение ИИ-агентов…"),
+        );
+    }
+
+    fn updates_section(&mut self, ui: &mut Ui, pal: &Palette) {
+        heading(ui, pal, "Язык интерфейса · Interface language", "");
+        if shown(ui, pal, "Язык интерфейса Interface language English Русский", "") {
+            let options = [("", tr!("Как в системе")), ("ru", "Русский"), ("en", "English")];
+            let current = options
+                .iter()
+                .find(|(code, _)| *code == self.language)
+                .map_or(options[0].1, |(_, label)| *label);
+            ComboBox::from_id_salt("tror_language")
+                .width(220.0)
+                .selected_text(current)
+                .show_ui(ui, |ui| {
+                    for (code, label) in options {
+                        if ui.selectable_label(self.language == code, label).clicked() {
+                            self.language = code.to_owned();
+                            crate::i18n::set_english(match code {
+                                "ru" => false,
+                                "en" => true,
+                                _ => crate::i18n::system_english(),
+                            });
+                        }
+                    }
+                });
+            ui.label(
+                RichText::new(tr!("Меню, окна и сообщения переключаются сразу; заголовки уже открытых окон — после перезапуска."))
+                    .small()
+                    .color(pal.faint),
+            );
+        }
+        heading(ui, pal, tr!("Обновления"), "");
+        toggle_row(
+            ui,
+            pal,
+            &mut self.updates,
+            tr!("Проверять обновления при запуске"),
+            &tf!(
+                "Один запрос к github.com о последнем выпуске. Ничего не скачивается без вашего согласия. Установлена версия {}.",
+                "One request to github.com about the latest release. Nothing is downloaded without your consent. Installed version: {}.",
+                env!("CARGO_PKG_VERSION")
+            ),
+        );
+    }
 }
 
 fn toggle_row(ui: &mut Ui, pal: &Palette, value: &mut bool, label: &str, hint: &str) {
-    ui.checkbox(value, label);
+    if !shown(ui, pal, label, hint) {
+        return;
+    }
+    ui.checkbox(value, marked(ui, pal, label));
     if !hint.is_empty() {
         egui::Frame::new()
             .inner_margin(egui::Margin {
@@ -1212,103 +1496,6 @@ fn dictionaries_section(ui: &mut Ui, pal: &Palette, dictionaries: &mut BTreeMap<
     if dictionaries.get(&lang).is_some_and(|t| t.is_empty()) {
         dictionaries.remove(&lang);
     }
-}
-
-fn keys_section(ui: &mut Ui, pal: &Palette, keys: KeysEdit, note: &mut Option<String>) {
-        heading(
-        ui,
-        pal,
-        tr!("Горячие клавиши"),
-        tr!("Нажмите на сочетание и введите новое. Esc — отмена. Подходят сочетания с Ctrl или Alt и клавиши F1–F12."),
-    );
-    let current: Vec<String> = COMMANDS
-        .iter()
-        .map(|(id, _, default, _)| {
-            keys.custom
-                .get(*id)
-                .cloned()
-                .unwrap_or_else(|| (*default).to_owned())
-        })
-        .collect();
-    if let Some(index) = *keys.capturing {
-        let pressed = ui.input(|i| {
-            i.events.iter().find_map(|e| match e {
-                egui::Event::Key {
-                    key,
-                    pressed: true,
-                    modifiers,
-                    ..
-                } => Some(egui::KeyboardShortcut::new(*modifiers, *key)),
-                _ => None,
-            })
-        });
-        if let Some(shortcut) = pressed {
-            *keys.capturing = None;
-            if shortcut.logical_key != egui::Key::Escape {
-                let text = format_shortcut(&shortcut).replace('⌘', "Ctrl");
-                let taken = current
-                    .iter()
-                    .position(|c| parse_shortcut(c) == parse_shortcut(&text))
-                    .filter(|other| *other != index);
-                if !usable_shortcut(&shortcut) {
-                    *note = Some(tf!("{text}: нужно сочетание с Ctrl или Alt либо F1–F12", "{text}: a shortcut with Ctrl or Alt or F1–F12 is needed"
-                    ));
-                } else if let Some(other) = taken {
-                    *note = Some(tf!("{text} уже занято: {}", "{text} is already taken: {}", tr!(COMMANDS[other].1)));
-                } else {
-                    keys.custom.insert(COMMANDS[index].0.to_owned(), text);
-                }
-            }
-        }
-    }
-    egui::Grid::new("tror_prefs_keys")
-        .num_columns(2)
-        .spacing([22.0, 6.0])
-        .show(ui, |ui| {
-            for (index, (id, label, default, _)) in COMMANDS.iter().enumerate() {
-                ui.label(tr!(*label));
-                ui.horizontal(|ui| {
-                    let capturing = *keys.capturing == Some(index);
-                    let text = if capturing {
-                        tr!("нажмите сочетание…").to_owned()
-                    } else if current[index].is_empty() {
-                        tr!("не задано").to_owned()
-                    } else {
-                        parse_shortcut(&current[index])
-                            .map(|s| format_shortcut(&s))
-                            .unwrap_or_else(|| current[index].clone())
-                    };
-                    let color = if capturing {
-                        pal.accent
-                    } else if current[index].is_empty() {
-                        pal.faint
-                    } else {
-                        pal.text
-                    };
-                    let button = Button::new(RichText::new(text).color(color))
-                        .min_size(egui::vec2(150.0, 0.0));
-                    if ui.add(button).clicked() {
-                        *keys.capturing = if capturing { None } else { Some(index) };
-                    }
-                    if !current[index].is_empty() && ui.button(tr!("Убрать")).clicked() {
-                        keys.custom.insert((*id).to_owned(), String::new());
-                    }
-                    if keys.custom.contains_key(*id)
-                        && ui
-                            .button("↺")
-                            .on_hover_text(if default.is_empty() {
-                                tr!("По умолчанию: не задано").to_owned()
-                            } else {
-                                tf!("По умолчанию: {default}", "Default: {default}")
-                            })
-                            .clicked()
-                    {
-                        keys.custom.remove(*id);
-                    }
-                });
-                ui.end_row();
-            }
-        });
 }
 
 fn body(
@@ -1625,6 +1812,7 @@ fn body(
     }
 }
 
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1685,177 +1873,5 @@ mod tests {
         let mut fresh = Settings::default();
         fresh.migrate();
         assert!(fresh.look == Look::default());
-    }
-
-    #[test]
-    fn shortcuts_parse_format_and_override() {
-        let s = parse_shortcut("Ctrl+Shift+S").unwrap();
-        assert!(s.modifiers.command && s.modifiers.shift && !s.modifiers.alt);
-        assert_eq!(s.logical_key, Key::S);
-        assert_eq!(parse_shortcut(&format_shortcut(&s).replace('⌘', "Ctrl")), Some(s));
-        assert_eq!(parse_shortcut("F8").unwrap().logical_key, Key::F8);
-        assert_eq!(parse_shortcut("Ctrl+Comma").unwrap().logical_key, Key::Comma);
-        assert_eq!(parse_shortcut(""), None);
-        assert_eq!(parse_shortcut("Ctrl+"), None);
-        assert_eq!(parse_shortcut("Ctrl+Nonsense"), None);
-        assert!(usable_shortcut(&parse_shortcut("F5").unwrap()) && usable_shortcut(&parse_shortcut("Alt+Z").unwrap()));
-        assert!(!usable_shortcut(&parse_shortcut("A").unwrap()) && !usable_shortcut(&parse_shortcut("Shift+A").unwrap()));
-
-        for (id, _, default, _) in COMMANDS {
-            assert!(default.is_empty() || parse_shortcut(default).is_some(), "{id}");
-        }
-        let mut custom = BTreeMap::new();
-        custom.insert("save".to_owned(), "Ctrl+Alt+S".to_owned());
-        custom.insert("hosts".to_owned(), String::new());
-        custom.insert("db".to_owned(), "F6".to_owned());
-        let keys = Keys::new(&custom);
-        assert!(keys.label("save").ends_with("+Alt+S"));
-        assert_eq!(keys.label("hosts"), "");
-        assert_eq!(keys.label("db"), "F6");
-        assert_eq!(keys.label("console"), "F9");
-        let first = keys.bound()[0].1;
-        assert!(first.modifiers.shift || first.modifiers.alt);
-    }
-}
-
-pub const COMMANDS: [(&str, &str, &str, bool); 49] = [
-    ("new", "Новый файл", "Ctrl+N", true),
-    ("open", "Открыть файл", "Ctrl+O", true),
-    ("open_folder", "Открыть папку", "Ctrl+Shift+O", true),
-    ("save", "Сохранить", "Ctrl+S", true),
-    ("save_as", "Сохранить как", "Ctrl+Shift+S", true),
-    ("save_all", "Сохранить все", "", true),
-    ("print", "Печать", "Ctrl+Alt+Shift+P", true),
-    ("quick_open", "Быстрое открытие файла", "Ctrl+P", false),
-    ("palette", "Палитра команд", "F1", false),
-    ("close_tab", "Закрыть вкладку", "Ctrl+W", true),
-    ("reopen", "Открыть закрытую вкладку", "Ctrl+Shift+T", true),
-    ("next_tab", "Следующая вкладка", "Ctrl+Tab", true),
-    ("prev_tab", "Предыдущая вкладка", "Ctrl+Shift+Tab", true),
-    ("duplicate_line", "Дублировать строку", "Ctrl+Shift+D", true),
-    ("delete_line", "Удалить строку", "Ctrl+Shift+K", true),
-    ("line_up", "Переместить строку вверх", "Alt+Up", true),
-    ("line_down", "Переместить строку вниз", "Alt+Down", true),
-    ("upper", "Регистр: ПРОПИСНЫЕ", "Ctrl+Shift+U", true),
-    ("lower", "Регистр: строчные", "Ctrl+U", true),
-    ("trim", "Удалить пробелы в конце строк", "", true),
-    ("bookmark", "Закладка: поставить или снять", "Ctrl+F2", true),
-    ("bookmark_next", "Следующая закладка", "F2", true),
-    ("bookmark_prev", "Предыдущая закладка", "Shift+F2", true),
-    ("find", "Найти", "Ctrl+F", true),
-    ("replace", "Заменить", "Ctrl+H", true),
-    ("find_next", "Найти далее", "F3", true),
-    ("find_prev", "Найти ранее", "Shift+F3", true),
-    ("goto", "Перейти к строке", "Ctrl+G", true),
-    ("fold", "Свернуть блок", "Ctrl+Alt+F", true),
-    ("unfold", "Развернуть блок", "Ctrl+Alt+Shift+F", true),
-    ("fold_all", "Свернуть всё", "Alt+0", true),
-    ("unfold_all", "Развернуть всё", "", true),
-    ("find_files", "Найти в файлах проекта", "Ctrl+Shift+F", true),
-    ("macro_record", "Запись макроса: начать или остановить", "Ctrl+Shift+R", true),
-    ("macro_play", "Выполнить макрос", "Ctrl+Shift+P", true),
-    ("wrap", "Перенос строк", "Alt+Z", false),
-    ("visual", "Визуальный редактор", "Ctrl+Shift+E", false),
-    ("theme", "Сменить тему", "", false),
-    ("settings", "Настройки", "Ctrl+Comma", false),
-    ("project", "Папка проекта", "F7", false),
-    ("hosts", "Удалённые хосты", "F8", false),
-    ("console", "Консоль", "F9", false),
-    ("log", "Журнал", "", false),
-    ("server_search", "Поиск на сервере", "", false),
-    ("db", "База данных", "", false),
-    ("compare", "Сравнить файлы", "", false),
-    ("compare_server", "Сравнить с версией на сервере", "", false),
-    ("preview", "Предпросмотр в браузере", "F12", false),
-    ("help", "Справка TrorPad", "", false),
-];
-
-pub fn parse_shortcut(text: &str) -> Option<KeyboardShortcut> {
-    let mut modifiers = Modifiers::NONE;
-    let mut key = None;
-    for part in text.split('+').map(str::trim) {
-        match part.to_ascii_lowercase().as_str() {
-            "ctrl" | "cmd" | "⌘" => modifiers |= Modifiers::COMMAND,
-            "shift" => modifiers |= Modifiers::SHIFT,
-            "alt" => modifiers |= Modifiers::ALT,
-            _ => key = Some(Key::from_name(part)?),
-        }
-    }
-    Some(KeyboardShortcut::new(modifiers, key?))
-}
-
-pub fn format_shortcut(shortcut: &KeyboardShortcut) -> String {
-    let mut parts = Vec::new();
-    let m = shortcut.modifiers;
-    if m.command || m.ctrl || m.mac_cmd {
-        parts.push(if cfg!(target_os = "macos") {
-            "⌘"
-        } else {
-            "Ctrl"
-        });
-    }
-    if m.alt {
-        parts.push("Alt");
-    }
-    if m.shift {
-        parts.push("Shift");
-    }
-    parts.push(shortcut.logical_key.name());
-    parts.join("+")
-}
-
-pub fn usable_shortcut(shortcut: &KeyboardShortcut) -> bool {
-    let m = shortcut.modifiers;
-    let plain = !(m.command || m.ctrl || m.mac_cmd || m.alt);
-    let function =
-        shortcut.logical_key.name().starts_with('F') && shortcut.logical_key.name().len() > 1;
-    !plain || function
-}
-
-pub fn consume_shortcut(input: &mut egui::InputState, shortcut: &KeyboardShortcut) -> bool {
-    let mut found = false;
-    input.events.retain(|event| {
-        let hit = !found
-            && matches!(event, egui::Event::Key { key, pressed: true, modifiers, .. }
-                if *key == shortcut.logical_key && modifiers.matches_exact(shortcut.modifiers));
-        found |= hit;
-        !hit
-    });
-    found
-}
-
-pub fn shortcut_weight(s: &KeyboardShortcut) -> u8 {
-    let m = s.modifiers;
-    m.shift as u8 + m.alt as u8 + (m.command || m.ctrl || m.mac_cmd) as u8
-}
-
-pub struct Keys {
-    bound: Vec<(usize, KeyboardShortcut)>,
-}
-
-impl Keys {
-    pub fn new(custom: &BTreeMap<String, String>) -> Self {
-        let mut bound: Vec<(usize, KeyboardShortcut)> = COMMANDS
-            .iter()
-            .enumerate()
-            .filter_map(|(index, (id, _, default, _))| {
-                let text = custom.get(*id).map(String::as_str).unwrap_or(default);
-                Some((index, parse_shortcut(text)?))
-            })
-            .collect();
-        bound.sort_by_key(|(_, shortcut)| std::cmp::Reverse(shortcut_weight(shortcut)));
-        Self { bound }
-    }
-
-    pub fn bound(&self) -> &[(usize, KeyboardShortcut)] {
-        &self.bound
-    }
-
-    pub fn label(&self, id: &str) -> String {
-        self.bound
-            .iter()
-            .find(|(index, _)| COMMANDS[*index].0 == id)
-            .map(|(_, shortcut)| format_shortcut(shortcut))
-            .unwrap_or_default()
     }
 }

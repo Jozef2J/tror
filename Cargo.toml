@@ -1,6 +1,6 @@
 [package]
 name = "trorpad"
-version = "0.43.0"
+version = "0.44.0"
 description = "TrorPad — a fast, compact code editor with SFTP/FTP, SSH console and database tools"
 edition = "2024"
 license = "MIT OR Apache-2.0"
@@ -44,6 +44,7 @@ vt100 = "0.18.1"
 sha1 = "0.11"
 argon2 = { version = "0.6", default-features = false, features = ["alloc"] }
 portable-pty = "0.9"
+trash = "5"
 
 [profile.release]
 opt-level = 3

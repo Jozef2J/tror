@@ -766,7 +766,7 @@ mod tests {
             (plugin.input, plugin.output),
             (Input::None, Output::Message)
         );
-        assert!(crate::prefs::parse_shortcut(&plugin.shortcut).is_some());
+        assert!(!crate::system::keys::shortcut_label(&plugin.shortcut).is_empty());
         assert!(serde_json::from_str::<Plugin>(r#"{"name":"x"}"#).is_err());
     }
 

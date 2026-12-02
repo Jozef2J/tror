@@ -6,48 +6,21 @@ impl TrorApp {
             return;
         }
         let keys = self.settings.shortcuts();
-        let weight = crate::prefs::shortcut_weight;
-        let mut extra: Vec<(egui::KeyboardShortcut, Action)> = Vec::new();
+        let mut extra: Vec<(String, Action)> = Vec::new();
         for (index, plugin) in self.plugins.external() {
-            if let Some(shortcut) = crate::prefs::parse_shortcut(&plugin.shortcut) {
-                extra.push((shortcut, Action::Plugin(index)));
-            }
+            extra.push((plugin.shortcut.clone(), Action::Plugin(index)));
         }
         for (index, plugin) in self.plugins.workers() {
             for (command, def) in plugin.commands().iter().enumerate() {
-                if let Some(shortcut) = crate::prefs::parse_shortcut(&def.key) {
-                    extra.push((shortcut, Action::PluginCommand(index, command)));
-                }
+                extra.push((def.key.clone(), Action::PluginCommand(index, command)));
             }
         }
-        extra.retain(|(shortcut, _)| crate::prefs::usable_shortcut(shortcut));
-        extra.sort_by_key(|(shortcut, _)| std::cmp::Reverse(weight(shortcut)));
-        let mut extra = extra.into_iter().peekable();
-        for (index, shortcut) in keys.bound() {
-            while let Some((next, _)) = extra.peek()
-                && weight(next) > weight(shortcut)
-            {
-                if let Some((next, action)) = extra.next()
-                    && ctx.input_mut(|i| crate::prefs::consume_shortcut(i, &next))
-                {
-                    actions.push(action);
-                }
-            }
-            let (id, _, _, editing) = crate::prefs::COMMANDS[*index];
-            if self.console.focused() && editing {
-                continue;
-            }
-            if !ctx.input_mut(|i| crate::prefs::consume_shortcut(i, shortcut)) {
-                continue;
-            }
-            if shortcut.modifiers.alt {
-                ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Text(_))));
-            }
-            actions.push(self.command(id));
-        }
-        for (shortcut, action) in extra {
-            if ctx.input_mut(|i| crate::prefs::consume_shortcut(i, &shortcut)) {
-                actions.push(action);
+        let console = self.console.focused();
+        let pressed = ctx.input_mut(|i| keys.pressed(i, extra, |editing| console && editing));
+        for press in pressed {
+            match press {
+                crate::system::keys::Pressed::Command(id) => actions.push(self.command(id)),
+                crate::system::keys::Pressed::Extra(action) => actions.push(action),
             }
         }
         if self.search.open

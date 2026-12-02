@@ -30,6 +30,7 @@ struct Metrics {
     view_w: f32,
     rows: usize,
     wrap: bool,
+    hang: bool,
 }
 
 struct LineLayout {
@@ -347,6 +348,7 @@ pub fn show(ui: &mut Ui, doc: &mut Document, search: &mut SearchState, view: Vie
         view_w: text_rect.width() - PAD_X,
         rows: ((text_rect.height() - PAD_TOP) / row_h) as usize,
         wrap,
+        hang: edit.wrap_indent == 0,
     };
     if wrap {
         doc.scroll_by(-doc.scroll_x, 0.0);
@@ -629,7 +631,8 @@ pub fn show(ui: &mut Ui, doc: &mut Document, search: &mut SearchState, view: Vie
     let max_y = if wrap {
         lines as f64 * row * (1.0 - 1e-12)
     } else {
-        (lines as f64 * row - view_h + row * 3.0).max(0.0)
+        let tail = if edit.past_end { -row } else { row * 3.0 - view_h };
+        (lines as f64 * row + tail).max(0.0)
     };
     let reveal = doc.take_reveal();
     let (mut scroll_x, mut scroll_y) = (doc.scroll_x, doc.scroll_y);
@@ -1019,6 +1022,32 @@ pub fn show(ui: &mut Ui, doc: &mut Document, search: &mut SearchState, view: Vie
         if folded || doc.foldable(line) {
             fold_rows.push((line, y, row_top(rows)));
         }
+        if edit.guides && layout.grid == 0 && layout.len <= LONG_LINE {
+            let tab = crate::theme::TAB.load(std::sync::atomic::Ordering::Relaxed).max(1) as usize;
+            let unit = if edit.spaces { edit.indent.clamp(1, 8) as usize } else { tab };
+            let mut cols = 0;
+            let mut blank = true;
+            for ch in doc.line(line).chars() {
+                match ch {
+                    ' ' => cols += 1,
+                    '\t' => cols = (cols / tab + 1) * tab,
+                    '\n' | '\r' => break,
+                    _ => {
+                        blank = false;
+                        break;
+                    }
+                }
+            }
+            if !blank {
+                let stroke = Stroke::new(1.0, pal.faint.gamma_multiply(0.35));
+                let mut level = 0;
+                while level < cols {
+                    let x = sx(level as f64 * cw) + 0.5;
+                    painter.line_segment([egui::pos2(x, row_top(0)), egui::pos2(x, row_top(rows))], stroke);
+                    level += unit;
+                }
+            }
+        }
         if edit.whitespace && layout.grid == 0 && layout.len <= LONG_LINE {
             let mark = pal.faint.gamma_multiply(0.55);
             for (col, ch) in doc.line(line).chars().enumerate() {
@@ -1110,6 +1139,15 @@ pub fn show(ui: &mut Ui, doc: &mut Document, search: &mut SearchState, view: Vie
             );
         }
     }
+    if edit.ruler > 0 && !wrap {
+        let x = origin_x + (edit.ruler as f64 * cw - scroll_x) as f32;
+        if x > text_rect.left() && x < text_rect.right() {
+            painter.line_segment(
+                [egui::pos2(x, text_rect.top()), egui::pos2(x, text_rect.bottom())],
+                Stroke::new(1.0, pal.border),
+            );
+        }
+    }
 
     if let Some(p) = ui.input(|i| i.pointer.hover_pos())
         && let Some((_, text)) = hints.iter().find(|(r, _)| r.contains(p))
@@ -1160,6 +1198,10 @@ pub fn show(ui: &mut Ui, doc: &mut Document, search: &mut SearchState, view: Vie
         if top < bottom {
             stems.push((top, bottom, end <= shown_rows.last().map_or(0, |r| r.0), true));
         }
+    }
+    if !edit.fold_marks {
+        stems.clear();
+        fold_rows.clear();
     }
     for (top, bottom, closed, hot) in stems {
         let color = if hot { pal.accent } else { pal.faint.gamma_multiply(0.45) };
@@ -1275,15 +1317,17 @@ pub fn show(ui: &mut Ui, doc: &mut Document, search: &mut SearchState, view: Vie
     if focused && let Some(rect) = cursor_rect {
         let phase = now - doc.activity;
         if !edit.blink || (phase * 2.0) as i64 % 2 == 0 {
-            painter.line_segment(
-                [rect.left_top(), rect.left_bottom()],
-                Stroke::new(2.0, pal.accent),
-            );
-            for extra in &extra_rects {
-                painter.line_segment(
-                    [extra.left_top(), extra.left_bottom()],
-                    Stroke::new(2.0, pal.accent.gamma_multiply(0.8)),
-                );
+            for (index, caret) in std::iter::once(&rect).chain(extra_rects.iter()).enumerate() {
+                let color = if index == 0 { pal.accent } else { pal.accent.gamma_multiply(0.8) };
+                if edit.block_cursor {
+                    painter.rect_filled(
+                        Rect::from_min_size(caret.left_top(), egui::vec2(char_w, caret.height())),
+                        1.0,
+                        color.gamma_multiply(0.5),
+                    );
+                } else {
+                    painter.line_segment([caret.left_top(), caret.left_bottom()], Stroke::new(2.0, color));
+                }
             }
         }
         if edit.blink {
@@ -1458,6 +1502,18 @@ pub struct Edit {
     pub hints: bool,
     pub whitespace: bool,
     pub brackets: bool,
+    pub smart_indent: bool,
+    pub wrap_indent: u8,
+    pub trim_on_save: bool,
+    pub final_newline: bool,
+    pub new_eol: u8,
+    pub new_encoding: u8,
+    pub ruler: u16,
+    pub guides: bool,
+    pub fold_marks: bool,
+    pub autoclose: bool,
+    pub block_cursor: bool,
+    pub past_end: bool,
 }
 
 impl Default for Edit {
@@ -1472,6 +1528,18 @@ impl Default for Edit {
             hints: true,
             whitespace: false,
             brackets: true,
+            smart_indent: true,
+            wrap_indent: 0,
+            trim_on_save: false,
+            final_newline: false,
+            new_eol: 0,
+            new_encoding: 0,
+            ruler: 0,
+            guides: false,
+            fold_marks: true,
+            autoclose: false,
+            block_cursor: false,
+            past_end: false,
         }
     }
 }

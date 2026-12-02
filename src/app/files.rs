@@ -229,6 +229,7 @@ impl TrorApp {
         let Some(doc) = self.docs.get_mut(index) else {
             return false;
         };
+        doc.tidy_for_save(self.settings.edit.trim_on_save, self.settings.edit.final_newline);
         if let Some((profile, path)) = doc.remote.clone() {
             let ctx = self.ctx.clone();
             let index = self
@@ -287,6 +288,7 @@ impl TrorApp {
             return false;
         };
         let doc = &mut self.docs[index];
+        doc.tidy_for_save(self.settings.edit.trim_on_save, self.settings.edit.final_newline);
         match doc.save_as_path(path.clone()) {
             Ok(()) => {
                 doc.set_syntax(self.syntaxes.detect(Some(&path), &doc.first_line()));

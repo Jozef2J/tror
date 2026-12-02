@@ -112,6 +112,21 @@ impl Document {
         self.reveal = true;
     }
 
+    pub fn tidy_for_save(&mut self, trim: bool, newline: bool) {
+        if self.len() > 16 * 1024 * 1024 {
+            return;
+        }
+        if trim {
+            self.trim_trailing();
+        }
+        let len = self.len();
+        if newline && len > 0 && self.rope.char(len - 1) != '\n' {
+            let sel = self.sel;
+            self.replace(len..len, "\n", EditKind::Other);
+            self.sel = sel;
+        }
+    }
+
     pub fn trim_trailing(&mut self) -> usize {
         let mut changed = 0;
         let mut out = String::with_capacity(self.len());

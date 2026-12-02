@@ -77,7 +77,7 @@ pub(super) fn layout_line(ui: &Ui, doc: &Document, line: usize, m: &Metrics) -> 
     let width = TAB.load(std::sync::atomic::Ordering::Relaxed).max(1) as usize;
     let mut lead = vec![0.0];
     let mut lead_cols = 0;
-    if m.wrap {
+    if m.wrap && m.hang {
         for ch in doc.line(line).chars().take(len) {
             lead_cols = match ch {
                 ' ' => lead_cols + 1,

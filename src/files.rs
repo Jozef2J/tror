@@ -28,6 +28,8 @@ pub enum ProjectEvent {
     Dropped(Vec<PathBuf>, egui::Pos2),
     Move(Vec<PathBuf>, PathBuf, bool),
     Undo,
+    Preview(PathBuf),
+    Trashed(Vec<PathBuf>),
 }
 
 fn free_name(dir: &Path, name: &std::ffi::OsStr) -> PathBuf {
@@ -58,6 +60,32 @@ fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
     } else {
         std::fs::copy(from, to).map(|_| ())
     }
+}
+
+#[cfg(any(target_os = "windows", all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android"))))]
+pub fn untrash(paths: &[PathBuf]) -> Result<usize, String> {
+    let items = trash::os_limited::list().map_err(|e| e.to_string())?;
+    let mut picked: Vec<trash::TrashItem> = Vec::new();
+    for path in paths {
+        let newest = items
+            .iter()
+            .filter(|item| item.original_path() == *path)
+            .max_by_key(|item| item.time_deleted);
+        if let Some(item) = newest {
+            picked.push(item.clone());
+        }
+    }
+    if picked.is_empty() {
+        return Err(tr!("Этих файлов уже нет в корзине").into());
+    }
+    let count = picked.len();
+    trash::os_limited::restore_all(picked).map_err(|e| e.to_string())?;
+    Ok(count)
+}
+
+#[cfg(target_os = "macos")]
+pub fn untrash(_paths: &[PathBuf]) -> Result<usize, String> {
+    Err(tr!("На macOS верните файлы из Корзины в Finder: «Вернуть»").into())
 }
 
 pub fn restore(moved: &[(PathBuf, PathBuf)]) -> Result<Vec<(PathBuf, PathBuf)>, String> {
@@ -155,6 +183,9 @@ pub struct ProjectPanel {
     prompt: Option<Prompt>,
     attrs: Option<Attrs>,
     out: Vec<ProjectEvent>,
+    hidden: bool,
+    open_mode: u8,
+    trash: bool,
 }
 
 pub fn read_dir(path: &Path) -> Result<Vec<LocalEntry>, String> {
@@ -263,6 +294,9 @@ impl ProjectPanel {
             prompt: None,
             attrs: None,
             out: Vec::new(),
+            hidden: true,
+            open_mode: 0,
+            trash: true,
         }
     }
 
@@ -381,7 +415,11 @@ impl ProjectPanel {
             self.cache.insert(dir.to_path_buf(), list);
             self.scanned.insert(dir.to_path_buf(), Instant::now());
         }
-        self.cache.get(dir).cloned().unwrap_or_default()
+        let hidden = self.hidden;
+        self.cache
+            .get(dir)
+            .map(|list| list.iter().filter(|e| hidden || !e.name.starts_with('.')).cloned().collect())
+            .unwrap_or_default()
     }
 
     fn invalidate(&mut self, dir: &Path) {
@@ -495,7 +533,10 @@ impl ProjectPanel {
         }
     }
 
-    pub fn ui(&mut self, ui: &mut Ui, pal: &Palette, recent: &[PathBuf]) {
+    pub fn ui(&mut self, ui: &mut Ui, pal: &Palette, recent: &[PathBuf], (hidden, open_mode, trash): (bool, u8, bool)) {
+        self.hidden = hidden;
+        self.open_mode = open_mode;
+        self.trash = trash;
         if let Some(rx) = &self.archiving
             && let Ok(result) = rx.try_recv()
         {
@@ -831,10 +872,15 @@ impl ProjectPanel {
                             if tree && is_dir {
                                 toggle = Some(row.path.clone());
                             }
+                            if !is_dir && self.open_mode == 1 {
+                                open.push(row.path.clone());
+                            } else if !is_dir && self.open_mode == 2 {
+                                self.out.push(ProjectEvent::Preview(row.path.clone()));
+                            }
                         }
                     }
                     if response.double_clicked() {
-                        if !is_dir {
+                        if !is_dir && self.open_mode != 1 {
                             open.push(row.path.clone());
                         } else if !tree {
                             go = Some(row.path.clone());
@@ -1212,7 +1258,12 @@ impl ProjectPanel {
                     let paths: Vec<String> = items.iter().map(|p| p.display().to_string()).collect();
                     crate::widgets::path_list(ui, pal, &paths);
                     ui.add_space(2.0);
-                    if items.iter().any(|p| p.is_dir()) {
+                    if self.trash {
+                        ui.label(
+                            RichText::new(tr!("Файлы попадут в корзину; Ctrl+Z в списке файлов вернёт их."))
+                                .color(pal.subtext),
+                        );
+                    } else if items.iter().any(|p| p.is_dir()) {
                         ui.label(
                             RichText::new(tr!("Папки удаляются вместе со всем содержимым, мимо корзины. Отменить это нельзя."))
                                 .color(pal.warn),
@@ -1285,6 +1336,22 @@ impl ProjectPanel {
                             .map_err(|e| e.to_string())
                     }
                 }),
+                Some(Prompt::Delete(items)) if self.trash => {
+                    for path in &items {
+                        if let Some(parent) = path.parent() {
+                            self.invalidate(parent);
+                        }
+                        self.marked.remove(path);
+                    }
+                    let count = items.len();
+                    Some(match trash::delete_all(&items) {
+                        Ok(()) => {
+                            self.out.push(ProjectEvent::Trashed(items));
+                            Ok(tf!("В корзине: {count}", "Moved to the trash: {count}"))
+                        }
+                        Err(e) => Err(e.to_string()),
+                    })
+                }
                 Some(Prompt::Delete(items)) => {
                     let mut removed = 0;
                     let mut error = None;
