@@ -55,6 +55,7 @@ pub struct Profile {
     pub directory: String,
     pub url: String,
     pub insecure_tls: bool,
+    pub production: bool,
     pub term_theme: String,
     pub term_font: String,
     pub term_font_size: f32,

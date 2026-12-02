@@ -809,7 +809,7 @@ impl ProjectPanel {
                         rect,
                         &mut right,
                         widths[2],
-                        entry.and_then(|e| e.mtime).map(date_label),
+                        entry.and_then(|e| e.mtime).map(widgets::short_date),
                         pal.faint,
                     );
                     crate::widgets::column_cell(

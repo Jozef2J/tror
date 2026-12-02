@@ -277,6 +277,19 @@ impl RemotePanel {
                     ui.label(RichText::new(dir.clone()).small().color(pal.subtext));
                     (String::new(), None, tr!("Переместить"))
                 }
+                Prompt::Upload(paths, dir) => {
+                    let name = self.conn.as_ref().map(|c| c.profile.clone()).unwrap_or_default();
+                    ui.label(tf!(
+                        "Загрузить на боевой сервер «{name}» в {dir}?",
+                        "Upload to the production server \"{name}\" into {dir}?"
+                    ));
+                    ui.add_space(4.0);
+                    let names: Vec<String> = paths.iter().map(|p| p.display().to_string()).collect();
+                    crate::widgets::path_list(ui, pal, &names);
+                    ui.add_space(2.0);
+                    ui.label(RichText::new(tr!("Файлы с теми же именами на сервере будут заменены.")).color(pal.warn));
+                    (String::new(), None, tr!("Загрузить"))
+                }
                 Prompt::Delete(items) => {
                     let folders = items.iter().filter(|(_, dir)| *dir).count();
                     if items.len() == 1 {
@@ -397,6 +410,7 @@ impl RemotePanel {
                         self.send(Cmd::Rename(from, to), tr!("Перемещение…"));
                     }
                 }
+                Some(Prompt::Upload(paths, dir)) => self.put_local(paths, &dir),
                 Some(Prompt::Delete(items)) => {
                     for (path, dir) in items {
                         self.marked.remove(&path);
@@ -653,6 +667,9 @@ impl RemotePanel {
                                         .hint_text(tr!("https://example.ru — для предпросмотра (F12)"))
                                         .desired_width(wide),
                                 );
+                                ui.end_row();
+                                ui.label(tr!("Боевой сервер"));
+                                ui.checkbox(&mut p.production, tr!("отмечать цветом, спрашивать перед загрузкой"));
                                 ui.end_row();
                                 if p.protocol == Protocol::Sftp {
                                     ui.label("");

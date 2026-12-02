@@ -2,6 +2,26 @@ use super::*;
 
 impl RemotePanel {
     pub(super) fn rows(&self) -> Vec<Row> {
+        let rows = self.all_rows();
+        let needle = self.filter.trim().to_lowercase();
+        if needle.is_empty() {
+            return rows;
+        }
+        let mut keep: HashSet<String> = HashSet::new();
+        for row in &rows {
+            if row.entry.is_some() && row.name.to_lowercase().contains(&needle) {
+                let mut path = row.path.clone();
+                while keep.insert(path.clone()) && path.len() > self.cwd.len() {
+                    path = remote::parent(&path);
+                }
+            }
+        }
+        rows.into_iter()
+            .filter(|r| r.entry.is_none() || keep.contains(&r.path))
+            .collect()
+    }
+
+    fn all_rows(&self) -> Vec<Row> {
         let mut rows = Vec::new();
         if self.cwd != "/" {
             rows.push(Row {
@@ -100,18 +120,7 @@ impl RemotePanel {
         let mut walk: Vec<String> = Vec::new();
         let mut toggle: Option<String> = None;
         let mut attrs: Option<Vec<(String, bool)>> = None;
-        let waiting = self
-            .transfers
-            .iter()
-            .any(|t| !matches!(t.cmd, Cmd::Touch { .. }));
-        let errors = if self.failed.is_empty() {
-            0.0
-        } else {
-            30.0 + 18.0 * (self.failed.len().min(4) + usize::from(self.failed.len() > 4)) as f32
-        };
-        let reserve = if self.busy.is_some() { 34.0 } else { 0.0 }
-            + if waiting { 34.0 } else { 0.0 }
-            + errors;
+        let reserve = self.footer_h;
         let tree = self.tree;
         let widths = crate::widgets::column_header(ui, pal, [show_size, show_perm, show_date], &mut self.sort);
         ui.spacing_mut().item_spacing.y = 0.0;
@@ -201,7 +210,7 @@ impl RemotePanel {
                         rect,
                         &mut right,
                         widths[2],
-                        info.and_then(|e| e.mtime).map(date_label),
+                        info.and_then(|e| e.mtime).map(crate::widgets::short_date),
                         pal.faint,
                     );
                     crate::widgets::column_cell(
@@ -225,7 +234,7 @@ impl RemotePanel {
                         egui::pos2(rect.left() + indent + 28.0, rect.top()),
                         egui::pos2(right.max(rect.left() + indent + 28.0), rect.bottom()),
                     );
-                    ui.painter_at(name_clip).text(
+                    let drawn = ui.painter_at(name_clip).text(
                         egui::pos2(name_clip.left(), rect.center().y),
                         egui::Align2::LEFT_CENTER,
                         &name,
@@ -236,6 +245,13 @@ impl RemotePanel {
                             pal.text
                         },
                     );
+                    if self.open_files.contains(&path) && drawn.right() + 10.0 < name_clip.right() {
+                        painter.circle_filled(
+                            egui::pos2(drawn.right() + 7.0, rect.center().y),
+                            3.0,
+                            pal.accent,
+                        );
+                    }
 
                     if response.clicked() {
                         let modifiers = ui.input(|i| i.modifiers);

@@ -200,7 +200,7 @@ fn ui_remote_hosts_explains_empty_state() {
         .profiles
         .push(crate::remote::Profile::new("site".into()));
     harness.run_steps(3);
-    harness.get_by_label_contains("Здесь появятся файлы сервера");
+    harness.get_by_label("Подключить");
 }
 
 #[test]

@@ -544,6 +544,7 @@ impl TabViewer for TrorApp {
             Pane::Hosts | Pane::Hosts2 | Pane::HostsN(_) => {
                 let index = pane.host_index().unwrap_or(0);
                 if let Some(panel) = app.remotes.get_mut(index) {
+                    panel.mark_open(app.docs.iter().filter_map(|d| d.remote.as_ref()));
                     side.show(ui, |ui| panel.ui(ui, &pal));
                 }
             }
