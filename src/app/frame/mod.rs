@@ -793,12 +793,14 @@ impl TrorApp {
             ProjectEvent::Transfer(paths, keep) => {
                 self.move_between_projects(paths, second, keep, now)
             }
+            ProjectEvent::Undo => self.undo_files(second, now),
             ProjectEvent::Move(paths, dir, keep) => {
                 match crate::files::transfer(&paths, &dir, keep) {
                     Ok(moved) => {
                         if !keep {
                             self.relocate(&moved);
                         }
+                        self.remember_files(&moved, keep);
                         self.notify(
                             tf!(
                                 "{} {} в {}",
@@ -861,6 +863,7 @@ impl TrorApp {
                 if !keep {
                     self.relocate(&moved);
                 }
+                self.remember_files(&moved, keep);
                 let n = moved.len();
                 self.notify(
                     tf!(
@@ -877,6 +880,43 @@ impl TrorApp {
                 )
             }
             Err(e) => self.notify(tf!("Не удалось: {e}", "Failed: {e}"), now),
+        }
+        self.project.reload();
+        self.project2.reload();
+    }
+
+    fn remember_files(&mut self, moved: &[(PathBuf, PathBuf)], keep: bool) {
+        if moved.is_empty() {
+            return;
+        }
+        if self.file_undo.len() >= 50 {
+            self.file_undo.remove(0);
+        }
+        self.file_undo.push((moved.to_vec(), keep));
+    }
+
+    fn undo_files(&mut self, second: bool, now: f64) {
+        let Some((moved, keep)) = self.file_undo.pop() else {
+            self.notify(tr!("Нечего отменять"), now);
+            return;
+        };
+        if keep {
+            let copies = moved.into_iter().map(|(_, to)| to).collect();
+            if second {
+                self.project2.ask_delete(copies);
+            } else {
+                self.project.ask_delete(copies);
+            }
+            return;
+        }
+        match crate::files::restore(&moved) {
+            Ok(back) => {
+                self.relocate(&back);
+                self.notify(tf!("Перемещение отменено: {}", "Move undone: {}", back.len()), now);
+            }
+            Err(e) => {
+                self.notify(tf!("Не удалось отменить: {e}", "Could not undo: {e}"), now);
+            }
         }
         self.project.reload();
         self.project2.reload();

@@ -165,6 +165,14 @@ pub enum Event {
         server: Vec<u8>,
     },
     Changed(String),
+    Moved {
+        from: String,
+        to: String,
+    },
+    Copied {
+        from: String,
+        to: String,
+    },
     NoTimes(String),
     Progress {
         done: u64,
@@ -346,7 +354,13 @@ fn execute(
         }
         Cmd::Rename(from, to) => {
             backend.rename(from, to)?;
-            (Event::Changed(parent(to)), "ok".into())
+            (
+                Event::Moved {
+                    from: from.clone(),
+                    to: to.clone(),
+                },
+                "ok".into(),
+            )
         }
         Cmd::Walk(root) => {
             let mut files = Vec::new();
@@ -399,7 +413,13 @@ fn execute(
         }
         Cmd::Copy(from, to) => {
             backend.exec(&format!("cp -a -- {} {}", quote(from), quote(to)), tr!("копирование на сервере"))?;
-            (Event::Changed(parent(to)), "copied".into())
+            (
+                Event::Copied {
+                    from: from.clone(),
+                    to: to.clone(),
+                },
+                "copied".into(),
+            )
         }
         Cmd::Extract { path, dest } => {
             backend.extract(path, dest.as_deref())?;
@@ -1144,7 +1164,7 @@ mod tests {
         assert!(matches!(next(), Event::Changed(p) if p == www));
         let moved = join(&dir, "moved.txt");
         conn.tx.send(Cmd::Rename(file, moved.clone())).unwrap();
-        assert!(matches!(next(), Event::Changed(p) if p == dir));
+        assert!(matches!(next(), Event::Moved { to, .. } if to == moved));
         let deep = join(&dir, "a/b/deep.bin");
         let big: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
         conn.tx

@@ -490,25 +490,31 @@ impl RemotePanel {
                 .filter(|r| r.entry.is_some() && self.marked.contains(&r.path))
                 .map(|r| (r.path.clone(), r.entry.as_ref().is_some_and(|e| e.is_dir)))
                 .collect();
-            let (delete, rename) = ui.input_mut(|i| {
+            let (delete, rename, undo) = ui.input_mut(|i| {
                 (
                     i.consume_key(egui::Modifiers::NONE, egui::Key::Delete),
                     i.consume_key(egui::Modifiers::NONE, egui::Key::F2),
+                    i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z),
                 )
             });
+            if undo {
+                self.undo_last();
+            }
             let (cut, copy, paste) = ui.input(|i| {
                 let mut found = (false, false, false);
                 for event in &i.events {
                     match event {
                         egui::Event::Cut => found.0 = true,
                         egui::Event::Copy => found.1 = true,
-                        egui::Event::Paste(_) => found.2 = true,
+                        egui::Event::Paste(_) | egui::Event::PasteImage(_) => found.2 = true,
                         _ => {}
                     }
                 }
                 found
             });
             if (cut || copy) && !chosen.is_empty() {
+                let text: Vec<&str> = chosen.iter().map(|(p, _)| p.as_str()).collect();
+                ui.ctx().copy_text(text.join("\n"));
                 self.clip = Some((chosen.iter().map(|(p, _)| p.clone()).collect(), copy));
             }
             if paste && self.clip.is_some() {

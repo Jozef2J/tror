@@ -383,11 +383,15 @@ impl RemotePanel {
                 Some(Prompt::Rename { from, name }) => {
                     if let Some(name) = valid(&name) {
                         let to = remote::join(&remote::parent(&from), &name);
+                        self.undo_group();
+                        self.track(&from, &to, false);
                         self.send(Cmd::Rename(from, to), tr!("Переименование…"));
                     }
                 }
                 Some(Prompt::Move(moves)) => {
+                    self.undo_group();
                     for (from, to) in moves {
+                        self.track(&from, &to, false);
                         self.send(Cmd::Rename(from, to), tr!("Перемещение…"));
                     }
                 }

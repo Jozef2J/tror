@@ -466,6 +466,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Пробелов в отступе", "Spaces per indent"),
     ("Проверить обновления", "Check for updates"),
     ("Справка", "Help"),
+    ("Нечего отменять", "Nothing to undo"),
+    ("Отмена перемещения…", "Undoing the move…"),
     ("не задан", "not set"),
     ("Добавьте подключение к базе данных", "Add a database connection"),
     ("Выберите подключение", "Choose a connection"),

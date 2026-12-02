@@ -13,6 +13,7 @@ mod listing;
 mod search;
 mod sync_ui;
 mod transfers;
+mod undo;
 
 use crate::widgets::{self, chevron, date_label, dots_button, paint_icon, refresh_button};
 
@@ -242,6 +243,7 @@ pub struct RemotePanel {
     busy: Option<String>,
     prompt: Option<Prompt>,
     clip: Option<(Vec<String>, bool)>,
+    undo: undo::Undo,
     notes: Vec<PanelEvent>,
     attrs: Option<AttrsDialog>,
     host_key: Option<(String, bool)>,
@@ -329,6 +331,7 @@ impl RemotePanel {
             busy: None,
             prompt: None,
             clip: None,
+            undo: undo::Undo::default(),
             notes: Vec::new(),
             attrs: None,
             host_key: None,
@@ -1363,6 +1366,20 @@ impl RemotePanel {
                         dialog.info = Some(attrs);
                     }
                 }
+                Event::Moved { from, to } | Event::Copied { from, to } => {
+                    self.finished();
+                    let dir = remote::parent(&to);
+                    let old = remote::parent(&from);
+                    self.tracked(from, to);
+                    self.settle(&dir, None);
+                    self.refresh_dir(&dir);
+                    if old != dir {
+                        self.refresh_dir(&old);
+                    }
+                    if dir != self.cwd && !self.children.contains_key(&dir) {
+                        self.list(self.cwd.clone());
+                    }
+                }
                 Event::Changed(dir) => {
                     self.finished();
                     self.settle(&dir, None);
@@ -1465,6 +1482,7 @@ impl RemotePanel {
         let Some((paths, copy)) = self.clip.clone() else {
             return;
         };
+        self.undo_group();
         for from in paths {
             let name = remote::file_name(&from).to_owned();
             if from == dir || dir.starts_with(&format!("{from}/")) {
@@ -1482,9 +1500,12 @@ impl RemotePanel {
                 } else {
                     remote::join(dir, &name)
                 };
+                self.track(&from, &target, true);
                 self.send(Cmd::Copy(from, target), tr!("Копирование…"));
             } else if remote::parent(&from) != dir && !dir.starts_with(&format!("{from}/")) && from != dir {
-                self.send(Cmd::Rename(from.clone(), remote::join(dir, &name)), tr!("Перемещение…"));
+                let to = remote::join(dir, &name);
+                self.track(&from, &to, false);
+                self.send(Cmd::Rename(from, to), tr!("Перемещение…"));
             }
         }
         if !copy {

@@ -27,6 +27,7 @@ pub enum ProjectEvent {
     Transfer(Vec<PathBuf>, bool),
     Dropped(Vec<PathBuf>, egui::Pos2),
     Move(Vec<PathBuf>, PathBuf, bool),
+    Undo,
 }
 
 fn free_name(dir: &Path, name: &std::ffi::OsStr) -> PathBuf {
@@ -57,6 +58,26 @@ fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
     } else {
         std::fs::copy(from, to).map(|_| ())
     }
+}
+
+pub fn restore(moved: &[(PathBuf, PathBuf)]) -> Result<Vec<(PathBuf, PathBuf)>, String> {
+    let mut done = Vec::new();
+    for (from, to) in moved.iter().rev() {
+        if from.exists() {
+            return Err(tf!("«{}» уже существует", "\"{}\" already exists", from.display()));
+        }
+        let result = std::fs::rename(to, from).or_else(|_| {
+            copy_tree(to, from)?;
+            if to.is_dir() {
+                std::fs::remove_dir_all(to)
+            } else {
+                std::fs::remove_file(to)
+            }
+        });
+        result.map_err(|e| format!("{}: {e}", to.display()))?;
+        done.push((to.clone(), from.clone()));
+    }
+    Ok(done)
 }
 
 pub fn transfer(paths: &[PathBuf], dir: &Path, keep: bool) -> Result<Vec<(PathBuf, PathBuf)>, String> {
@@ -295,6 +316,10 @@ impl ProjectPanel {
 
     pub fn target_dir(&self) -> Option<PathBuf> {
         if self.tree { self.root.clone() } else { Some(self.cwd.clone()) }
+    }
+
+    pub fn ask_delete(&mut self, paths: Vec<PathBuf>) {
+        self.prompt = Some(Prompt::Delete(paths));
     }
 
     pub fn reload(&mut self) {
@@ -1003,10 +1028,11 @@ impl ProjectPanel {
                 .filter(|r| r.entry.is_some() && self.marked.contains(&r.path))
                 .map(|r| r.path.clone())
                 .collect();
-            let (delete, rename) = ui.input_mut(|i| {
+            let (delete, rename, undo) = ui.input_mut(|i| {
                 (
                     i.consume_key(egui::Modifiers::NONE, egui::Key::Delete),
                     i.consume_key(egui::Modifiers::NONE, egui::Key::F2),
+                    i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z),
                 )
             });
             let (cut, copy, paste) = ui.input(|i| {
@@ -1015,13 +1041,18 @@ impl ProjectPanel {
                     match event {
                         egui::Event::Cut => found.0 = true,
                         egui::Event::Copy => found.1 = true,
-                        egui::Event::Paste(_) => found.2 = true,
+                        egui::Event::Paste(_) | egui::Event::PasteImage(_) => found.2 = true,
                         _ => {}
                     }
                 }
                 found
             });
+            if undo {
+                self.out.push(ProjectEvent::Undo);
+            }
             if (cut || copy) && !chosen.is_empty() {
+                let text: Vec<String> = chosen.iter().map(|p| p.display().to_string()).collect();
+                ui.ctx().copy_text(text.join("\n"));
                 self.clip = Some((chosen.clone(), copy));
             }
             if paste && let Some((paths, keep)) = self.clip.clone() {
@@ -1292,6 +1323,27 @@ impl ProjectPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn moves_are_restored_to_their_places() {
+        let dir = std::env::temp_dir().join(format!("tror-restore-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("a/sub")).unwrap();
+        std::fs::create_dir_all(dir.join("b")).unwrap();
+        std::fs::write(dir.join("a/one.txt"), "1").unwrap();
+        std::fs::write(dir.join("a/sub/two.txt"), "2").unwrap();
+        let moved = transfer(&[dir.join("a/one.txt"), dir.join("a/sub")], &dir.join("b"), false).unwrap();
+        assert!(dir.join("b/one.txt").exists() && dir.join("b/sub/two.txt").exists());
+        let back = restore(&moved).unwrap();
+        assert_eq!(back.len(), 2);
+        assert!(dir.join("a/one.txt").exists() && dir.join("a/sub/two.txt").exists());
+        assert!(!dir.join("b/one.txt").exists() && !dir.join("b/sub").exists());
+        let moved = transfer(&[dir.join("a/one.txt")], &dir.join("b"), false).unwrap();
+        std::fs::write(dir.join("a/one.txt"), "new").unwrap();
+        assert!(restore(&moved).is_err());
+        assert!(dir.join("b/one.txt").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn tree_rows_follow_expansion() {
