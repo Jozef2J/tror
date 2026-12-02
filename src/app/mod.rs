@@ -98,6 +98,8 @@ enum Action {
     GotoLine,
     ToggleTheme,
     ToggleWrap,
+    ToggleSpaces,
+    Zoom(i8),
     Toggle(Pane),
     Show(Pane),
     ResetLayout,

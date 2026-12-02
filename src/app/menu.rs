@@ -1,6 +1,10 @@
 use super::*;
 
 impl TrorApp {
+    fn pane_open(&self, pane: Pane) -> bool {
+        dock::has(&self.dock, pane) || self.settings.is_detached(pane)
+    }
+
     pub(super) fn menu(&mut self, ui: &mut Ui, pal: &Palette, actions: &mut Vec<Action>) {
         let has_doc = !self.docs.is_empty();
         let item = |ui: &mut Ui, label: &str, shortcut: &str, enabled: bool| {
@@ -9,6 +13,8 @@ impl TrorApp {
         };
         let keys = self.settings.shortcuts();
         let key = |id: &str| keys.label(id);
+        let cmd = if cfg!(target_os = "macos") { "⌘" } else { "Ctrl+" };
+        let fixed = |k: &str| format!("{cmd}{k}");
         MenuBar::new().ui(ui, |ui| {
             if let Some(logo) = &self.logo {
                 ui.add(egui::Image::new(logo).fit_to_exact_size(egui::vec2(18.0, 18.0)));
@@ -74,20 +80,6 @@ impl TrorApp {
                 if item(ui, tr!("Печать…"), &key("print"), has_doc) {
                     actions.push(Action::Print);
                 }
-                let backups = crate::remote::backups_dir().filter(|d| d.is_dir());
-                if item(ui, tr!("Резервные копии с серверов"), "", backups.is_some())
-                    && let Some(dir) = backups
-                    && let Err(e) = crate::text::preview::open_folder(&dir)
-                {
-                    let now = ui.input(|i| i.time);
-                    self.notify(
-                        tf!(
-                            "Не удалось открыть папку: {e}",
-                            "Could not open the folder: {e}"
-                        ),
-                        now,
-                    );
-                }
                 ui.separator();
                 if item(ui, tr!("Закрыть вкладку"), &key("close_tab"), has_doc) {
                     actions.push(Action::CloseTab(self.active));
@@ -104,6 +96,9 @@ impl TrorApp {
                     actions.push(Action::Reopen);
                 }
                 ui.separator();
+                if item(ui, tr!("Настройки…"), &key("settings"), true) {
+                    actions.push(Action::Show(Pane::Settings));
+                }
                 if item(ui, tr!("Выход"), "", true) {
                     actions.push(Action::Quit);
                 }
@@ -116,12 +111,6 @@ impl TrorApp {
                 let line = doc.map_or(0, |d| d.cursor_line());
                 let last = doc.map_or(0, |d| d.line_count().saturating_sub(1));
                 let marked = doc.is_some_and(|d| d.has_marks());
-                let cmd = if cfg!(target_os = "macos") {
-                    "⌘"
-                } else {
-                    "Ctrl+"
-                };
-                let fixed = |k: &str| format!("{cmd}{k}");
                 let mut edit =
                     |ui: &mut Ui, label: &str, shortcut: &str, enabled: bool, id: &'static str| {
                         if item(ui, label, shortcut, enabled && has_doc) {
@@ -251,26 +240,7 @@ impl TrorApp {
                     actions.push(Action::GotoLine);
                 }
                 ui.separator();
-                let doc = self.docs.get(self.active);
-                let line = doc.map_or(0, |d| d.cursor_line());
-                let foldable =
-                    doc.is_some_and(|d| d.block_around(line).is_some_and(|(h, _)| !d.is_folded(h)));
-                let unfoldable =
-                    doc.is_some_and(|d| d.folded_at(line));
-                let any_folds = doc.is_some_and(|d| d.has_folds());
-                let blocks = doc.is_some_and(|d| d.has_blocks());
-                for (kind, label, id, enabled) in [
-                    (0, tr!("Свернуть блок"), "fold", foldable),
-                    (1, tr!("Развернуть блок"), "unfold", unfoldable),
-                    (2, tr!("Свернуть всё"), "fold_all", blocks),
-                    (3, tr!("Развернуть всё"), "unfold_all", any_folds),
-                ] {
-                    if item(ui, label, &key(id), enabled) {
-                        actions.push(Action::Fold(kind));
-                    }
-                }
-                ui.separator();
-                if item(ui, tr!("Найти в файлах проекта…"), &key("find_files"), true)
+                if item(ui, tr!("Найти в файлах…"), &key("find_files"), true)
                 {
                     actions.push(Action::FindFiles);
                 }
@@ -281,14 +251,16 @@ impl TrorApp {
                     actions.push(Action::Jump(">"));
                 }
                 ui.separator();
-                let theme = if self.settings.look.dark {
-                    tr!("Светлая тема")
-                } else {
-                    tr!("Тёмная тема")
-                };
-                if item(ui, theme, "", true) {
-                    actions.push(Action::ToggleTheme);
-                }
+                ui.menu_button(tr!("Тема"), |ui| {
+                    ui.set_min_width(180.0);
+                    let dark = self.settings.look.dark;
+                    if ui.radio(dark, tr!("Тёмная")).clicked() && !dark {
+                        actions.push(Action::ToggleTheme);
+                    }
+                    if ui.radio(!dark, tr!("Светлая")).clicked() && dark {
+                        actions.push(Action::ToggleTheme);
+                    }
+                });
                 let wrap = if self.settings.wrap {
                     tr!("Выключить перенос строк")
                 } else {
@@ -308,7 +280,73 @@ impl TrorApp {
                 if item(ui, visual, &key("visual"), visual_ok) {
                     actions.push(Action::ToggleVisual);
                 }
+                let spaces = if self.settings.edit.whitespace {
+                    tr!("Скрыть пробелы и табуляцию")
+                } else {
+                    tr!("Показать пробелы и табуляцию")
+                };
+                if item(ui, spaces, "", true) {
+                    actions.push(Action::ToggleSpaces);
+                }
+                ui.menu_button(tr!("Сворачивание"), |ui| {
+                    ui.set_min_width(240.0);
+                    let doc = self.docs.get(self.active);
+                    let line = doc.map_or(0, |d| d.cursor_line());
+                    let foldable =
+                        doc.is_some_and(|d| d.block_around(line).is_some_and(|(h, _)| !d.is_folded(h)));
+                    let unfoldable =
+                        doc.is_some_and(|d| d.folded_at(line));
+                    let any_folds = doc.is_some_and(|d| d.has_folds());
+                    let blocks = doc.is_some_and(|d| d.has_blocks());
+                    for (kind, label, id, enabled) in [
+                        (0, tr!("Свернуть блок"), "fold", foldable),
+                        (1, tr!("Развернуть блок"), "unfold", unfoldable),
+                        (2, tr!("Свернуть всё"), "fold_all", blocks),
+                        (3, tr!("Развернуть всё"), "unfold_all", any_folds),
+                    ] {
+                        if item(ui, label, &key(id), enabled) {
+                            actions.push(Action::Fold(kind));
+                        }
+                    }
+                });
+                ui.menu_button(tr!("Размер шрифта"), |ui| {
+                    ui.set_min_width(220.0);
+                    if item(ui, tr!("Увеличить"), &fixed("+"), true) {
+                        actions.push(Action::Zoom(1));
+                    }
+                    if item(ui, tr!("Уменьшить"), &fixed("−"), true) {
+                        actions.push(Action::Zoom(-1));
+                    }
+                    if item(ui, tr!("По умолчанию"), &fixed("0"), true) {
+                        actions.push(Action::Zoom(0));
+                    }
+                });
                 ui.separator();
+                for (pane, show, hide, shortcut) in [
+                    (Pane::Project, tr!("Папка проекта"), tr!("Скрыть папку проекта"), "project"),
+                    (Pane::Project2, tr!("Вторая папка проекта"), tr!("Скрыть вторую папку"), ""),
+                    (Pane::Log, tr!("Журнал"), tr!("Скрыть журнал"), "log"),
+                ] {
+                    let label = if self.pane_open(pane) { hide } else { show };
+                    if item(ui, label, &key(shortcut), true) {
+                        actions.push(Action::Toggle(pane));
+                    }
+                }
+                ui.separator();
+                if item(ui, tr!("Сбросить расположение панелей"), "", true) {
+                    actions.push(Action::ResetLayout);
+                }
+            });
+            ui.menu_button(tr!("Подключения"), |ui| {
+                ui.set_min_width(280.0);
+                let label = if self.pane_open(Pane::Hosts) {
+                    tr!("Скрыть удалённые хосты")
+                } else {
+                    tr!("Удалённые хосты (SFTP/FTP)")
+                };
+                if item(ui, label, &key("hosts"), true) {
+                    actions.push(Action::Toggle(Pane::Hosts));
+                }
                 let extra: Vec<(Pane, String, String)> = self
                     .hosts_panes()
                     .into_iter()
@@ -327,12 +365,7 @@ impl TrorApp {
                     })
                     .collect();
                 for (pane, show, hide) in &extra {
-                    let label =
-                        if dock::has(&self.dock, *pane) || self.settings.is_detached(*pane) {
-                            hide
-                        } else {
-                            show
-                        };
+                    let label = if self.pane_open(*pane) { hide } else { show };
                     if item(ui, label, "", true) {
                         actions.push(Action::Toggle(*pane));
                     }
@@ -342,68 +375,44 @@ impl TrorApp {
                     actions.push(Action::AddHosts);
                 }
                 ui.separator();
-                let panes = [
-                    (
-                        Pane::Project,
-                        tr!("Папка проекта"),
-                        tr!("Скрыть папку проекта"),
-                        "project",
-                    ),
-                    (
-                        Pane::Project2,
-                        tr!("Вторая папка проекта"),
-                        tr!("Скрыть вторую папку"),
-                        "",
-                    ),
-                    (
-                        Pane::Hosts,
-                        tr!("Удалённые хосты (SFTP/FTP)"),
-                        tr!("Скрыть удалённые хосты"),
-                        "hosts",
-                    ),
-                    (
-                        Pane::Console,
-                        tr!("Консоль (SSH, Telnet, Mosh)"),
-                        tr!("Скрыть консоль"),
-                        "console",
-                    ),
-                    (Pane::Log, tr!("Журнал"), tr!("Скрыть журнал"), "log"),
-                    (
-                        Pane::Db,
-                        tr!("База данных"),
-                        tr!("Скрыть базу данных"),
-                        "db",
-                    ),
-                    (
-                        Pane::Diff,
-                        tr!("Сравнение файлов"),
-                        tr!("Скрыть сравнение файлов"),
-                        "",
-                    ),
-                ];
-                for (pane, show, hide, shortcut) in panes {
-                    let label =
-                        if dock::has(&self.dock, pane) || self.settings.is_detached(pane) {
-                            hide
-                        } else {
-                            show
-                        };
+                for (pane, show, hide, shortcut) in [
+                    (Pane::Console, tr!("Консоль (SSH, Telnet, Mosh)"), tr!("Скрыть консоль"), "console"),
+                    (Pane::Db, tr!("База данных"), tr!("Скрыть базу данных"), "db"),
+                ] {
+                    let label = if self.pane_open(pane) { hide } else { show };
                     if item(ui, label, &key(shortcut), true) {
                         actions.push(Action::Toggle(pane));
                     }
                 }
                 ui.separator();
-                if item(ui, tr!("Сбросить расположение панелей"), "", true)
+                let backups = crate::remote::backups_dir().filter(|d| d.is_dir());
+                if item(ui, tr!("Резервные копии с серверов"), "", backups.is_some())
+                    && let Some(dir) = backups
+                    && let Err(e) = crate::text::preview::open_folder(&dir)
                 {
-                    actions.push(Action::ResetLayout);
+                    let now = ui.input(|i| i.time);
+                    self.notify(
+                        tf!(
+                            "Не удалось открыть папку: {e}",
+                            "Could not open the folder: {e}"
+                        ),
+                        now,
+                    );
                 }
-                ui.separator();
-                ui.weak(tr!(
-                    "Шрифт редактора: Ctrl + / Ctrl − / Ctrl 0, Ctrl + колесо"
-                ));
+                if item(ui, tr!("Подключение ИИ-агентов…"), "", true) {
+                    actions.push(Action::Agents);
+                }
             });
             ui.menu_button(tr!("Инструменты"), |ui| {
                 ui.set_min_width(260.0);
+                let label = if self.pane_open(Pane::Diff) {
+                    tr!("Скрыть сравнение файлов")
+                } else {
+                    tr!("Сравнение файлов")
+                };
+                if item(ui, label, "", true) {
+                    actions.push(Action::Toggle(Pane::Diff));
+                }
                 if item(
                     ui,
                     tr!("Сравнить с другим файлом"),
@@ -417,62 +426,48 @@ impl TrorApp {
                     actions.push(Action::Preview);
                 }
                 ui.separator();
-                if item(ui, tr!("Проверить обновления"), "", true) {
-                    actions.push(Action::CheckUpdates);
-                }
-                if item(ui, tr!("Подключение ИИ-агентов…"), "", true) {
-                    actions.push(Action::Agents);
-                }
-                ui.separator();
-                let record = if self.macros.recording {
-                    tr!("Остановить запись макроса")
-                } else {
-                    tr!("Записать макрос")
-                };
-                if item(ui, record, &key("macro_record"), has_doc) {
-                    actions.push(Action::MacroRecord);
-                }
-                let ready = has_doc && !self.macros.recording && !self.macros.events.is_empty();
-                if item(ui, tr!("Выполнить макрос"), &key("macro_play"), ready) {
-                    actions.push(Action::MacroPlay);
-                }
-                if item(ui, tr!("Выполнить несколько раз…"), "", ready) {
-                    actions.push(Action::MacroDialog(false));
-                }
-                if item(ui, tr!("Сохранить макрос…"), "", ready) {
-                    actions.push(Action::MacroDialog(true));
-                }
-                let saved = self.settings.macro_names();
-                if !saved.is_empty() {
-                    ui.menu_button(tr!("Сохранённые макросы"), |ui| {
-                        ui.set_min_width(220.0);
-                        for (index, name) in saved.iter().enumerate() {
-                            ui.menu_button(name, |ui| {
-                                ui.set_min_width(180.0);
-                                if item(ui, tr!("Выполнить"), "", has_doc) {
-                                    actions.push(Action::MacroLoad(index, true));
-                                }
-                                if item(ui, tr!("Сделать текущим"), "", true) {
-                                    actions.push(Action::MacroLoad(index, false));
-                                }
-                                if item(ui, tr!("Удалить"), "", true) {
-                                    actions.push(Action::MacroDelete(index));
-                                }
-                            });
-                        }
-                    });
-                }
-                ui.separator();
-                if item(ui, tr!("База данных"), "", true) {
-                    actions.push(Action::Show(Pane::Db));
-                }
-                if item(ui, tr!("Поиск на сервере"), "", true) {
-                    actions.push(Action::FindFiles);
-                }
+                ui.menu_button(tr!("Макросы"), |ui| {
+                    ui.set_min_width(260.0);
+                    let record = if self.macros.recording {
+                        tr!("Остановить запись макроса")
+                    } else {
+                        tr!("Записать макрос")
+                    };
+                    if item(ui, record, &key("macro_record"), has_doc) {
+                        actions.push(Action::MacroRecord);
+                    }
+                    let ready = has_doc && !self.macros.recording && !self.macros.events.is_empty();
+                    if item(ui, tr!("Выполнить макрос"), &key("macro_play"), ready) {
+                        actions.push(Action::MacroPlay);
+                    }
+                    if item(ui, tr!("Выполнить несколько раз…"), "", ready) {
+                        actions.push(Action::MacroDialog(false));
+                    }
+                    if item(ui, tr!("Сохранить макрос…"), "", ready) {
+                        actions.push(Action::MacroDialog(true));
+                    }
+                    let saved = self.settings.macro_names();
+                    if !saved.is_empty() {
+                        ui.menu_button(tr!("Сохранённые макросы"), |ui| {
+                            ui.set_min_width(220.0);
+                            for (index, name) in saved.iter().enumerate() {
+                                ui.menu_button(name, |ui| {
+                                    ui.set_min_width(180.0);
+                                    if item(ui, tr!("Выполнить"), "", has_doc) {
+                                        actions.push(Action::MacroLoad(index, true));
+                                    }
+                                    if item(ui, tr!("Сделать текущим"), "", true) {
+                                        actions.push(Action::MacroLoad(index, false));
+                                    }
+                                    if item(ui, tr!("Удалить"), "", true) {
+                                        actions.push(Action::MacroDelete(index));
+                                    }
+                                });
+                            }
+                        });
+                    }
+                });
             });
-            if ui.button(tr!("Настройки")).clicked() {
-                actions.push(Action::Show(Pane::Settings));
-            }
             ui.menu_button(tr!("Плагины"), |ui| {
                 ui.set_min_width(260.0);
                 for (index, plugin) in self.plugins.external() {
@@ -536,6 +531,9 @@ impl TrorApp {
                 ui.set_min_width(220.0);
                 if item(ui, tr!("Справка TrorPad"), &key("help"), true) {
                     actions.push(Action::Help(false));
+                }
+                if item(ui, tr!("Проверить обновления"), "", true) {
+                    actions.push(Action::CheckUpdates);
                 }
                 if item(ui, tr!("Сообщить об ошибке"), "", true) {
                     actions.push(Action::Help(true));

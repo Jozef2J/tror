@@ -8,6 +8,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 const LATEST: &str = "https://api.github.com/repos/Jozef2J/tror/releases/latest";
+const ALL: &str = "https://api.github.com/repos/Jozef2J/tror/releases?per_page=60";
 const DOWNLOADS: &str = "https://github.com/Jozef2J/tror/releases/download/";
 pub const PAGE: &str = "https://github.com/Jozef2J/tror/releases/latest";
 pub const HELP: &str = "https://jozef2j.github.io/tror/";
@@ -33,7 +34,7 @@ struct Latest {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Release {
     pub version: String,
-    pub notes: String,
+    pub notes: Vec<(String, String)>,
     pub file: Option<(String, String)>,
     pub sums: Option<String>,
 }
@@ -176,24 +177,50 @@ fn release_of(json: &str, kind: Kind) -> Result<Release, String> {
     };
     Ok(Release {
         version: latest.tag_name.trim_start_matches('v').to_owned(),
-        notes: latest.body.chars().take(1500).collect(),
+        notes: vec![(
+            latest.tag_name.trim_start_matches('v').to_owned(),
+            latest.body.clone(),
+        )],
         file: asset_name(kind).and_then(|name| Some((name.to_owned(), pick(name)?))),
         sums: pick("SHA256SUMS"),
     })
 }
 
+fn missed(json: &str, current: &str, latest: &str) -> Vec<(String, String)> {
+    let Ok(all) = serde_json::from_str::<Vec<Latest>>(json) else {
+        return Vec::new();
+    };
+    let mut found: Vec<(String, String)> = all
+        .into_iter()
+        .map(|r| (r.tag_name.trim_start_matches('v').to_owned(), r.body))
+        .filter(|(v, _)| newer(v, current) && !newer(v, latest))
+        .collect();
+    found.sort_by_key(|(v, _)| std::cmp::Reverse(parse_version(v)));
+    found
+}
+
+fn get_json(url: &str) -> Result<String, String> {
+    agent()
+        .get(url)
+        .header("Accept", "application/vnd.github+json")
+        .call()
+        .map_err(|e| e.to_string())
+        .and_then(|mut r| r.body_mut().read_to_string().map_err(|e| e.to_string()))
+}
+
 pub fn check() -> Receiver<Event> {
     let (tx, rx) = channel();
     std::thread::spawn(move || {
-        let result = agent()
-            .get(LATEST)
-            .header("Accept", "application/vnd.github+json")
-            .call()
-            .map_err(|e| e.to_string())
-            .and_then(|mut r| r.body_mut().read_to_string().map_err(|e| e.to_string()))
-            .and_then(|json| release_of(&json, kind()));
+        let result = get_json(LATEST).and_then(|json| release_of(&json, kind()));
+        let current = env!("CARGO_PKG_VERSION");
         let _ = tx.send(match result {
-            Ok(release) if newer(&release.version, env!("CARGO_PKG_VERSION")) => {
+            Ok(mut release) if newer(&release.version, current) => {
+                if let Ok(json) = get_json(ALL) {
+                    let all = missed(&json, current, &release.version);
+                    if !all.is_empty() {
+                        release.notes = all;
+                    }
+                }
                 Event::Found(release)
             }
             Ok(_) => Event::Current,
@@ -527,6 +554,18 @@ mod tests {
         let path = fetch_to(&release, &dir.join("tror.new")).unwrap();
         assert!(std::fs::metadata(&path).unwrap().len() > 1_000_000);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn notes_of_every_missed_version_are_collected() {
+        let json = r#"[{"tag_name":"v0.42.0","body":"c"},{"tag_name":"v0.40.0","body":"a"},
+            {"tag_name":"v0.43.0","body":"later"},{"tag_name":"v0.41.0","body":"b"},
+            {"tag_name":"v0.39.0","body":"old"}]"#;
+        let got = missed(json, "0.39.0", "0.42.0");
+        let versions: Vec<&str> = got.iter().map(|(v, _)| v.as_str()).collect();
+        assert_eq!(versions, ["0.42.0", "0.41.0", "0.40.0"]);
+        assert_eq!(got[2].1, "a");
+        assert!(missed("not json", "0.1.0", "0.2.0").is_empty());
     }
 
     #[test]

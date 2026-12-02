@@ -271,6 +271,17 @@ impl TrorApp {
             }
             Action::ToggleTheme => self.settings.toggle_theme(),
             Action::ToggleWrap => self.settings.toggle_wrap(),
+            Action::ToggleSpaces => self.settings.toggle_spaces(),
+            Action::Zoom(step) => {
+                let now = ctx.input(|i| i.time);
+                if step == 0 {
+                    self.settings.reset_zoom();
+                    self.notify(tr!("Размер шрифта редактора по умолчанию"), now);
+                } else {
+                    let size = self.settings.zoom(step as f32);
+                    self.notify(tf!("Размер шрифта редактора: {}", "Editor font size: {}", size as i32), now);
+                }
+            }
             Action::Toggle(pane) => {
                 if self.settings.is_detached(pane) {
                     self.settings.attach(pane);

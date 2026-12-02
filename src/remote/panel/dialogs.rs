@@ -17,10 +17,7 @@ impl RemotePanel {
                     batch.target = tr!("в выбранную папку").to_owned();
                 }
             }
-            Some(false) => {
-                self.abandon_drag_out();
-                out.push(PanelEvent::Toast(tr!("Перетаскивание отменено").to_owned()));
-            }
+            Some(false) => self.abandon_drag_out(),
             None => {}
         }
         if self.batch.as_ref().is_some_and(|b| b.finished.is_some() && !b.open) {
@@ -295,6 +292,10 @@ impl RemotePanel {
                             items.len()
                         ));
                     }
+                    ui.add_space(4.0);
+                    let paths: Vec<String> = items.iter().map(|(p, _)| p.clone()).collect();
+                    crate::widgets::path_list(ui, pal, &paths);
+                    ui.add_space(2.0);
                     if folders > 0 {
                         ui.label(
                             RichText::new(

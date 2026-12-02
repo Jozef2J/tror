@@ -1475,6 +1475,7 @@ pub enum Icon {
     Table,
     Eye,
     EyeOff,
+    Swap,
 }
 
 impl Icon {
@@ -1498,6 +1499,7 @@ impl Icon {
             Icon::Search => tr!("Поиск"),
             Icon::Table => tr!("Таблица"),
             Icon::Eye => tr!("Показать"),
+            Icon::Swap => tr!("Поменять местами"),
             Icon::EyeOff => tr!("Скрыть"),
         }
     }
@@ -1509,6 +1511,12 @@ pub fn paint_glyph(painter: &egui::Painter, c: Pos2, icon: Icon, color: Color32)
     let d = 4.0;
     let line = |a: Pos2, b: Pos2| painter.line_segment([a, b], stroke);
     match icon {
+        Icon::Swap => {
+            line(c + v(-5.5, -2.5), c + v(5.5, -2.5));
+            line(c + v(5.5, -2.5), c + v(3.0, -5.0));
+            line(c + v(5.5, 2.5), c + v(-5.5, 2.5));
+            line(c + v(-5.5, 2.5), c + v(-3.0, 5.0));
+        }
         Icon::Up => {
             line(c + v(-d, 2.0), c + v(0.0, -2.5));
             line(c + v(0.0, -2.5), c + v(d, 2.0));
@@ -1654,6 +1662,24 @@ pub fn paint_glyph(painter: &egui::Painter, c: Pos2, icon: Icon, color: Color32)
 
 pub fn icon_button(ui: &mut Ui, pal: &Palette, icon: Icon) -> egui::Response {
     icon_hint(ui, pal, icon, icon.hint())
+}
+
+pub fn path_list(ui: &mut Ui, pal: &Palette, paths: &[String]) {
+    egui::Frame::new()
+        .fill(pal.mantle)
+        .stroke(Stroke::new(1.0, pal.border))
+        .corner_radius(6.0)
+        .inner_margin(egui::Margin::symmetric(8, 6))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 2.0;
+            for path in paths.iter().take(8) {
+                ui.add(egui::Label::new(RichText::new(path).monospace().size(12.0).color(pal.subtext)).wrap());
+            }
+            if paths.len() > 8 {
+                ui.label(RichText::new(tf!("и ещё {}", "and {} more", paths.len() - 8)).size(12.0).color(pal.faint));
+            }
+        });
 }
 
 pub fn icon_hint(ui: &mut Ui, pal: &Palette, icon: Icon, hint: &str) -> egui::Response {

@@ -463,6 +463,10 @@ impl Settings {
         self.look.dark = !self.look.dark;
     }
 
+    pub fn toggle_spaces(&mut self) {
+        self.edit.whitespace = !self.edit.whitespace;
+    }
+
     pub fn toggle_wrap(&mut self) {
         self.wrap = !self.wrap;
     }

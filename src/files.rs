@@ -1208,6 +1208,10 @@ impl ProjectPanel {
                         tf!("Удалить с диска выбранные объекты ({})?", "Delete the selected items from disk ({})?", items.len())
                     };
                     ui.label(text);
+                    ui.add_space(4.0);
+                    let paths: Vec<String> = items.iter().map(|p| p.display().to_string()).collect();
+                    crate::widgets::path_list(ui, pal, &paths);
+                    ui.add_space(2.0);
                     if items.iter().any(|p| p.is_dir()) {
                         ui.label(
                             RichText::new(tr!("Папки удаляются вместе со всем содержимым, мимо корзины. Отменить это нельзя."))

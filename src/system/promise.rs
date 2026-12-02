@@ -532,7 +532,7 @@ pub fn start(
         let source: IDropSource = Source.into();
         let mut effect = DROPEFFECT::default();
         let result = DoDragDrop(&data, &source, DROPEFFECT_COPY, &mut effect);
-        done(result == DRAGDROP_S_DROP);
+        done(result == DRAGDROP_S_DROP && effect.0 != 0);
     }
     Ok(())
 }

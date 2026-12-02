@@ -53,7 +53,14 @@ impl TrorApp {
         };
         let kind = crate::system::update::kind();
         let mut close = false;
-        let notes = crate::system::update::notes(&release.notes, crate::i18n::english());
+        let english = crate::i18n::english();
+        let notes: Vec<(String, Vec<(bool, String)>)> = release
+            .notes
+            .iter()
+            .map(|(version, body)| (version.clone(), crate::system::update::notes(body, english)))
+            .filter(|(_, lines)| !lines.is_empty())
+            .collect();
+        let many = notes.len() > 1;
         egui::Window::new(tr!("Доступно обновление"))
             .title_bar(false)
             .collapsible(false)
@@ -98,7 +105,18 @@ impl TrorApp {
                         )
                         .show(ui, |ui| {
                             ui.spacing_mut().item_spacing.y = 5.0;
-                            for (i, (bullet, line)) in notes.iter().enumerate() {
+                            for (n, (version, lines)) in notes.iter().enumerate() {
+                            if many {
+                                if n > 0 {
+                                    ui.add_space(6.0);
+                                }
+                                ui.label(
+                                    RichText::new(format!("TrorPad {version}"))
+                                        .strong()
+                                        .color(pal.accent),
+                                );
+                            }
+                            for (i, (bullet, line)) in lines.iter().enumerate() {
                                 if *bullet {
                                     ui.horizontal_top(|ui| {
                                         ui.label(RichText::new("•").color(pal.accent));
@@ -120,6 +138,7 @@ impl TrorApp {
                                             .wrap(),
                                     );
                                 }
+                            }
                             }
                         });
                     ui.separator();

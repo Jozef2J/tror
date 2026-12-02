@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Align2, Button, ComboBox, FontId, Rect, RichText, ScrollArea, Sense, Ui};
+use eframe::egui::{self, Align2, ComboBox, FontId, Rect, RichText, ScrollArea, Sense, Ui};
 use similar::{Algorithm, DiffOp};
 
 use crate::text::document::Document;
@@ -25,6 +25,14 @@ struct Row {
     kind: Kind,
 }
 
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Item {
+    Row(usize),
+    Gap(usize, usize),
+}
+
+const CONTEXT: usize = 3;
+
 #[derive(Default)]
 pub struct DiffPanel {
     pub left: Option<u64>,
@@ -40,6 +48,43 @@ pub struct DiffPanel {
     at: usize,
     scroll_x: f32,
     inline: HashMap<usize, [Vec<Range<usize>>; 2]>,
+    only: bool,
+    opened: std::collections::HashSet<usize>,
+    items: Vec<Item>,
+    centered: bool,
+}
+
+fn collapse(rows: &[Row], only: bool, opened: &std::collections::HashSet<usize>) -> Vec<Item> {
+    if !only {
+        return (0..rows.len()).map(Item::Row).collect();
+    }
+    let mut keep = vec![false; rows.len()];
+    for (i, row) in rows.iter().enumerate() {
+        if row.kind != Kind::Same {
+            let from = i.saturating_sub(CONTEXT);
+            let to = (i + CONTEXT + 1).min(rows.len());
+            keep[from..to].iter_mut().for_each(|k| *k = true);
+        }
+    }
+    let mut items = Vec::new();
+    let mut i = 0;
+    while i < rows.len() {
+        if keep[i] {
+            items.push(Item::Row(i));
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < rows.len() && !keep[i] {
+            i += 1;
+        }
+        if opened.contains(&start) || i - start < 3 {
+            items.extend((start..i).map(Item::Row));
+        } else {
+            items.push(Item::Gap(start, i - start));
+        }
+    }
+    items
 }
 
 pub fn inline(old: &str, new: &str) -> [Vec<Range<usize>>; 2] {
@@ -184,6 +229,7 @@ impl DiffPanel {
         let (Some(a), Some(b)) = (find(self.left), find(self.right)) else {
             self.key = None;
             self.rows.clear();
+            self.items.clear();
             self.hunks.clear();
             self.note = tr!("Выберите два открытых файла").into();
             return;
@@ -194,6 +240,7 @@ impl DiffPanel {
         }
         self.key = Some(key);
         self.rows.clear();
+        self.items.clear();
         self.hunks.clear();
         self.note.clear();
         if a.len_bytes() > MAX_BYTES || b.len_bytes() > MAX_BYTES {
@@ -224,8 +271,140 @@ impl DiffPanel {
             self.note = tr!("Различий нет").into();
         }
         self.at = 0;
-        self.jump = self.hunks.first().copied();
+        self.opened.clear();
+        self.items = collapse(&self.rows, self.only, &self.opened);
+        self.jump = self.hunks.first().map(|&row| self.place(row));
         self.inline.clear();
+    }
+
+    fn place(&self, row: usize) -> usize {
+        self.items
+            .iter()
+            .position(|item| match *item {
+                Item::Row(r) => r >= row,
+                Item::Gap(start, len) => start + len > row,
+            })
+            .unwrap_or(0)
+    }
+
+    fn regroup(&mut self) {
+        self.items = collapse(&self.rows, self.only, &self.opened);
+    }
+
+    fn picker(&mut self, ui: &mut Ui, pal: &Palette, docs: &[Document], side: usize) {
+        let slot = if side == 0 { &mut self.left } else { &mut self.right };
+        let current = slot.and_then(|id| docs.iter().find(|d| d.id == id));
+        let title = current.map(|d| d.title()).unwrap_or_else(|| tr!("— выбрать —").into());
+        let (icon, _) = ui.allocate_exact_size(egui::vec2(16.0, 20.0), Sense::hover());
+        crate::widgets::paint_icon(ui.painter(), icon.center(), false, &title, pal);
+        let response = ComboBox::from_id_salt(("tror_diff_side", side))
+            .width(190.0)
+            .selected_text(title)
+            .show_ui(ui, |ui| {
+                for doc in docs {
+                    let label = doc.location().unwrap_or_else(|| doc.title());
+                    ui.selectable_value(slot, Some(doc.id), label);
+                }
+            })
+            .response;
+        if let Some(path) = current.and_then(|d| d.location()) {
+            response.on_hover_text(path);
+        }
+    }
+
+    fn toolbar(&mut self, ui: &mut Ui, pal: &Palette, docs: &[Document]) {
+        use crate::widgets::{Icon, icon_hint};
+        crate::widgets::wrapped_row(ui, 6.0, |ui| {
+            self.picker(ui, pal, docs, 0);
+            if icon_hint(ui, pal, Icon::Swap, tr!("Поменять местами")).clicked() {
+                std::mem::swap(&mut self.left, &mut self.right);
+            }
+            self.picker(ui, pal, docs, 1);
+            ui.add_space(6.0);
+            if !self.hunks.is_empty() {
+                let count = self.hunks.len();
+                ui.label(
+                    RichText::new(tf!("{} из {count}", "{} of {count}", self.at + 1)).color(pal.subtext),
+                );
+                ui.label(RichText::new(format!("+{}", self.added)).color(ADDED));
+                ui.label(RichText::new(format!("−{}", self.removed)).color(REMOVED));
+                let mut step = 0isize;
+                if icon_hint(ui, pal, Icon::Up, tr!("Предыдущее отличие")).clicked() {
+                    step = -1;
+                }
+                if icon_hint(ui, pal, Icon::Down, tr!("Следующее отличие")).clicked() {
+                    step = 1;
+                }
+                if step != 0 {
+                    self.at = (self.at as isize + step).rem_euclid(count as isize) as usize;
+                    self.jump = Some(self.place(self.hunks[self.at]));
+                }
+                let mut only = self.only;
+                if crate::widgets::switch(ui, pal, &mut only, tr!("Только отличия")) {
+                    self.only = only;
+                    self.opened.clear();
+                    self.regroup();
+                    self.jump = Some(self.place(self.hunks[self.at]));
+                }
+            }
+            if !self.note.is_empty() {
+                ui.label(RichText::new(&self.note).color(pal.subtext));
+            }
+        });
+    }
+
+    fn ruler(&mut self, ui: &mut Ui, pal: &Palette, rect: Rect, row_h: f32, offset: f32, shown: f32) {
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, 0.0, pal.mantle);
+        painter.line_segment([rect.left_top(), rect.left_bottom()], egui::Stroke::new(1.0, pal.border));
+        let total = self.items.len().max(1) as f32;
+        let scale = rect.height() / total;
+        let mut last: Option<(i32, egui::Color32)> = None;
+        for (index, item) in self.items.iter().enumerate() {
+            let Item::Row(row) = *item else {
+                continue;
+            };
+            let color = match self.rows[row].kind {
+                Kind::Same => continue,
+                Kind::Changed => CHANGED,
+                Kind::Removed => REMOVED,
+                Kind::Added => ADDED,
+            };
+            let y = rect.top() + index as f32 * scale;
+            let pixel = y as i32;
+            if last == Some((pixel, color)) {
+                continue;
+            }
+            last = Some((pixel, color));
+            painter.rect_filled(
+                Rect::from_min_max(
+                    egui::pos2(rect.left() + 3.0, y),
+                    egui::pos2(rect.right() - 2.0, y + scale.max(2.0)),
+                ),
+                0.0,
+                color,
+            );
+        }
+        let content = total * row_h;
+        if content > shown {
+            let top = rect.top() + offset / content * rect.height();
+            let height = (shown / content * rect.height()).max(6.0);
+            painter.rect_stroke(
+                Rect::from_min_size(egui::pos2(rect.left() + 1.5, top), egui::vec2(rect.width() - 3.0, height)),
+                2.0,
+                egui::Stroke::new(1.0, pal.subtext),
+                egui::StrokeKind::Inside,
+            );
+        }
+        let response = ui.interact(rect, egui::Id::unique("tror_diff_ruler"), Sense::click_and_drag());
+        if let Some(pos) = response.interact_pointer_pos()
+            && (response.clicked() || response.dragged())
+        {
+            let at = ((pos.y - rect.top()) / scale).max(0.0) as usize;
+            let visible = (shown / row_h) as usize;
+            self.jump = Some(at.saturating_sub(visible / 2).min(self.items.len().saturating_sub(1)));
+            self.centered = true;
+        }
     }
 
     pub fn ui(
@@ -238,59 +417,8 @@ impl DiffPanel {
     ) -> Option<(u64, usize)> {
         self.refresh(docs);
         let mut open = None;
-        ui.add_space(8.0);
-        crate::widgets::wrapped_row(ui, 8.0, |ui| {
-            let name = |id: Option<u64>| {
-                id.and_then(|id| docs.iter().find(|d| d.id == id))
-                    .map(|d| d.title())
-                    .unwrap_or_else(|| tr!("— выбрать —").into())
-            };
-            for (salt, side) in [("tror_diff_left", 0), ("tror_diff_right", 1)] {
-                let slot = if side == 0 {
-                    &mut self.left
-                } else {
-                    &mut self.right
-                };
-                ComboBox::from_id_salt(salt)
-                    .width(200.0)
-                    .selected_text(name(*slot))
-                    .show_ui(ui, |ui| {
-                        for doc in docs {
-                            let label = doc.location().unwrap_or_else(|| doc.title());
-                            ui.selectable_value(slot, Some(doc.id), label);
-                        }
-                    });
-                if side == 0
-                    && ui
-                        .add(Button::new("← →"))
-                        .on_hover_text(tr!("Поменять местами"))
-                        .clicked()
-                {
-                    std::mem::swap(&mut self.left, &mut self.right);
-                }
-            }
-            if !self.hunks.is_empty() {
-                let count = self.hunks.len();
-                if ui.add(Button::new("↑")).clicked() {
-                    self.at = (self.at + count - 1) % count;
-                    self.jump = Some(self.hunks[self.at]);
-                }
-                if ui.add(Button::new("↓")).clicked() {
-                    self.at = (self.at + 1) % count;
-                    self.jump = Some(self.hunks[self.at]);
-                }
-                ui.label(
-                    RichText::new(tf!("изменение {} из {count}   +{}  −{}", "change {} of {count}   +{}  −{}",
-                        self.at + 1,
-                        self.added,
-                        self.removed
-                    ))
-                    .small()
-                    .color(pal.subtext),
-                );
-            }
-            ui.label(RichText::new(&self.note).small().color(pal.subtext));
-        });
+        ui.add_space(6.0);
+        self.toolbar(ui, pal, docs);
         ui.add_space(6.0);
         if self.rows.is_empty() {
             return None;
@@ -298,7 +426,8 @@ impl DiffPanel {
         let font = FontId::monospace(font_size - 1.0);
         let char_w = ui.fonts_mut(|f| f.glyph_width(&font, '0'));
         let row_h = (font_size * 1.5).round();
-        let area = ui.available_rect_before_wrap();
+        let full = ui.available_rect_before_wrap();
+        let (area, ruler) = full.split_left_right_at_x(full.right() - 14.0);
         ui.painter().rect_filled(area, 0.0, pal.base);
         if ui.rect_contains_pointer(area) {
             let dx = ui.input(|i| i.smooth_scroll_delta.x);
@@ -329,29 +458,54 @@ impl DiffPanel {
         let mut scroll = ScrollArea::vertical()
             .id_salt("tror_diff_rows")
             .auto_shrink(false);
-        if let Some(row) = self.jump.take() {
-            scroll = scroll.vertical_scroll_offset((row as f32 - 3.0).max(0.0) * row_h);
+        if let Some(index) = self.jump.take() {
+            let lead = if std::mem::take(&mut self.centered) { 0.0 } else { 3.0 };
+            scroll = scroll.vertical_scroll_offset((index as f32 - lead).max(0.0) * row_h);
         }
-        ui.spacing_mut().item_spacing.y = 0.0;
-        scroll.show_rows(ui, row_h, self.rows.len(), |ui, range| {
+        let mut expand = None;
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area));
+        child.spacing_mut().item_spacing.y = 0.0;
+        let output = scroll.show_rows(&mut child, row_h, self.items.len(), |ui, range| {
             for index in range {
-                let row = self.rows[index];
-                if row.kind == Kind::Changed
-                    && !self.inline.contains_key(&index)
-                    && let (Some(l), Some(r)) = (row.left, row.right)
+                let row = match self.items[index] {
+                    Item::Row(row) => row,
+                    Item::Gap(start, len) => {
+                        let (rect, response) = ui.allocate_exact_size(
+                            egui::vec2(ui.available_width(), row_h),
+                            Sense::click(),
+                        );
+                        let fill = if response.hovered() { pal.surface_hover } else { pal.mantle };
+                        ui.painter().rect_filled(rect, 0.0, fill);
+                        ui.painter().text(
+                            rect.center(),
+                            Align2::CENTER_CENTER,
+                            tf!(
+                                "··· одинаковых строк: {len} — показать ···",
+                                "··· {len} identical lines — show ···"
+                            ),
+                            FontId::proportional(font_size - 2.0),
+                            pal.faint,
+                        );
+                        if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                            expand = Some(start);
+                        }
+                        continue;
+                    }
+                };
+                let row_data = self.rows[row];
+                if row_data.kind == Kind::Changed
+                    && !self.inline.contains_key(&row)
+                    && let (Some(l), Some(r)) = (row_data.left, row_data.right)
                 {
-                    let ranges = inline(
-                        &self.texts[0][l as usize],
-                        &self.texts[1][r as usize],
-                    );
-                    self.inline.insert(index, ranges);
+                    let ranges = inline(&self.texts[0][l as usize], &self.texts[1][r as usize]);
+                    self.inline.insert(row, ranges);
                 }
                 let (rect, response) =
                     ui.allocate_exact_size(egui::vec2(ui.available_width(), row_h), Sense::click());
                 let (left, right) = rect.split_left_right_at_fraction(0.5);
                 let painter = ui.painter();
-                for (side, half, line) in [(0, left, row.left), (1, right, row.right)] {
-                    let fill = match (row.kind, side, line) {
+                for (side, half, line) in [(0, left, row_data.left), (1, right, row_data.right)] {
+                    let fill = match (row_data.kind, side, line) {
                         (Kind::Same, _, _) => None,
                         (_, _, None) => Some(pal.mantle),
                         (_, 0, _) => Some(red),
@@ -375,7 +529,7 @@ impl DiffPanel {
                         half.right_bottom(),
                     );
                     let room = (text_rect.width() / char_w) as usize + 2;
-                    if let Some(ranges) = self.inline.get(&index) {
+                    if let Some(ranges) = self.inline.get(&row) {
                         let strong = if side == 0 { red_strong } else { green_strong };
                         let clip = painter.with_clip_rect(text_rect.intersect(painter.clip_rect()));
                         for range in &ranges[side] {
@@ -402,13 +556,7 @@ impl DiffPanel {
                         .collect();
                     painter
                         .with_clip_rect(text_rect.intersect(painter.clip_rect()))
-                        .text(
-                            text_rect.left_center(),
-                            Align2::LEFT_CENTER,
-                            shown,
-                            font.clone(),
-                            pal.text,
-                        );
+                        .text(text_rect.left_center(), Align2::LEFT_CENTER, shown, font.clone(), pal.text);
                 }
                 painter.line_segment(
                     [left.right_top(), left.right_bottom()],
@@ -418,9 +566,9 @@ impl DiffPanel {
                     && let Some(pos) = response.interact_pointer_pos()
                 {
                     let (id, line) = if pos.x < left.right() {
-                        (self.left, row.left.or(row.right))
+                        (self.left, row_data.left.or(row_data.right))
                     } else {
-                        (self.right, row.right.or(row.left))
+                        (self.right, row_data.right.or(row_data.left))
                     };
                     if let (Some(id), Some(line)) = (id, line) {
                         open = Some((id, line as usize + 1));
@@ -428,9 +576,19 @@ impl DiffPanel {
                 }
             }
         });
+        if let Some(start) = expand {
+            self.opened.insert(start);
+            self.regroup();
+        }
+        self.ruler(ui, pal, ruler, row_h, output.state.clamped_offset().y, output.inner_rect.height());
+        ui.advance_cursor_after_rect(full);
         open
     }
 }
+
+const ADDED: egui::Color32 = egui::Color32::from_rgb(0x6c, 0xc7, 0x8a);
+const REMOVED: egui::Color32 = egui::Color32::from_rgb(0xe0, 0x6c, 0x75);
+const CHANGED: egui::Color32 = egui::Color32::from_rgb(0xe5, 0xa0, 0x5a);
 
 #[cfg(test)]
 mod tests {
@@ -486,6 +644,23 @@ mod tests {
         assert_eq!(right, vec![7..12]);
         let [left, right] = inline("abc", "xyz");
         assert!(left.is_empty() && right.is_empty());
+    }
+
+    #[test]
+    fn only_differences_folds_long_equal_runs() {
+        let old: Vec<String> = (0..40).map(|i| format!("line {i}")).collect();
+        let mut new = old.clone();
+        new[20] = "changed".into();
+        let rows = build(&old, &new);
+        let mut opened = std::collections::HashSet::new();
+        let items = collapse(&rows, true, &opened);
+        assert_eq!(items.first(), Some(&Item::Gap(0, 17)));
+        assert!(items.contains(&Item::Row(20)));
+        assert_eq!(items.last(), Some(&Item::Gap(24, 16)));
+        assert_eq!(items.len(), 1 + 7 + 1);
+        opened.insert(0);
+        assert_eq!(collapse(&rows, true, &opened).len(), 17 + 7 + 1);
+        assert_eq!(collapse(&rows, false, &opened).len(), 40);
     }
 
     #[test]

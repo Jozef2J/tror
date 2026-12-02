@@ -550,7 +550,7 @@ fn ui_update_notes_fit_in_the_card() {
     let notes = "TrorPad 0.32.0\n\nPlugin API 3: the groundwork for the Git and AI assistant plugins.\n\n- Confirmations shown by TrorPad itself. Before a plugin writes to a\n  server, runs a database query, runs a command or changes a Git\n  repository, TrorPad shows what exactly will be done and why, and waits:\n  Allow, Allow until closed, or Refuse. A plugin cannot skip this window.\n- Git (permission \"git\"): Git commands in the project folder using the\n  Git installed on the computer. Reading commands run at once; commit,\n  push, pull, merge and other changes ask first. Options that make Git\n  run other programs are refused. If Git is missing, TrorPad says how to\n  install it (new \"Installing Git\" section on the help site).\n- Commands (permission \"console\"): run a command on this computer or on a\n  host over SSH, always after confirmation, and get its output.\n- Secrets: a plugin setting of type \"secret\" (token, API key) is stored in\n  the OS credential store. The plugin never receives it; TrorPad inserts\n  it into the request itself.\n- Allowed addresses: a plugin lists the addresses it calls in plugin.json.\n  For any other address TrorPad asks once and remembers the answer; the\n  answers can be reviewed and forgotten in Plugin manager.\n- Longer network requests for plugins (up to 10 minutes).\n- SDK trorpad-plugin 1.2.0: host::git, host::exec, host::http_timeout,\n  host::because (the reason shown in the confirmation).\n\nTrorPad 0.32.0\n\nAPI плагинов 3: основа для плагинов Git и ИИ-ассистента.\n\n- Подтверждения показывает сам TrorPad. Прежде чем плагин запишет файл\n  на сервер, выполнит запрос к базе.\n- Долгие сетевые запросы плагинов (до 10 минут).\n- SDK trorpad-plugin 1.2.0: host::git, host::exec, host::http_timeout,\n  host::because (причина, которая видна в подтверждении).\n";
     harness.state_mut().update.found = Some(crate::system::update::Release {
         version: "0.32.0".into(),
-        notes: notes.into(),
+        notes: vec![("0.33.0".into(), "TrorPad 0.33.0\n\nFix.\n\nTrorPad 0.33.0\n\nИсправлено отображение.\n".into()), ("0.32.0".into(), notes.into())],
         file: None,
         sums: None,
     });
@@ -568,4 +568,6 @@ fn ui_update_notes_fit_in_the_card() {
     };
     assert!(bottom < 760.0, "{bottom}");
     assert!(harness.query_by_label_contains("Confirmations shown by TrorPad").is_none());
+    harness.get_by_label("TrorPad 0.33.0");
+    harness.get_by_label("Исправлено отображение.");
 }

@@ -140,7 +140,7 @@ impl RemotePanel {
         let Some(batch) = &self.batch else {
             return;
         };
-        if !batch.open {
+        if !batch.open || batch.drag {
             return;
         }
         let running = self

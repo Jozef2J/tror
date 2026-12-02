@@ -1,5 +1,6 @@
 use super::*;
 
+mod dragicon;
 mod mcp;
 pub use mcp::bridge as mcp_bridge;
 pub(super) use mcp::Server;
@@ -980,7 +981,9 @@ fn window_left(ctx: &egui::Context) -> bool {
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 fn drag_out(frame: &eframe::Frame, paths: Vec<PathBuf>, done: impl Fn(bool) + Send + 'static) {
-    let icon = drag_icon(paths.len());
+    let names: Vec<String> = paths.iter().map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()).collect();
+    let dirs: Vec<bool> = paths.iter().map(|p| p.is_dir()).collect();
+    let icon = dragicon::drag_icon(&names, &dirs);
     if let Err(e) = drag::start_drag(
         frame,
         drag::DragItem::Files(paths),
@@ -1017,7 +1020,10 @@ fn promise_out(
     egui::DragAndDrop::clear_payload(ctx);
     let done = panel.drag_done.clone();
     let repaint = ctx.clone();
-    let icon = drag_icon(names.len());
+    let icon = dragicon::drag_icon(
+        &names.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>(),
+        &names.iter().map(|(_, d)| *d).collect::<Vec<_>>(),
+    );
     if let Err(e) = crate::system::promise::start(frame, names, promise, &icon, move |dropped| {
         *done.lock().unwrap_or_else(|e| e.into_inner()) = Some(dropped);
         repaint.request_repaint();
@@ -1035,78 +1041,3 @@ fn drag_out(_frame: &eframe::Frame, _paths: Vec<PathBuf>, done: impl Fn(bool) + 
     done(false);
 }
 
-fn drag_icon(count: usize) -> Vec<u8> {
-    const W: usize = 52;
-    const H: usize = 60;
-    let mut pixels = vec![0u8; W * H * 4];
-    let mut put = |x: usize, y: usize, c: [u8; 4]| {
-        if x < W && y < H {
-            pixels[(y * W + x) * 4..(y * W + x) * 4 + 4].copy_from_slice(&c);
-        }
-    };
-    let border = [0x7a, 0x84, 0x99, 0xff];
-    let paper = [0xf4, 0xf6, 0xfa, 0xff];
-    let fold = [0xd5, 0xda, 0xe4, 0xff];
-    let ink = [0xb3, 0xba, 0xc8, 0xff];
-    let mut page = |ox: usize, oy: usize, lines: bool| {
-        let (w, h, corner) = (40usize, 48usize, 12usize);
-        for y in 0..h {
-            for x in 0..w {
-                let from_right = w - 1 - x;
-                if from_right + y < corner - 1 {
-                    continue;
-                }
-                let in_fold = from_right < corner && y < corner;
-                let edge = x == 0 || y == h - 1 || from_right == 0 || y == 0;
-                let color = if edge
-                    || from_right + y == corner - 1
-                    || (in_fold && (from_right == corner - 1 || y == corner - 1))
-                {
-                    border
-                } else if in_fold {
-                    fold
-                } else {
-                    paper
-                };
-                put(ox + x, oy + y, color);
-            }
-        }
-        if lines {
-            for (row, len) in [(18, 26), (24, 22), (30, 26), (36, 16)] {
-                for x in 7..7 + len {
-                    put(ox + x, oy + row, ink);
-                }
-            }
-        }
-    };
-    if count > 1 {
-        page(10, 10, false);
-        page(5, 5, false);
-    }
-    page(0, 0, true);
-    let mut out = Vec::new();
-    {
-        let mut encoder = png::Encoder::new(&mut out, W as u32, H as u32);
-        encoder.set_color(png::ColorType::Rgba);
-        encoder.set_depth(png::BitDepth::Eight);
-        if let Ok(mut writer) = encoder.write_header() {
-            let _ = writer.write_image_data(&pixels);
-        }
-    }
-    out
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn drag_icon_is_small_png() {
-        for count in [1, 3] {
-            let bytes = super::drag_icon(count);
-            assert_eq!(&bytes[1..4], b"PNG");
-            let decoder = png::Decoder::new(std::io::Cursor::new(&bytes));
-            let info = decoder.read_info().unwrap().info().clone();
-            assert_eq!((info.width, info.height), (52, 60));
-            std::fs::write(format!("/tmp/drag_icon_{count}.png"), &bytes).ok();
-        }
-    }
-}
