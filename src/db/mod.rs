@@ -841,7 +841,7 @@ impl DbPanel {
             self.send(Cmd::Databases);
         }
         if import_sql
-            && let Some(path) = rfd::FileDialog::new().add_filter("SQL", &["sql", "txt"]).pick_file()
+            && let Some(path) = crate::system::picker::files().add_filter("SQL", &["sql", "txt"]).pick_file()
         {
             match std::fs::read(&path) {
                 Ok(bytes) => {
@@ -1072,7 +1072,7 @@ impl DbPanel {
             }
         }
         if let Some((schema, table)) = csv_into
-            && let Some(path) = rfd::FileDialog::new()
+            && let Some(path) = crate::system::picker::files()
                 .add_filter("CSV", &["csv", "tsv", "txt"])
                 .pick_file()
         {
@@ -1248,7 +1248,7 @@ impl DbPanel {
                     .source
                     .as_ref()
                     .map_or_else(|| "result".to_owned(), |s| s.table.clone());
-                if let Some(path) = rfd::FileDialog::new()
+                if let Some(path) = crate::system::picker::files()
                     .set_file_name(format!("{name}.csv"))
                     .add_filter(tr!("CSV, разделитель «;»"), &["csv"])
                     .add_filter("JSON", &["json"])

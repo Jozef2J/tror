@@ -1131,7 +1131,7 @@ impl ConsolePanel {
                                     ui.horizontal(|ui| {
                                         ui.add(TextEdit::singleline(&mut p.key_file).hint_text("RSA, ECDSA, Ed25519").desired_width(wide - 78.0));
                                         if ui.button(tr!("Обзор…")).clicked()
-                                            && let Some(file) = rfd::FileDialog::new().pick_file()
+                                            && let Some(file) = crate::system::picker::files().pick_file()
                                         {
                                             p.key_file = file.display().to_string();
                                         }

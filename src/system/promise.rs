@@ -199,7 +199,6 @@ impl Virtual {
     fn listed(&self) -> windows::core::Result<std::sync::MutexGuard<'_, Option<Vec<Entry>>>> {
         let mut listed = self.listed.lock().unwrap_or_else(|e| e.into_inner());
         if listed.is_none() {
-            self.promise.ask();
             let tops = if std::thread::current().id() == self.owner {
                 self.promise.ready()
             } else {
@@ -233,10 +232,16 @@ impl Virtual {
 
     fn group(&self) -> windows::core::Result<HGLOBAL> {
         let preview;
-        let listed = self.listed();
+        let asked = self.promise.asked();
+        let listed = if asked {
+            self.listed()
+        } else {
+            Err(windows::core::Error::new(E_FAIL, HSTRING::new()))
+        };
+        let sized = listed.is_ok();
         let entries = match &listed {
             Ok(listed) => listed.as_deref().unwrap_or_default(),
-            Err(_) if std::thread::current().id() == self.owner => {
+            Err(_) if !asked || std::thread::current().id() == self.owner => {
                 preview = self.preview();
                 &preview
             }
@@ -259,8 +264,10 @@ impl Virtual {
                     *slot = unit;
                 }
                 let item = FILEDESCRIPTORW {
-                    dwFlags: (FD_ATTRIBUTES.0 | FD_FILESIZE.0 | FD_PROGRESSUI.0 | FD_UNICODE.0)
-                        as u32,
+                    dwFlags: (FD_ATTRIBUTES.0
+                        | if sized { FD_FILESIZE.0 } else { 0 }
+                        | FD_PROGRESSUI.0
+                        | FD_UNICODE.0) as u32,
                     dwFileAttributes: if entry.dir {
                         FILE_ATTRIBUTE_DIRECTORY.0
                     } else {
@@ -279,6 +286,7 @@ impl Virtual {
     }
 
     fn stream(&self, index: i32) -> windows::core::Result<windows::Win32::System::Com::IStream> {
+        self.promise.ask();
         let listed = self.listed()?;
         let entry = usize::try_from(index)
             .ok()

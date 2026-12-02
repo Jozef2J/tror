@@ -142,20 +142,70 @@ impl RemotePanel {
             });
         });
         ui.add_space(4.0);
+        let needle = self.quick.trim().to_lowercase();
+        let rows: Vec<(usize, String, String, bool)> = self
+            .store
+            .iter::<Profile>()
+            .enumerate()
+            .map(|(index, p)| {
+                let host = if p.host.trim().is_empty() {
+                    tr!("адрес не указан").to_owned()
+                } else {
+                    p.address()
+                };
+                (
+                    index,
+                    p.name.clone(),
+                    format!("{} · {host}", p.protocol.label()),
+                    p.production,
+                )
+            })
+            .collect();
+        let mut order: Vec<usize> = (0..rows.len())
+            .filter(|&i| {
+                needle.is_empty()
+                    || rows[i].1.to_lowercase().contains(&needle)
+                    || rows[i].2.to_lowercase().contains(&needle)
+            })
+            .collect();
+        order.sort_by_cached_key(|&i| rows[i].1.to_lowercase());
         let field = ui.add(
             TextEdit::singleline(&mut self.quick)
-                .hint_text(tr!("Быстрое подключение: user@host"))
+                .hint_text(tr!("Поиск или user@host:port"))
                 .margin(egui::Margin::symmetric(8, 4))
                 .min_size(egui::vec2(0.0, 24.0))
                 .align(egui::Align2::LEFT_CENTER)
                 .desired_width(f32::INFINITY),
         );
-        if field.lost_focus()
-            && ui.input(|i| i.key_pressed(Key::Enter))
-            && !self.quick.trim().is_empty()
-        {
-            self.quick_connect(&ctx);
+        if field.has_focus() && !order.is_empty() {
+            let (up, down) =
+                ui.input(|i| (i.key_pressed(Key::ArrowUp), i.key_pressed(Key::ArrowDown)));
+            if up || down {
+                let at = order.iter().position(|&i| i == self.selected);
+                let next = match (at, down) {
+                    (Some(at), true) => (at + 1).min(order.len() - 1),
+                    (Some(at), false) => at.saturating_sub(1),
+                    (None, _) => 0,
+                };
+                self.selected = order[next];
+            }
+        }
+        if field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && !needle.is_empty() {
+            if needle.contains('@') || needle.contains("://") || order.is_empty() {
+                self.quick_connect(&ctx);
+            } else {
+                let index = if order.contains(&self.selected) {
+                    self.selected
+                } else {
+                    order[0]
+                };
+                self.quick.clear();
+                self.profile_action(&ctx, ProfileAction::Select(index), true);
+            }
             return;
+        }
+        if field.has_focus() && ui.input(|i| i.key_pressed(Key::Escape)) {
+            self.quick.clear();
         }
         ui.add_space(6.0);
         let count = self.store.count::<Profile>();
@@ -174,26 +224,18 @@ impl RemotePanel {
             {
                 action = Some(ProfileAction::Add);
             }
+        } else if order.is_empty() {
+            ui.label(
+                RichText::new(tr!(
+                    "Нет таких профилей. Enter — подключиться к этому адресу."
+                ))
+                .small()
+                .color(pal.subtext),
+            );
         } else {
             self.selected = self.selected.min(count - 1);
             let menu_key = list_id.with("menu_row");
             let mut menu_row: Option<usize> = ui.data(|d| d.get_temp(menu_key));
-            let rows: Vec<(String, String, bool)> = self
-                .store
-                .iter::<Profile>()
-                .map(|p| {
-                    let host = if p.host.trim().is_empty() {
-                        tr!("адрес не указан").to_owned()
-                    } else {
-                        p.address()
-                    };
-                    (
-                        p.name.clone(),
-                        format!("{} · {host}", p.protocol.label()),
-                        p.production,
-                    )
-                })
-                .collect();
             let row_h = 38.0;
             let height = (ui.available_height() - self.footer_h - 40.0).max(row_h * 2.0);
             ScrollArea::vertical()
@@ -202,7 +244,7 @@ impl RemotePanel {
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    for (index, (name, address, production)) in rows.iter().enumerate() {
+                    for &(index, ref name, ref address, production) in order.iter().map(|&i| &rows[i]) {
                         let (rect, response) = ui.allocate_exact_size(
                             egui::vec2(ui.available_width(), row_h),
                             Sense::click(),
@@ -220,8 +262,9 @@ impl RemotePanel {
                             Icon::Server,
                             if selected { pal.accent } else { pal.subtext },
                         );
-                        let button_w = if selected { 96.0 } else { 0.0 };
-                        let text_right = rect.right() - 8.0 - button_w - if *production { 14.0 } else { 0.0 };
+                        let show_connect = selected || response.hovered();
+                        let button_w = if show_connect { 28.0 } else { 0.0 };
+                        let text_right = rect.right() - 8.0 - button_w - if production { 14.0 } else { 0.0 };
                         let clip = Rect::from_min_max(
                             egui::pos2(rect.left() + 32.0, rect.top()),
                             egui::pos2(text_right.max(rect.left() + 40.0), rect.bottom()),
@@ -241,7 +284,7 @@ impl RemotePanel {
                             egui::FontId::proportional(11.5),
                             pal.faint,
                         );
-                        if *production {
+                        if production {
                             painter.circle_filled(
                                 egui::pos2(text_right + 7.0, rect.center().y),
                                 4.0,
@@ -249,14 +292,13 @@ impl RemotePanel {
                             );
                         }
                         let mut pressed = false;
-                        if selected {
+                        if show_connect {
                             let at = Rect::from_min_size(
-                                egui::pos2(rect.right() - button_w - 2.0, rect.center().y - 12.0),
-                                egui::vec2(button_w - 4.0, 24.0),
+                                egui::pos2(rect.right() - 30.0, rect.center().y - 12.0),
+                                egui::vec2(26.0, 24.0),
                             );
-                            pressed = ui
-                                .put(at, crate::widgets::primary(tr!("Подключить"), pal).small())
-                                .clicked();
+                            let mut slot = ui.new_child(egui::UiBuilder::new().max_rect(at));
+                            pressed = icon_hint(&mut slot, pal, Icon::Connect, tr!("Подключить")).clicked();
                         }
                         let response = response.on_hover_text(tr!(
                             "Двойной щелчок — подключиться. Правая кнопка — изменить, переименовать, удалить."
@@ -282,7 +324,7 @@ impl RemotePanel {
                 });
             let names: Vec<(String, String)> = rows
                 .iter()
-                .map(|(n, a, _)| (n.clone(), a.clone()))
+                .map(|(_, n, a, _)| (n.clone(), a.clone()))
                 .collect();
             if let Some(a) = crate::widgets::profile_dialogs(&ctx, pal, list_id, &names) {
                 action = Some(a);
@@ -553,7 +595,7 @@ impl RemotePanel {
                     self.prompt = Some(Prompt::NewFolder(cwd.clone(), String::new()));
                 }
                 if icon_hint(ui, pal, Icon::Upload, tr!("Загрузить файлы с компьютера…")).clicked()
-                    && let Some(files) = rfd::FileDialog::new().pick_files()
+                    && let Some(files) = crate::system::picker::files().pick_files()
                 {
                     self.upload_local_to(files, &cwd);
                 }

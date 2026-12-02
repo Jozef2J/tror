@@ -1614,13 +1614,13 @@ impl RemotePanel {
         }
         if ui.button(tr!("Загрузить файлы с компьютера…")).clicked() {
             ui.close();
-            if let Some(files) = rfd::FileDialog::new().pick_files() {
+            if let Some(files) = crate::system::picker::files().pick_files() {
                 self.upload_local_to(files, dir);
             }
         }
         if ui.button(tr!("Загрузить папку с компьютера…")).clicked() {
             ui.close();
-            if let Some(folder) = rfd::FileDialog::new().pick_folder() {
+            if let Some(folder) = crate::system::picker::files().pick_folder() {
                 self.upload_local_to(vec![folder], dir);
             }
         }

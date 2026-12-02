@@ -615,7 +615,7 @@ pub fn appearance_rows(
         };
         ui.label(RichText::new(name).color(pal.subtext));
         if ui.button(tr!("Выбрать…")).clicked()
-            && let Some(path) = rfd::FileDialog::new()
+            && let Some(path) = crate::system::picker::files()
                 .add_filter(tr!("Шрифты"), &["ttf", "otf", "ttc"])
                 .pick_file()
         {
@@ -1504,6 +1504,7 @@ pub enum Icon {
     FolderAdd,
     Upload,
     Server,
+    Connect,
 }
 
 impl Icon {
@@ -1535,6 +1536,7 @@ impl Icon {
             Icon::FolderAdd => tr!("Новая папка…"),
             Icon::Upload => tr!("Загрузить файлы с компьютера…"),
             Icon::Server => tr!("Сервер"),
+            Icon::Connect => tr!("Подключить"),
         }
     }
 }
@@ -1594,6 +1596,13 @@ pub fn paint_glyph(painter: &egui::Painter, c: Pos2, icon: Icon, color: Color32)
             painter.add(egui::Shape::line(outline, Stroke::new(1.2, color)));
             line(c + v(-2.5, 1.0), c + v(2.5, 1.0));
             line(c + v(0.0, -1.5), c + v(0.0, 3.5));
+        }
+        Icon::Connect => {
+            line(c + v(-6.0, 0.0), c + v(2.5, 0.0));
+            line(c + v(-0.5, -3.0), c + v(2.5, 0.0));
+            line(c + v(2.5, 0.0), c + v(-0.5, 3.0));
+            let bracket = vec![c + v(0.5, -6.0), c + v(6.0, -6.0), c + v(6.0, 6.0), c + v(0.5, 6.0)];
+            painter.add(egui::Shape::line(bracket, stroke));
         }
         Icon::Server => {
             for dy in [-3.0, 3.0] {

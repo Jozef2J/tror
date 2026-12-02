@@ -715,7 +715,7 @@ impl Visual {
                     *changed = Some(EditKind::Other);
                 }
                 if tool(ui, pal, "W", tr!("Вставить документ Word (.docx)…"), false)
-                    && let Some(path) = rfd::FileDialog::new()
+                    && let Some(path) = crate::system::picker::files()
                         .add_filter(tr!("Документ Word"), &["docx"])
                         .pick_file()
                 {
@@ -1012,7 +1012,7 @@ impl Visual {
                         ui.add_sized([110.0, 24.0], egui::Label::new(tr!("Адрес")));
                         ui.add(TextEdit::singleline(src).desired_width(220.0));
                         if ui.button(tr!("Выбрать…")).clicked() {
-                            let mut picker = rfd::FileDialog::new().add_filter(
+                            let mut picker = crate::system::picker::files().add_filter(
                                 tr!("Изображения"),
                                 &["png", "jpg", "jpeg", "gif", "webp", "svg"],
                             );

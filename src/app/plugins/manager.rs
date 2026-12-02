@@ -365,7 +365,7 @@ impl TrorApp {
             }
         });
         if pick_zip
-            && let Some(file) = rfd::FileDialog::new()
+            && let Some(file) = crate::system::picker::files()
                 .add_filter(tr!("Плагин"), &["zip"])
                 .pick_file()
         {

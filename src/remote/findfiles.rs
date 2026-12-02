@@ -623,7 +623,7 @@ impl FindFiles {
                     .add(Button::new(tr!("Выбрать…")).min_size(egui::vec2(88.0, FORM_ROW)))
                     .clicked()
                 {
-                    let mut dialog = rfd::FileDialog::new();
+                    let mut dialog = crate::system::picker::files();
                     if let Some(start) = root.as_deref().or(project) {
                         dialog = dialog.set_directory(start);
                     }

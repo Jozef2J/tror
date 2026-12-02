@@ -489,7 +489,7 @@ impl RemotePanel {
                                     found = Some(std::fs::read_to_string(path).map(|t| crate::remote::import::filezilla(&t)));
                                 }
                             } else if ui.button(tr!("Из файла FileZilla (sitemanager.xml)…")).clicked()
-                                && let Some(path) = rfd::FileDialog::new().add_filter("XML", &["xml"]).pick_file()
+                                && let Some(path) = crate::system::picker::files().add_filter("XML", &["xml"]).pick_file()
                             {
                                 found = Some(std::fs::read_to_string(path).map(|t| crate::remote::import::filezilla(&t)));
                             }
@@ -497,7 +497,7 @@ impl RemotePanel {
                                 found = Some(Ok(crate::remote::import::winscp(&crate::remote::import::winscp_sessions())));
                             }
                             if ui.button(tr!("Из файла WinSCP.ini…")).clicked()
-                                && let Some(path) = rfd::FileDialog::new().add_filter("INI", &["ini"]).pick_file()
+                                && let Some(path) = crate::system::picker::files().add_filter("INI", &["ini"]).pick_file()
                             {
                                 found = Some(std::fs::read_to_string(path).map(|t| crate::remote::import::winscp(&crate::remote::import::winscp_ini(&t))));
                             }
@@ -597,7 +597,7 @@ impl RemotePanel {
                                                 .desired_width(wide - 78.0),
                                         );
                                         if ui.button(tr!("Обзор…")).clicked()
-                                            && let Some(file) = rfd::FileDialog::new().pick_file()
+                                            && let Some(file) = crate::system::picker::files().pick_file()
                                         {
                                             p.key_file = file.display().to_string();
                                         }

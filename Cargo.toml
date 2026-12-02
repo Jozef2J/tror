@@ -1,6 +1,6 @@
 [package]
 name = "trorpad"
-version = "0.46.1"
+version = "0.46.2"
 description = "TrorPad — a fast, compact code editor with SFTP/FTP, SSH console and database tools"
 edition = "2024"
 license = "MIT OR Apache-2.0"
@@ -28,6 +28,7 @@ postgres = "0.19.14"
 postgres-native-tls = "0.5"
 regex = "1.13.1"
 rfd = "0.18.0"
+raw-window-handle = "0.6"
 ropey = { version = "1", default-features = false, features = ["simd"] }
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 serde = { version = "1.0.229", features = ["derive"] }
@@ -70,7 +71,6 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["std", 
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSArray", "NSData", "NSEnumerator", "NSError", "NSGeometry", "NSOperation", "NSString", "NSURL"] }
 block2 = "0.6"
-raw-window-handle = "0.6"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 dbus-secret-service-keyring-store = { version = "1", features = ["crypto-openssl", "vendored"] }

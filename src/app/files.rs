@@ -209,7 +209,7 @@ impl TrorApp {
     }
 
     pub(super) fn open_dialog(&mut self, now: f64) {
-        let mut dialog = rfd::FileDialog::new();
+        let mut dialog = crate::system::picker::files();
         if let Some(dir) = self
             .docs
             .get(self.active)
@@ -269,7 +269,7 @@ impl TrorApp {
         let Some(doc) = self.docs.get(index) else {
             return false;
         };
-        let mut dialog = rfd::FileDialog::new();
+        let mut dialog = crate::system::picker::files();
         match &doc.path {
             Some(path) => {
                 if let Some(dir) = path.parent() {

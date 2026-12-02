@@ -100,7 +100,7 @@ impl DbPanel {
                                 ui.horizontal(|ui| {
                                     ui.add(TextEdit::singleline(&mut p.file).desired_width(wide - 78.0));
                                     if ui.button(tr!("Обзор…")).clicked()
-                                        && let Some(file) = rfd::FileDialog::new()
+                                        && let Some(file) = crate::system::picker::files()
                                             .add_filter("SQLite", &["db", "sqlite", "sqlite3", "db3"])
                                             .add_filter(tr!("Все файлы"), &["*"])
                                             .pick_file()

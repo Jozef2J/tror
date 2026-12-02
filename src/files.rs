@@ -505,7 +505,7 @@ impl ProjectPanel {
     }
 
     fn pick_root(&mut self) {
-        if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+        if let Some(dir) = crate::system::picker::files().pick_folder() {
             self.set_root(dir);
         }
     }

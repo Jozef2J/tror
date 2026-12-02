@@ -1484,7 +1484,7 @@ fn font_row(ui: &mut Ui, pal: &Palette, label: &str, builtin: &str, font: &mut O
             .unwrap_or_else(|| tf!("{builtin} (встроенный)", "{builtin} (built-in)"));
         ui.label(RichText::new(name).color(pal.subtext));
         if ui.add(Button::new(tr!("Выбрать файл…"))).clicked()
-            && let Some(path) = rfd::FileDialog::new()
+            && let Some(path) = crate::system::picker::files()
                 .add_filter(tr!("Шрифты"), &["ttf", "otf", "ttc"])
                 .pick_file()
         {
@@ -1826,7 +1826,7 @@ fn body(
         heading(ui, pal, tr!("Оформление целиком"), "");
         ui.horizontal(|ui| {
             if ui.add(Button::new(tr!("Экспорт в файл…"))).clicked()
-                && let Some(path) = rfd::FileDialog::new()
+                && let Some(path) = crate::system::picker::files()
                     .set_file_name("tror-theme.json")
                     .save_file()
             {
@@ -1846,7 +1846,7 @@ fn body(
                 });
             }
             if ui.add(Button::new(tr!("Импорт из файла…"))).clicked()
-                && let Some(path) = rfd::FileDialog::new()
+                && let Some(path) = crate::system::picker::files()
                     .add_filter(tr!("Оформление TrorPad"), &["json"])
                     .pick_file()
             {

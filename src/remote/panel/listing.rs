@@ -416,7 +416,7 @@ impl RemotePanel {
                                         Some(Prompt::NewFolder(path.clone(), String::new()));
                                 }
                                 if ui.button(tr!("Загрузить сюда файлы…")).clicked()
-                                    && let Some(files) = rfd::FileDialog::new().pick_files()
+                                    && let Some(files) = crate::system::picker::files().pick_files()
                                 {
                                     self.upload_local_to(files, &path);
                                 }
@@ -424,7 +424,7 @@ impl RemotePanel {
                             }
                             if files.len() == 1
                                 && ui.button(tr!("Скачать как…")).clicked()
-                                && let Some(local) = rfd::FileDialog::new()
+                                && let Some(local) = crate::system::picker::files()
                                     .set_file_name(remote::file_name(&files[0]))
                                     .save_file()
                             {
@@ -434,7 +434,7 @@ impl RemotePanel {
                                 && ui.button(tr!("Скачать в папку…")).clicked()
                                 && let Some(folder) = std::env::var_os("TROR_PICK_FOLDER")
                                     .map(PathBuf::from)
-                                    .or_else(|| rfd::FileDialog::new().pick_folder())
+                                    .or_else(|| crate::system::picker::files().pick_folder())
                             {
                                 let items = files
                                     .iter()
@@ -448,7 +448,7 @@ impl RemotePanel {
                                 && ui.button(tr!("Синхронизировать с папкой на компьютере…")).clicked()
                                 && let Some(folder) = std::env::var_os("TROR_PICK_FOLDER")
                                     .map(PathBuf::from)
-                                    .or_else(|| rfd::FileDialog::new().pick_folder())
+                                    .or_else(|| crate::system::picker::files().pick_folder())
                             {
                                 self.walks.insert(dirs[0].clone(), Walk::Sync(folder));
                                 walk.push(dirs[0].clone());

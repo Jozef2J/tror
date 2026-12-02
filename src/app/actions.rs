@@ -21,13 +21,13 @@ impl TrorApp {
             Action::New => self.new_doc(),
             Action::Open => self.open_dialog(now),
             Action::OpenFolder => {
-                if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                if let Some(dir) = crate::system::picker::files().pick_folder() {
                     self.project.set_root(dir);
                     self.settings.show_attached(&mut self.dock, Pane::Project);
                 }
             }
             Action::OpenSecondFolder => {
-                if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                if let Some(dir) = crate::system::picker::files().pick_folder() {
                     self.project2.set_root(dir);
                     self.settings.show(&mut self.dock, Pane::Project2);
                 }

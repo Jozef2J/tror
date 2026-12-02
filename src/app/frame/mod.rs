@@ -15,6 +15,7 @@ impl eframe::App for TrorApp {
     }
 
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+        crate::system::picker::adopt(frame);
         let started = std::time::Instant::now();
         let ctx = ui.ctx().clone();
         self.apply_look(&ctx);
