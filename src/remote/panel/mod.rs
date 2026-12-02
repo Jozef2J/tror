@@ -3,7 +3,7 @@ use crate::widgets::Lit;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
 
-use eframe::egui::{self, Button, ComboBox, Key, Rect, RichText, ScrollArea, Sense, TextEdit, Ui};
+use eframe::egui::{self, Button, Key, Rect, RichText, ScrollArea, Sense, TextEdit, Ui};
 
 use crate::widgets::{dialog, dialog_button, size_label};
 use crate::remote::{self, Attrs, Cmd, Connection, Entry, Event, Profile, Protocol, Store};
@@ -14,6 +14,7 @@ mod search;
 mod sync_ui;
 mod transfers;
 mod undo;
+mod view;
 
 use crate::widgets::{self, chevron, date_label, dots_button, paint_icon, refresh_button};
 
@@ -80,6 +81,7 @@ enum Prompt {
     Delete(Vec<(String, bool)>),
     Extract(Vec<String>, String),
     Move(Vec<(String, String)>),
+    Upload(Vec<PathBuf>, String),
 }
 
 struct AttrsDialog {
@@ -234,6 +236,13 @@ pub struct RemotePanel {
     saver: Option<Saver>,
     cwd: String,
     path_input: String,
+    filter: String,
+    path_edit: bool,
+    quick: String,
+    footer_open: bool,
+    footer_h: f32,
+    open_files: HashSet<String>,
+    rate: (Option<(std::time::Instant, u64)>, f64),
     entries: Vec<Entry>,
     children: HashMap<String, Vec<Entry>>,
     expanded: BTreeSet<String>,
@@ -324,6 +333,13 @@ impl RemotePanel {
             saver: None,
             cwd: String::new(),
             path_input: String::new(),
+            filter: String::new(),
+            path_edit: false,
+            quick: String::new(),
+            footer_open: false,
+            footer_h: 0.0,
+            open_files: HashSet::new(),
+            rate: (None, 0.0),
             entries: Vec::new(),
             children: HashMap::new(),
             expanded: BTreeSet::new(),
@@ -726,6 +742,9 @@ impl RemotePanel {
     }
 
     fn list(&mut self, path: String) {
+        if path != self.cwd {
+            self.filter.clear();
+        }
         self.loading.remove(&path);
         self.send(Cmd::List(path), tr!("Чтение каталога…"));
     }
@@ -849,6 +868,21 @@ impl RemotePanel {
     }
 
     pub fn upload_local_to(&mut self, paths: Vec<PathBuf>, dir: &str) {
+        if self.production() {
+            self.prompt = Some(Prompt::Upload(paths, dir.to_owned()));
+        } else {
+            self.put_local(paths, dir);
+        }
+    }
+
+    fn production(&self) -> bool {
+        self.conn
+            .as_ref()
+            .and_then(|c| self.store.find::<Profile>(&c.profile))
+            .is_some_and(|p| p.production)
+    }
+
+    fn put_local(&mut self, paths: Vec<PathBuf>, dir: &str) {
         let mut files: Vec<(PathBuf, String)> = Vec::new();
         let mut stack: Vec<(PathBuf, String)> = paths
             .into_iter()
@@ -1591,217 +1625,6 @@ impl RemotePanel {
             }
         }
     }
-
-    pub fn ui(&mut self, ui: &mut Ui, pal: &Palette) {
-        let ctx = ui.ctx().clone();
-        self.area = ui.max_rect();
-        ui.take_available_width();
-        ui.add_space(8.0);
-        if self.store.count::<Profile>() == 0 {
-            ui.add_space(4.0);
-            ui.label(RichText::new(tr!("Подключений пока нет.")).color(pal.subtext));
-            if ui
-                .add(Button::new(tr!("Создать профиль")))
-                .clicked()
-            {
-                self.open_editor();
-            }
-            return;
-        }
-        self.selected = self.selected.min(self.store.count::<Profile>() - 1);
-        let active = self.conn.is_some();
-        let label = if active { tr!("Отключить") } else { tr!("Подключить") };
-        let names: Vec<(String, String)> = self
-            .store
-            .iter::<Profile>()
-            .map(|p| (p.name.clone(), p.protocol.label().to_owned()))
-            .collect();
-        let list_id = egui::Id::unique(("tror_profile", self.id));
-        let mut action = None;
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            let width = (ui.available_width() - 32.0).max(40.0);
-            ui.add_enabled_ui(!active, |ui| {
-                let combo = ComboBox::from_id_salt(list_id)
-                    .width(width)
-                    .truncate()
-                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                    .selected_text(names[self.selected].0.clone())
-                    .show_ui(ui, |ui| {
-                        action = crate::widgets::profile_list(
-                            ui,
-                            list_id,
-                            &names,
-                            Some(self.selected),
-                            tr!("Добавить профиль…"),
-                        );
-                    });
-                let current = self.selected;
-                let name = names[current].0.clone();
-                if let Some(a) =
-                    crate::widgets::profile_context(ui, list_id, &combo.response, current, &name)
-                {
-                    action = Some(a);
-                }
-            });
-            if crate::widgets::plus_button(ui, pal, egui::vec2(26.0, 24.0))
-                .on_hover_text(tr!("Добавить профиль"))
-                .clicked()
-            {
-                action = Some(crate::widgets::ProfileAction::Add);
-            }
-        });
-        if let Some(a) = crate::widgets::profile_dialogs(&ctx, pal, list_id, &names) {
-            action = Some(a);
-        }
-        if ui.add(Button::new(label)).clicked() {
-            if active {
-                self.disconnect();
-                self.saver = None;
-            } else {
-                self.connect(&ctx);
-            }
-        }
-        match action {
-            Some(crate::widgets::ProfileAction::Select(i)) => self.selected = i,
-            Some(crate::widgets::ProfileAction::Edit(i)) => {
-                self.selected = i;
-                self.open_editor();
-            }
-            Some(crate::widgets::ProfileAction::Rename(i, name)) => {
-                let _ = self.store.rename::<Profile>(i, name);
-            }
-            Some(crate::widgets::ProfileAction::Delete(i)) => {
-                if i < self.store.count::<Profile>() && !active {
-                    let _ = self.store.remove::<Profile>(i);
-                    self.selected = self.selected.min(self.store.count::<Profile>().saturating_sub(1));
-                    if self.store.count::<Profile>() == 0 {
-                        return;
-                    }
-                }
-            }
-            Some(crate::widgets::ProfileAction::Add) => {
-                self.open_editor();
-                if let Some(editor) = &mut self.editor {
-                    editor.drafts.push(Profile::new(tf!("Сервер {}", "Server {}", editor.drafts.len() + 1)));
-                    editor.index = editor.drafts.len() - 1;
-                }
-            }
-            None => {}
-        }
-
-        if !self.connected && self.busy.is_none() {
-            ui.add_space(10.0);
-            ui.label(
-                RichText::new(tr!("Выберите профиль и нажмите «Подключить». Здесь появятся файлы сервера — их можно открывать, перетаскивать в проект и обратно."))
-                    .small()
-                    .color(pal.subtext),
-            );
-        }
-        if self.connected {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                let field = ui.add(
-                    TextEdit::singleline(&mut self.path_input)
-                        .desired_width((ui.available_width() - 60.0).max(30.0))
-                        .font(egui::TextStyle::Small),
-                );
-                if field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                    self.list(self.path_input.trim().to_owned());
-                }
-                if refresh_button(ui, pal)
-                    .on_hover_text(tr!("Обновить каталог"))
-                    .clicked()
-                {
-                    self.list(self.cwd.clone());
-                    let open: Vec<String> = self.expanded.iter().cloned().collect();
-                    for dir in open {
-                        self.load(dir);
-                    }
-                }
-                let dots = dots_button(ui, pal).on_hover_text(tr!("Ещё"));
-                egui::Popup::menu(&dots)
-                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                    .show(|ui| {
-                    ui.set_min_width(230.0);
-                    if ui.button(tr!("Поиск на сервере…")).clicked() {
-                        self.notes.push(PanelEvent::FindFiles);
-                        ui.close();
-                    }
-                    ui.separator();
-                    let cwd = self.cwd.clone();
-                    self.clip_items(ui, &[], Some(&cwd));
-                    self.menu_items(ui, &cwd);
-                    if ui.button(tr!("Открыть консоль здесь")).clicked() {
-                        self.console_here(&cwd);
-                    }
-                    ui.separator();
-                    let mut tree = self.tree;
-                    ui.horizontal(|ui| {
-                        ui.label(tr!("Вид:"));
-                        if ui.selectable_label(!tree, tr!("список")).clicked() {
-                            tree = false;
-                        }
-                        if ui.selectable_label(tree, tr!("дерево")).clicked() {
-                            tree = true;
-                        }
-                    });
-                    if tree != self.tree {
-                        self.notes.push(PanelEvent::Tree(tree));
-                    }
-                    let (mut size, mut date, mut perm) =
-                        (!self.store.hide_size, self.store.show_date, self.store.show_perm);
-                    let mut changed = ui.checkbox(&mut size, tr!("Показывать размер")).changed();
-                    changed |= ui
-                        .checkbox(&mut date, tr!("Показывать дату изменения"))
-                        .changed();
-                    changed |= ui.checkbox(&mut perm, tr!("Показывать права")).changed();
-                    if changed {
-                        let _ = self.store.set_columns(size, date, perm);
-                    }
-                });
-            });
-            self.listing(ui, pal);
-        }
-        self.transfers_ui(ui, pal);
-        if let Some(busy) = &self.busy {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                let waiting = self.transfers.len() + self.pending.saturating_sub(1);
-                let queue = if waiting > 0 {
-                    tf!("  ·  в очереди {waiting}", "  ·  queued {waiting}")
-                } else {
-                    String::new()
-                };
-                let percent = match self.progress {
-                    Some((done, total)) if total > 0 => {
-                        format!("  {}%", (done * 100 / total).min(100))
-                    }
-                    Some((done, _)) => format!("  {}", size_label(done as usize)),
-                    None => String::new(),
-                };
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(format!("{busy}{percent}{queue}"))
-                            .color(pal.subtext)
-                            .small(),
-                    )
-                    .truncate(),
-                );
-            });
-            if let Some((done, total)) = self.progress
-                && total > 0
-            {
-                let (rect, _) =
-                    ui.allocate_exact_size(egui::vec2(ui.available_width(), 3.0), Sense::hover());
-                ui.painter().rect_filled(rect, 1.5, pal.surface);
-                let mut filled = rect;
-                filled.set_width(rect.width() * (done as f32 / total as f32).min(1.0));
-                ui.painter().rect_filled(filled, 1.5, pal.accent);
-            }
-        }
-    }
-
 }
 
 fn merge_profiles(drafts: &mut Vec<Profile>, found: Vec<Profile>) -> usize {

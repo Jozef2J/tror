@@ -441,6 +441,28 @@ pub fn date_label(secs: u64) -> String {
         .unwrap_or_default()
 }
 
+pub fn short_date(secs: u64) -> String {
+    let Some(at) = chrono::DateTime::from_timestamp(secs as i64, 0) else {
+        return String::new();
+    };
+    let at = at.with_timezone(&chrono::Local);
+    let today = chrono::Local::now().date_naive();
+    if at.date_naive() == today {
+        at.format("%H:%M").to_string()
+    } else if today.pred_opt() == Some(at.date_naive()) {
+        tr!("вчера").to_owned()
+    } else if (today - at.date_naive()).num_days().abs() < 180 {
+        let months = if crate::i18n::english() {
+            ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+        } else {
+            ["янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"]
+        };
+        format!("{} {}", at.format("%-d"), months[chrono::Datelike::month0(&at) as usize])
+    } else {
+        at.format("%d.%m.%Y").to_string()
+    }
+}
+
 pub fn parse_date(text: &str) -> Option<u64> {
     let text = text.trim();
     for format in [
@@ -1476,6 +1498,12 @@ pub enum Icon {
     Eye,
     EyeOff,
     Swap,
+    Terminal,
+    Unplug,
+    FileAdd,
+    FolderAdd,
+    Upload,
+    Server,
 }
 
 impl Icon {
@@ -1501,6 +1529,12 @@ impl Icon {
             Icon::Eye => tr!("Показать"),
             Icon::Swap => tr!("Поменять местами"),
             Icon::EyeOff => tr!("Скрыть"),
+            Icon::Terminal => tr!("Открыть консоль здесь"),
+            Icon::Unplug => tr!("Отключиться"),
+            Icon::FileAdd => tr!("Новый файл…"),
+            Icon::FolderAdd => tr!("Новая папка…"),
+            Icon::Upload => tr!("Загрузить файлы с компьютера…"),
+            Icon::Server => tr!("Сервер"),
         }
     }
 }
@@ -1516,6 +1550,57 @@ pub fn paint_glyph(painter: &egui::Painter, c: Pos2, icon: Icon, color: Color32)
             line(c + v(5.5, -2.5), c + v(3.0, -5.0));
             line(c + v(5.5, 2.5), c + v(-5.5, 2.5));
             line(c + v(-5.5, 2.5), c + v(-3.0, 5.0));
+        }
+        Icon::Terminal => {
+            let frame = Rect::from_center_size(c, v(13.0, 11.0));
+            painter.rect_stroke(frame, 2.0, Stroke::new(1.2, color), egui::StrokeKind::Inside);
+            line(c + v(-4.0, -2.0), c + v(-1.5, 0.5));
+            line(c + v(-1.5, 0.5), c + v(-4.0, 3.0));
+            line(c + v(0.5, 3.0), c + v(4.0, 3.0));
+        }
+        Icon::Unplug => {
+            let points: Vec<Pos2> = (0..=24)
+                .map(|i| {
+                    let a = -std::f32::consts::FRAC_PI_2 + 0.55 + i as f32 / 24.0 * 5.18;
+                    c + v(a.cos() * 5.5, a.sin() * 5.5 + 0.8)
+                })
+                .collect();
+            painter.add(egui::Shape::line(points, stroke));
+            line(c + v(0.0, -6.0), c + v(0.0, 0.5));
+        }
+        Icon::FileAdd | Icon::Upload => {
+            let page = [c + v(-5.0, -6.0), c + v(1.5, -6.0), c + v(5.0, -2.5), c + v(5.0, 6.0), c + v(-5.0, 6.0), c + v(-5.0, -6.0)];
+            if icon == Icon::FileAdd {
+                painter.add(egui::Shape::line(page.to_vec(), Stroke::new(1.2, color)));
+                line(c + v(-2.5, 2.0), c + v(2.5, 2.0));
+                line(c + v(0.0, -0.5), c + v(0.0, 4.5));
+            } else {
+                line(c + v(0.0, 4.0), c + v(0.0, -5.0));
+                line(c + v(-3.5, -1.5), c + v(0.0, -5.0));
+                line(c + v(0.0, -5.0), c + v(3.5, -1.5));
+                line(c + v(-6.0, 6.0), c + v(6.0, 6.0));
+            }
+        }
+        Icon::FolderAdd => {
+            let outline = vec![
+                c + v(-6.5, -4.5),
+                c + v(-2.0, -4.5),
+                c + v(-0.5, -3.0),
+                c + v(6.5, -3.0),
+                c + v(6.5, 5.0),
+                c + v(-6.5, 5.0),
+                c + v(-6.5, -4.5),
+            ];
+            painter.add(egui::Shape::line(outline, Stroke::new(1.2, color)));
+            line(c + v(-2.5, 1.0), c + v(2.5, 1.0));
+            line(c + v(0.0, -1.5), c + v(0.0, 3.5));
+        }
+        Icon::Server => {
+            for dy in [-3.0, 3.0] {
+                let unit = Rect::from_center_size(c + v(0.0, dy), v(12.0, 5.0));
+                painter.rect_stroke(unit, 1.5, Stroke::new(1.2, color), egui::StrokeKind::Inside);
+                painter.circle_filled(c + v(3.5, dy), 0.9, color);
+            }
         }
         Icon::Up => {
             line(c + v(-d, 2.0), c + v(0.0, -2.5));
