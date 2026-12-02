@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 pub struct Promise {
     stage: Mutex<Stage>,
     signal: Condvar,
+    asked: std::sync::atomic::AtomicBool,
 }
 
 enum Stage {
@@ -18,7 +19,16 @@ impl Promise {
         Arc::new(Self {
             stage: Mutex::new(Stage::Waiting),
             signal: Condvar::new(),
+            asked: Default::default(),
         })
+    }
+
+    pub fn ask(&self) {
+        self.asked.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub fn asked(&self) -> bool {
+        self.asked.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     pub fn fulfil(&self, tops: Vec<PathBuf>) {
@@ -44,6 +54,7 @@ impl Promise {
 
     #[cfg_attr(not(any(target_os = "windows", target_os = "macos")), allow(dead_code))]
     fn wait(&self) -> Option<Vec<PathBuf>> {
+        self.ask();
         let until = Instant::now() + Duration::from_secs(30 * 60);
         let mut stage = self.stage.lock().unwrap_or_else(|e| e.into_inner());
         loop {
@@ -188,6 +199,7 @@ impl Virtual {
     fn listed(&self) -> windows::core::Result<std::sync::MutexGuard<'_, Option<Vec<Entry>>>> {
         let mut listed = self.listed.lock().unwrap_or_else(|e| e.into_inner());
         if listed.is_none() {
+            self.promise.ask();
             let tops = if std::thread::current().id() == self.owner {
                 self.promise.ready()
             } else {
@@ -407,6 +419,7 @@ impl IDataObjectAsyncCapability_Impl for Virtual {
     }
 
     fn StartOperation(&self, _pbcreserved: Option<&IBindCtx>) -> windows::core::Result<()> {
+        self.promise.ask();
         self.working
             .store(true, std::sync::atomic::Ordering::SeqCst);
         Ok(())
@@ -730,7 +743,9 @@ mod tests {
             let promise = promise.clone();
             std::thread::spawn(move || promise.wait())
         };
+        assert!(!Promise::new().asked());
         std::thread::sleep(Duration::from_millis(50));
+        assert!(promise.asked());
         assert!(promise.ready().is_none());
         promise.fulfil(vec![PathBuf::from("a")]);
         assert_eq!(waiter.join().unwrap(), Some(vec![PathBuf::from("a")]));

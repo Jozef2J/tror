@@ -12,6 +12,7 @@ impl RemotePanel {
         let dropped = self.drag_done.lock().unwrap_or_else(|e| e.into_inner()).take();
         match dropped {
             Some(true) => {
+                self.fetch_drag_out();
                 if let Some(batch) = self.batch.as_mut().filter(|b| b.drag) {
                     batch.drag = false;
                     batch.target = tr!("в выбранную папку").to_owned();

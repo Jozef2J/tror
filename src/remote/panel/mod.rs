@@ -253,6 +253,7 @@ pub struct RemotePanel {
     compare: HashSet<String>,
     batch: Option<Batch>,
     out_drag: Option<(PathBuf, Vec<PathBuf>)>,
+    out_items: Vec<(String, bool)>,
     promise: Option<std::sync::Arc<crate::system::promise::Promise>>,
     pub drag_done: std::sync::Arc<std::sync::Mutex<Option<bool>>>,
     notice: Option<String>,
@@ -342,6 +343,7 @@ impl RemotePanel {
             save_to: HashMap::new(),
             batch: None,
             out_drag: None,
+            out_items: Vec::new(),
             promise: None,
             drag_done: Default::default(),
             notice: None,
@@ -435,6 +437,9 @@ impl RemotePanel {
     pub fn feed_promise(&mut self) {
         if self.promise.is_none() {
             return;
+        }
+        if self.promise.as_ref().is_some_and(|p| p.asked()) {
+            self.fetch_drag_out();
         }
         if let Some(paths) = self.drag_out_ready()
             && let Some(promise) = self.promise.take()
@@ -564,12 +569,7 @@ impl RemotePanel {
             .iter()
             .map(|(path, _)| temp.join(remote::file_name(path)))
             .collect();
-        self.download_into(items, &temp);
-        if let Some(batch) = &mut self.batch {
-            batch.drag = true;
-            batch.folder = None;
-            batch.target = tr!("для перетаскивания").to_owned();
-        }
+        self.out_items = items;
         *self.drag_done.lock().unwrap_or_else(|e| e.into_inner()) = None;
         self.out_drag = Some((temp, tops));
         let promise = crate::system::promise::Promise::new();
@@ -577,7 +577,24 @@ impl RemotePanel {
         Some(promise)
     }
 
+    pub fn fetch_drag_out(&mut self) {
+        let Some((temp, _)) = self.out_drag.clone() else {
+            return;
+        };
+        let items = std::mem::take(&mut self.out_items);
+        if items.is_empty() {
+            return;
+        }
+        self.download_into(items, &temp);
+        if let Some(batch) = &mut self.batch {
+            batch.drag = true;
+            batch.folder = None;
+            batch.target = tr!("для перетаскивания").to_owned();
+        }
+    }
+
     pub fn abandon_drag_out(&mut self) {
+        self.out_items.clear();
         if let Some(promise) = self.promise.take() {
             promise.fail();
         }
@@ -592,7 +609,8 @@ impl RemotePanel {
 
     pub fn drag_out_ready(&self) -> Option<Vec<PathBuf>> {
         let (temp, tops) = self.out_drag.as_ref()?;
-        let busy = self.save_to.values().any(|p| p.starts_with(temp))
+        let busy = !self.out_items.is_empty()
+            || self.save_to.values().any(|p| p.starts_with(temp))
             || self
                 .walks
                 .values()
@@ -1872,5 +1890,47 @@ mod tests {
         assert!(panel.failed.is_empty());
         assert_eq!(std::fs::read_to_string(out.join("locked.txt")).unwrap(), "lll\n");
         std::fs::remove_dir_all(out).ok();
+    }
+
+    #[test]
+    #[ignore]
+    fn live_drag_out_downloads_only_when_asked() {
+        let ctx = egui::Context::default();
+        let mut panel = RemotePanel::new(8);
+        panel.store = Store::default();
+        panel.store.profiles.push(Profile {
+            name: "t".into(),
+            protocol: remote::Protocol::Sftp,
+            host: "127.0.0.1".into(),
+            port: 2222,
+            user: "sftpu".into(),
+            password: "pw".into(),
+            ..Profile::new("t".into())
+        });
+        panel.selected = 0;
+        panel.connect(&ctx);
+        wait(&mut panel, |p| p.connected && p.pending == 0);
+        let item = vec![("/home/sftpu/www/q/a.txt".to_owned(), false)];
+        panel.prepare_drag_out(item.clone()).unwrap();
+        for _ in 0..10 {
+            panel.feed_promise();
+            panel.poll();
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        }
+        assert!(panel.transfers.is_empty() && panel.running.is_none());
+        assert!(panel.batch.is_none());
+        panel.abandon_drag_out();
+        assert!(panel.out_drag.is_none());
+        let promise = panel.prepare_drag_out(item).unwrap();
+        promise.ask();
+        let tops = panel.out_drag.clone().unwrap().1;
+        let start = std::time::Instant::now();
+        while panel.promise.is_some() {
+            assert!(start.elapsed().as_secs() < 20, "timeout");
+            panel.feed_promise();
+            panel.poll();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(std::fs::read_to_string(&tops[0]).unwrap(), "aaa\n");
     }
 }
