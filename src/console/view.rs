@@ -358,7 +358,11 @@ impl ConsolePanel {
                 } else {
                     format!("{user}@")
                 };
-                format!("{} · {at}{}", p.protocol.label(), p.address())
+                if p.host.trim().is_empty() {
+                    format!("{} · {}", p.protocol.label(), session.title())
+                } else {
+                    format!("{} · {at}{}", p.protocol.label(), p.address())
+                }
             }
         };
         let (cols, rows) = session.screen.size();
@@ -389,7 +393,12 @@ impl ConsolePanel {
         status: &str,
         id: u64,
     ) -> bool {
-        let width = (body.width() - 16.0).clamp(120.0, 420.0);
+        let label = tr!("Переподключить");
+        let font = egui::TextStyle::Button.resolve(ui.style());
+        let label_w = ui.fonts_mut(|f| f.layout_no_wrap(label.to_owned(), font, pal.text).size().x)
+            + 2.0 * ui.spacing().button_padding.x
+            + 8.0;
+        let width = (body.width() - 16.0).clamp(label_w + 80.0, 520.0);
         let rect = Rect::from_min_size(
             egui::pos2(body.left() + 8.0, body.bottom() - 40.0),
             egui::vec2(width, 32.0),
@@ -408,8 +417,8 @@ impl ConsolePanel {
             pal.warn,
         );
         let button = Rect::from_min_size(
-            egui::pos2(rect.right() - 128.0, rect.top() + 4.0),
-            egui::vec2(122.0, 24.0),
+            egui::pos2(rect.right() - label_w - 6.0, rect.top() + 4.0),
+            egui::vec2(label_w, 24.0),
         );
         let text = if status.is_empty() {
             tr!("Соединение закрыто").to_owned()
@@ -420,18 +429,29 @@ impl ConsolePanel {
                 .map(|c| c.to_uppercase().chain(chars).collect())
                 .unwrap_or_default()
         };
-        ui.painter()
-            .with_clip_rect(Rect::from_min_max(
-                rect.min,
-                egui::pos2(button.left() - 6.0, rect.bottom()),
-            ))
-            .text(
-                egui::pos2(rect.left() + 30.0, rect.center().y),
-                egui::Align2::LEFT_CENTER,
-                &text,
-                FontId::proportional(12.5),
-                pal.text,
-            );
+        let room = (button.left() - 8.0 - (rect.left() + 30.0)).max(20.0);
+        let mut job = egui::text::LayoutJob::simple_singleline(
+            text.clone(),
+            FontId::proportional(12.5),
+            pal.text,
+        );
+        job.wrap = egui::text::TextWrapping::truncate_at_width(room);
+        let galley = ui.fonts_mut(|f| f.layout_job(job));
+        let elided = galley.elided;
+        ui.painter().galley(
+            egui::pos2(rect.left() + 30.0, rect.center().y - galley.size().y / 2.0),
+            galley,
+            pal.text,
+        );
+        if elided {
+            let note = Rect::from_min_max(rect.min, egui::pos2(button.left() - 6.0, rect.bottom()));
+            ui.interact(
+                note,
+                egui::Id::unique(("tror_term_lost_text", id)),
+                Sense::hover(),
+            )
+            .on_hover_text(&text);
+        }
         let mut slot = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(button)
@@ -439,7 +459,7 @@ impl ConsolePanel {
         );
         slot.add_sized(
             button.size(),
-            crate::widgets::primary(tr!("Переподключить"), pal),
+            crate::widgets::primary(label, pal).wrap_mode(egui::TextWrapMode::Extend),
         )
         .clicked()
     }
