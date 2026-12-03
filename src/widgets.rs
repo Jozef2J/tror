@@ -441,6 +441,15 @@ pub fn date_label(secs: u64) -> String {
         .unwrap_or_default()
 }
 
+pub fn select_all(ui: &Ui, id: egui::Id, text: &str) {
+    let mut state = egui::text_edit::TextEditState::load(ui.ctx(), id).unwrap_or_default();
+    state.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+        egui::text::CCursor::new(0),
+        egui::text::CCursor::new(text.chars().count()),
+    )));
+    state.store(ui.ctx(), id);
+}
+
 pub fn short_date(secs: u64) -> String {
     let Some(at) = chrono::DateTime::from_timestamp(secs as i64, 0) else {
         return String::new();

@@ -586,8 +586,14 @@ impl TabViewer for TrorApp {
             }
             Pane::Diff => {
                 app.diff.configure(app.settings.diff_ignore_ws, app.settings.diff_context);
-                if let Some((id, line)) = app.diff.ui(ui, &pal, &app.docs, dark, font_size) {
-                    actions.push(Action::Goto(id, line));
+                match app.diff.ui(ui, &pal, &app.docs, dark, font_size) {
+                    Some(crate::text::diff::DiffAction::Open(id, line)) => actions.push(Action::Goto(id, line)),
+                    Some(crate::text::diff::DiffAction::Replace(id, range, lines)) => {
+                        if let Some(doc) = app.docs.iter_mut().find(|d| d.id == id) {
+                            crate::text::diff::splice(doc, range, &lines);
+                        }
+                    }
+                    None => {}
                 }
             }
             Pane::Db => {

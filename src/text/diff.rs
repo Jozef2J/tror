@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, Align2, ComboBox, FontId, Rect, RichText, ScrollArea, Sense, Ui};
 use similar::{Algorithm, DiffOp};
 
-use crate::text::document::Document;
+use crate::text::document::{Document, EditKind};
 use crate::theme::Palette;
 
 const MAX_BYTES: usize = 32 * 1024 * 1024;
@@ -53,6 +53,39 @@ pub struct DiffPanel {
     centered: bool,
     loose: bool,
     context: usize,
+    edit: Option<(usize, u32, String, bool)>,
+    hover_hunk: Option<usize>,
+}
+
+pub enum DiffAction {
+    Open(u64, usize),
+    Replace(u64, Range<usize>, Vec<String>),
+}
+
+pub fn splice(doc: &mut Document, range: Range<usize>, new: &[String]) {
+    let count = lines(doc).len();
+    let rope = doc.rope();
+    let total = rope.len_chars();
+    let char_of = |l: usize| if l >= rope.len_lines() { total } else { rope.line_to_char(l) };
+    let content_end = if count == 0 { 0 } else { char_of(count - 1) + doc.line_len(count - 1) };
+    let start_line = range.start.min(count);
+    let (span, text) = if range.end < count {
+        let text: String = new.iter().map(|l| format!("{l}\n")).collect();
+        (char_of(start_line)..char_of(range.end), text)
+    } else if new.is_empty() {
+        let start = if start_line == 0 { 0 } else { char_of(start_line) - 1 };
+        (start..content_end, String::new())
+    } else if start_line < count {
+        (char_of(start_line)..content_end, new.join("\n"))
+    } else if count == 0 {
+        (0..content_end, new.join("\n"))
+    } else {
+        (content_end..content_end, format!("\n{}", new.join("\n")))
+    };
+    if span.is_empty() && text.is_empty() {
+        return;
+    }
+    doc.replace(span, &text, EditKind::Other);
 }
 
 fn collapse(rows: &[Row], only: bool, opened: &std::collections::HashSet<usize>, context: usize) -> Vec<Item> {
@@ -247,6 +280,7 @@ impl DiffPanel {
         if self.key == Some(key) {
             return;
         }
+        let same_pair = self.key.is_some_and(|k| k[0] == a.id && k[2] == b.id);
         self.key = Some(key);
         self.rows.clear();
         self.items.clear();
@@ -279,11 +313,17 @@ impl DiffPanel {
         if self.hunks.is_empty() {
             self.note = tr!("Различий нет").into();
         }
+        self.inline.clear();
+        if same_pair {
+            self.at = self.at.min(self.hunks.len().saturating_sub(1));
+            self.items = collapse(&self.rows, self.only, &self.opened, self.context);
+            return;
+        }
+        self.edit = None;
         self.at = 0;
         self.opened.clear();
         self.items = collapse(&self.rows, self.only, &self.opened, self.context);
         self.jump = self.hunks.first().map(|&row| self.place(row));
-        self.inline.clear();
     }
 
     fn place(&self, row: usize) -> usize {
@@ -294,6 +334,40 @@ impl DiffPanel {
                 Item::Gap(start, len) => start + len > row,
             })
             .unwrap_or(0)
+    }
+
+    fn hunk_of(&self, row: usize) -> Option<usize> {
+        if self.rows.get(row)?.kind == Kind::Same {
+            return None;
+        }
+        let at = self.hunks.partition_point(|&start| start <= row);
+        at.checked_sub(1).map(|i| self.hunks[i])
+    }
+
+    fn transfer(&self, start: usize, to: usize) -> Option<DiffAction> {
+        let from = 1 - to;
+        let end = (start..self.rows.len())
+            .find(|&r| self.rows[r].kind == Kind::Same)
+            .unwrap_or(self.rows.len());
+        let side = |row: &Row, s: usize| if s == 0 { row.left } else { row.right };
+        let source: Vec<String> = self.rows[start..end]
+            .iter()
+            .filter_map(|r| side(r, from))
+            .map(|l| self.texts[from][l as usize].clone())
+            .collect();
+        let target: Vec<u32> = self.rows[start..end].iter().filter_map(|r| side(r, to)).collect();
+        let range = match (target.first(), target.last()) {
+            (Some(&a), Some(&b)) => a as usize..b as usize + 1,
+            _ => {
+                let at = self.rows[end..]
+                    .iter()
+                    .find_map(|r| side(r, to))
+                    .map_or(self.texts[to].len(), |l| l as usize);
+                at..at
+            }
+        };
+        let id = if to == 0 { self.left } else { self.right }?;
+        Some(DiffAction::Replace(id, range, source))
     }
 
     fn regroup(&mut self) {
@@ -435,9 +509,11 @@ impl DiffPanel {
         docs: &[Document],
         dark: bool,
         font_size: f32,
-    ) -> Option<(u64, usize)> {
+    ) -> Option<DiffAction> {
         self.refresh(docs);
-        let mut open = None;
+        let mut action = None;
+        let mut finish: Option<bool> = None;
+        let mut hovered = None;
         ui.add_space(6.0);
         self.toolbar(ui, pal, docs);
         ui.add_space(6.0);
@@ -524,7 +600,11 @@ impl DiffPanel {
                 let (rect, response) =
                     ui.allocate_exact_size(egui::vec2(ui.available_width(), row_h), Sense::click());
                 let (left, right) = rect.split_left_right_at_fraction(0.5);
-                let painter = ui.painter();
+                let hunk = self.hunk_of(row);
+                if hunk.is_some() && ui.rect_contains_pointer(rect) {
+                    hovered = hunk;
+                }
+                let painter = ui.painter().clone();
                 for (side, half, line) in [(0, left, row_data.left), (1, right, row_data.right)] {
                     let fill = match (row_data.kind, side, line) {
                         (Kind::Same, _, _) => None,
@@ -549,6 +629,27 @@ impl DiffPanel {
                         egui::pos2(half.left() + gutter, half.top()),
                         half.right_bottom(),
                     );
+                    if let Some((edit_side, edit_line, buffer, fresh)) = &mut self.edit
+                        && *edit_side == side
+                        && *edit_line == line
+                    {
+                        painter.rect_filled(text_rect, 0.0, pal.surface);
+                        let mut slot = ui.new_child(egui::UiBuilder::new().max_rect(text_rect));
+                        let field = slot.add(
+                            egui::TextEdit::singleline(buffer)
+                                .font(font.clone())
+                                .frame(egui::Frame::NONE)
+                                .margin(egui::Margin::ZERO)
+                                .desired_width(text_rect.width()),
+                        );
+                        if std::mem::take(fresh) {
+                            field.request_focus();
+                        }
+                        if field.lost_focus() {
+                            finish = Some(!ui.input(|i| i.key_pressed(egui::Key::Escape)));
+                        }
+                        continue;
+                    }
                     let room = (text_rect.width() / char_w) as usize + 2;
                     if let Some(ranges) = self.inline.get(&row) {
                         let strong = if side == 0 { red_strong } else { green_strong };
@@ -583,27 +684,80 @@ impl DiffPanel {
                     [left.right_top(), left.right_bottom()],
                     egui::Stroke::new(1.0, pal.border),
                 );
+                if hunk == Some(row) && self.hover_hunk == Some(row) {
+                    for (to, glyph, tip) in [
+                        (0, "←", tr!("Перенести этот блок в левый файл")),
+                        (1, "→", tr!("Перенести этот блок в правый файл")),
+                    ] {
+                        let x = if to == 0 { left.right() - 11.0 } else { left.right() + 11.0 };
+                        let spot = Rect::from_center_size(egui::pos2(x, rect.center().y), egui::vec2(20.0, row_h - 2.0));
+                        let button = ui.interact(spot, response.id.with(to), Sense::click());
+                        let lit = button.hovered();
+                        painter.rect_filled(spot, 4.0, if lit { pal.accent } else { pal.surface_hover });
+                        painter.text(
+                            spot.center(),
+                            Align2::CENTER_CENTER,
+                            glyph,
+                            FontId::proportional(font_size - 1.0),
+                            if lit { pal.base } else { pal.text },
+                        );
+                        if button.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked() {
+                            action = self.transfer(row, to);
+                        }
+                    }
+                }
                 if response.double_clicked()
                     && let Some(pos) = response.interact_pointer_pos()
                 {
-                    let (id, line) = if pos.x < left.right() {
-                        (self.left, row_data.left.or(row_data.right))
-                    } else {
-                        (self.right, row_data.right.or(row_data.left))
-                    };
-                    if let (Some(id), Some(line)) = (id, line) {
-                        open = Some((id, line as usize + 1));
+                    let side = usize::from(pos.x >= left.right());
+                    let line = if side == 0 { row_data.left } else { row_data.right };
+                    if let Some(line) = line {
+                        self.edit = Some((side, line, self.texts[side][line as usize].clone(), true));
                     }
                 }
+                response.context_menu(|ui| {
+                    if let Some(start) = hunk {
+                        if ui.button(tr!("Перенести блок в левый файл")).clicked() {
+                            action = self.transfer(start, 0);
+                            ui.close();
+                        }
+                        if ui.button(tr!("Перенести блок в правый файл")).clicked() {
+                            action = self.transfer(start, 1);
+                            ui.close();
+                        }
+                        ui.separator();
+                    }
+                    for (id, line, label) in [
+                        (self.left, row_data.left.or(row_data.right), tr!("Открыть левый файл на этой строке")),
+                        (self.right, row_data.right.or(row_data.left), tr!("Открыть правый файл на этой строке")),
+                    ] {
+                        if let (Some(id), Some(line)) = (id, line)
+                            && ui.button(label).clicked()
+                        {
+                            action = Some(DiffAction::Open(id, line as usize + 1));
+                            ui.close();
+                        }
+                    }
+                });
             }
         });
         if let Some(start) = expand {
             self.opened.insert(start);
             self.regroup();
         }
+        self.hover_hunk = hovered;
+        if let Some(save) = finish
+            && let Some((side, line, buffer, _)) = self.edit.take()
+            && save
+            && self.texts[side].get(line as usize) != Some(&buffer)
+            && let Some(id) = if side == 0 { self.left } else { self.right }
+        {
+            let line = line as usize;
+            action = Some(DiffAction::Replace(id, line..line + 1, vec![buffer]));
+        }
         self.ruler(ui, pal, ruler, row_h, output.state.clamped_offset().y, output.inner_rect.height());
         ui.advance_cursor_after_rect(full);
-        open
+        action
     }
 }
 
@@ -682,6 +836,60 @@ mod tests {
         opened.insert(0);
         assert_eq!(collapse(&rows, true, &opened, 3).len(), 17 + 7 + 1);
         assert_eq!(collapse(&rows, false, &opened, 3).len(), 40);
+    }
+
+    #[test]
+    fn splice_replaces_inserts_and_removes_lines() {
+        let cases: [(&str, Range<usize>, &[&str], &str); 9] = [
+            ("a\nb\nc\n", 1..2, &["B"], "a\nB\nc\n"),
+            ("a\nb\nc\n", 1..1, &["x"], "a\nx\nb\nc\n"),
+            ("a\nb\nc\n", 1..2, &[], "a\nc\n"),
+            ("a\nb\nc\n", 2..3, &[], "a\nb\n"),
+            ("a\nb\nc", 3..3, &["d"], "a\nb\nc\nd"),
+            ("a\nb\nc\n", 3..3, &["d", "e"], "a\nb\nc\nd\ne\n"),
+            ("a\nb\nc\n", 2..3, &["C"], "a\nb\nC\n"),
+            ("a\nb\nc\n", 0..3, &[], "\n"),
+            ("", 0..0, &["x"], "x"),
+        ];
+        for (before, range, new, after) in cases {
+            let mut doc = Document::from_text(before);
+            let new: Vec<String> = new.iter().map(|s| s.to_string()).collect();
+            splice(&mut doc, range.clone(), &new);
+            assert_eq!(String::from(&doc.rope), after, "{before:?} {range:?} {new:?}");
+        }
+    }
+
+    #[test]
+    fn blocks_move_to_the_other_side() {
+        let mut right = Document::from_text("a\nX\nc\nd\n");
+        right.id = 2;
+        let mut docs = vec![Document::from_text("a\nb\nc\n"), right];
+        let mut panel = DiffPanel::default();
+        panel.show_pair(1, 2);
+        panel.refresh(&docs);
+        assert_eq!(panel.hunks.len(), 2);
+        while let Some(&start) = panel.hunks.first() {
+            let Some(DiffAction::Replace(id, range, lines)) = panel.transfer(start, 0) else {
+                panic!("no action");
+            };
+            assert_eq!(id, 1);
+            splice(&mut docs[0], range, &lines);
+            panel.refresh(&docs);
+        }
+        assert_eq!(String::from(&docs[0].rope), "a\nX\nc\nd\n");
+        docs[0].set_text("a\nc\n");
+        panel.refresh(&docs);
+        let Some(DiffAction::Replace(id, range, lines)) = panel.transfer(panel.hunks[0], 1) else {
+            panic!("no action");
+        };
+        assert_eq!((id, range.clone()), (2, 1..2));
+        splice(&mut docs[1], range, &lines);
+        panel.refresh(&docs);
+        let Some(DiffAction::Replace(_, range, lines)) = panel.transfer(panel.hunks[0], 1) else {
+            panic!("no action");
+        };
+        splice(&mut docs[1], range, &lines);
+        assert_eq!(String::from(&docs[1].rope), "a\nc\n");
     }
 
     #[test]

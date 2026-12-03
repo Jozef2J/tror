@@ -238,7 +238,7 @@ pub struct Screen {
     parser: vt100::Parser,
     size: (u16, u16),
     wheel: f32,
-    select: Option<((u16, u16), (u16, u16))>,
+    select: Option<((i64, u16), (i64, u16))>,
     wanted: Option<((u16, u16), f64)>,
     pub grab_focus: bool,
     pub focused: bool,
@@ -279,6 +279,18 @@ impl Screen {
     }
 
     pub fn process(&mut self, bytes: &[u8]) -> Vec<u8> {
+        let before = self.parser.screen().scrollback_len();
+        let reply = self.feed(bytes);
+        let grown = self.parser.screen().scrollback_len().saturating_sub(before) as i64;
+        if grown > 0
+            && let Some(((r0, c0), (r1, c1))) = self.select
+        {
+            self.select = Some(((r0 - grown, c0), (r1 - grown, c1)));
+        }
+        reply
+    }
+
+    fn feed(&mut self, bytes: &[u8]) -> Vec<u8> {
         let done = self.tail.len();
         let mut seen = std::mem::take(&mut self.tail);
         seen.extend_from_slice(bytes);
@@ -343,7 +355,7 @@ impl Screen {
         true
     }
 
-    fn selection(&self) -> Option<((u16, u16), (u16, u16))> {
+    fn selection(&self) -> Option<((i64, u16), (i64, u16))> {
         let (a, b) = self.select?;
         let (start, end) = if a <= b { (a, b) } else { (b, a) };
         (start != end).then_some((start, end))
@@ -353,11 +365,25 @@ impl Screen {
         self.selection().is_some()
     }
 
-    pub fn selected_text(&self) -> Option<String> {
+    pub fn selected_text(&mut self) -> Option<String> {
         let ((r0, c0), (r1, c1)) = self.selection()?;
-        let text = self.parser.screen().contents_between(r0, c0, r1, c1);
-        let lines: Vec<&str> = text.lines().map(str::trim_end).collect();
-        Some(lines.join("\n"))
+        let cols = self.size.0;
+        let screen = self.parser.screen_mut();
+        let saved = screen.scrollback();
+        let mut text = String::new();
+        for line in r0..=r1 {
+            let back = (-line).max(0) as usize;
+            screen.set_scrollback(back);
+            let row = (line + screen.scrollback() as i64).max(0) as u16;
+            let from = if line == r0 { c0 } else { 0 };
+            let to = if line == r1 { c1 } else { cols };
+            text.push_str(screen.contents_between(row, from, row, to).trim_end());
+            if line < r1 && !screen.row_wrapped(row) {
+                text.push('\n');
+            }
+        }
+        screen.set_scrollback(saved);
+        Some(text)
     }
 
     #[cfg(test)]
@@ -387,6 +413,7 @@ impl Screen {
         if response.clicked() || response.drag_started() || std::mem::take(&mut self.grab_focus) {
             ui.memory_mut(|m| m.request_focus(id));
         }
+        let back = self.parser.screen().scrollback() as i64;
         let cell_at = |pos: egui::Pos2| {
             let row = ((pos.y - area.top()) / row_h)
                 .floor()
@@ -394,8 +421,26 @@ impl Screen {
             let col = ((pos.x - area.left()) / char_w)
                 .round()
                 .clamp(0.0, cols as f32);
-            (row as u16, col as u16)
+            (row as i64 - back, col as u16)
         };
+        if response.dragged_by(egui::PointerButton::Primary)
+            && self.select.is_some()
+            && let Some(pos) = response.interact_pointer_pos()
+        {
+            let step = if pos.y < area.top() {
+                1
+            } else if pos.y > area.bottom() {
+                -1
+            } else {
+                0
+            };
+            if step != 0 {
+                let screen = self.parser.screen_mut();
+                let target = (screen.scrollback() as isize + step).max(0) as usize;
+                screen.set_scrollback(target);
+                ui.ctx().request_repaint();
+            }
+        }
         if response.drag_started_by(egui::PointerButton::Primary)
             && let Some(pos) = ui.input(|i| i.pointer.press_origin())
         {
@@ -407,7 +452,8 @@ impl Screen {
         } else if response.double_clicked()
             && let Some(pos) = response.interact_pointer_pos()
         {
-            let (row, col) = cell_at(pos);
+            let (line, col) = cell_at(pos);
+            let row = (line + back) as u16;
             let screen = self.parser.screen();
             let word = |col: u16| {
                 screen.cell(row, col).is_some_and(|cell| {
@@ -423,7 +469,7 @@ impl Screen {
             while to < cols && word(to) {
                 to += 1;
             }
-            self.select = Some(((row, from), (row, to)));
+            self.select = Some(((line, from), (line, to)));
         } else if response.clicked() {
             self.select = None;
         }
@@ -499,10 +545,10 @@ impl Screen {
                 let screen = self.parser.screen_mut();
                 let target = (screen.scrollback() as isize + lines).max(0) as usize;
                 screen.set_scrollback(target);
-                self.select = None;
             }
         }
         let selection = self.selection();
+        let back = self.parser.screen().scrollback() as i64;
 
         let screen = self.parser.screen();
         let painter = ui.painter_at(rect);
@@ -516,12 +562,13 @@ impl Screen {
             format
         };
         for row in 0..rows {
+            let line = row as i64 - back;
             if let Some(((r0, c0), (r1, c1))) = selection
-                && row >= r0
-                && row <= r1
+                && line >= r0
+                && line <= r1
             {
-                let from = if row == r0 { c0 } else { 0 };
-                let to = if row == r1 { c1 } else { cols };
+                let from = if line == r0 { c0 } else { 0 };
+                let to = if line == r1 { c1 } else { cols };
                 painter.rect_filled(
                     Rect::from_min_max(
                         egui::pos2(
@@ -703,6 +750,23 @@ impl Screen {
 mod tests {
     use super::*;
     use crate::theme::{SCHEMES, colors};
+
+    #[test]
+    fn selection_survives_scrolling_and_new_output() {
+        let mut t = Screen::new();
+        t.resize(20, 4);
+        for n in 0..30 {
+            t.process(format!("line {n}\r\n").as_bytes());
+        }
+        t.select = Some(((-5, 0), (-3, 20)));
+        assert_eq!(t.selected_text().unwrap(), "line 22\nline 23\nline 24");
+        t.parser.screen_mut().set_scrollback(10);
+        assert_eq!(t.selected_text().unwrap(), "line 22\nline 23\nline 24");
+        assert_eq!(t.parser.screen().scrollback(), 10);
+        t.parser.screen_mut().set_scrollback(0);
+        t.process(b"line 30\r\nline 31\r\n");
+        assert_eq!(t.selected_text().unwrap(), "line 22\nline 23\nline 24");
+    }
 
     #[test]
     fn answers_cursor_and_device_queries() {

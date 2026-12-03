@@ -410,7 +410,11 @@ pub fn notes(text: &str, english: bool) -> Vec<(bool, String)> {
             open = false;
             continue;
         }
-        if let Some(item) = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")) {
+        if let Some(item) = line
+            .strip_prefix("- ")
+            .or_else(|| line.strip_prefix("* "))
+            .or_else(|| line.strip_prefix("• "))
+        {
             out.push((true, item.trim().to_owned()));
             open = true;
         } else if open && let Some(last) = out.last_mut() {

@@ -45,6 +45,26 @@ pub struct Decoded {
     pub eol: Eol,
 }
 
+const MAX_INFLATED: u64 = 256 * 1024 * 1024;
+
+pub fn inflate(bytes: Vec<u8>) -> Result<(Vec<u8>, bool), String> {
+    if !bytes.starts_with(&[0x1f, 0x8b]) {
+        return Ok((bytes, false));
+    }
+    let mut out = Vec::new();
+    let reader = flate2::read::MultiGzDecoder::new(bytes.as_slice());
+    if std::io::Read::read_to_end(&mut std::io::Read::take(reader, MAX_INFLATED + 1), &mut out).is_err() {
+        return Ok((bytes, false));
+    }
+    if out.len() as u64 > MAX_INFLATED {
+        return Err(tr!("распакованный файл больше 256 МБ").into());
+    }
+    if out.get(257..262) == Some(b"ustar") {
+        return Err(tr!("это архив tar.gz — распакуйте его, чтобы открыть файлы").into());
+    }
+    Ok((out, true))
+}
+
 pub fn decode(bytes: Vec<u8>, forced: Option<&'static Encoding>) -> Result<Decoded, String> {
     let (hint, bom_len) = match (forced, Encoding::for_bom(&bytes)) {
         (Some(enc), Some((bom_enc, len))) if enc == bom_enc => (Some(enc), len),
@@ -232,6 +252,7 @@ pub struct Document {
     pub rope: Rope,
     pub encoding: &'static Encoding,
     pub bom: bool,
+    pub gzip: bool,
     pub eol: Eol,
     pub syntax: String,
     pub hl: Highlighter,
@@ -294,6 +315,7 @@ impl Document {
             rope: Rope::new(),
             encoding: UTF_8,
             bom: false,
+            gzip: false,
             eol: Eol::native(),
             syntax: "Plain Text".into(),
             hl: Highlighter::default(),
@@ -333,8 +355,10 @@ impl Document {
 
     pub fn open(id: u64, path: &Path) -> Result<Self, String> {
         let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+        let (bytes, gzip) = inflate(bytes)?;
         let decoded = decode(bytes, None)?;
         let mut doc = Self::empty(id, 0);
+        doc.gzip = gzip;
         doc.path = Some(path.to_path_buf());
         doc.apply_decoded(decoded);
         Ok(doc)
@@ -342,8 +366,10 @@ impl Document {
 
     pub fn open_remote(id: u64, profile: &str, path: &str, bytes: Vec<u8>) -> Result<Self, String> {
         let hash = content_hash(&bytes);
+        let (bytes, gzip) = inflate(bytes)?;
         let decoded = decode(bytes, None)?;
         let mut doc = Self::empty(id, 0);
+        doc.gzip = gzip;
         doc.server_hash = Some(hash);
         doc.remote = Some((profile.to_owned(), path.to_owned()));
         doc.apply_decoded(decoded);
@@ -351,7 +377,15 @@ impl Document {
     }
 
     pub fn encoded(&self) -> Vec<u8> {
-        encode(&String::from(&self.rope), self.encoding, self.bom, self.eol)
+        let bytes = encode(&String::from(&self.rope), self.encoding, self.bom, self.eol);
+        if !self.gzip {
+            return bytes;
+        }
+        let mut out = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        std::io::Write::write_all(&mut out, &bytes)
+            .ok()
+            .and_then(|_| out.finish().ok())
+            .unwrap_or(bytes)
     }
 
     pub fn mark_saved(&mut self, version: u64) {
@@ -466,7 +500,7 @@ impl Document {
         self.bump();
     }
 
-    fn apply_decoded(&mut self, d: Decoded) {
+    pub(super) fn apply_decoded(&mut self, d: Decoded) {
         self.load_text(&d.text);
         self.encoding = d.encoding;
         self.bom = d.bom;
@@ -481,17 +515,6 @@ impl Document {
             (None, Some(path)) => Some(path.display().to_string()),
             (None, None) => None,
         }
-    }
-
-    pub fn reopen_as(&mut self, encoding: &'static Encoding) -> Result<(), String> {
-        let path = self
-            .path
-            .clone()
-            .ok_or(tr!("файл не сохранён на этом компьютере"))?;
-        let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
-        let decoded = decode(bytes, Some(encoding))?;
-        self.apply_decoded(decoded);
-        Ok(())
     }
 
     pub fn save(&mut self) -> Result<(), String> {

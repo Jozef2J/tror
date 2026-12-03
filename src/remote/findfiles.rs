@@ -583,6 +583,7 @@ impl FindFiles {
                 .add(form_field(&mut self.query, tr!("текст или выражение")).desired_width(width));
             if std::mem::take(&mut self.focus) {
                 query.request_focus();
+                crate::widgets::select_all(ui, query.id, &self.query);
             }
             go |= query.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             if crate::widgets::icon_button(ui, pal, crate::widgets::Icon::Close)

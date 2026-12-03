@@ -105,7 +105,7 @@ impl TrorApp {
                     }
                 }
                 PanelEvent::Console(profile) => {
-                    self.console.open(*profile, ctx);
+                    self.console.open_here(*profile, ctx);
                     self.settings.show(&mut self.dock, Pane::Console);
                 }
                 PanelEvent::Listed {

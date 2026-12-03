@@ -2,9 +2,22 @@ use std::path::PathBuf;
 
 use encoding_rs::Encoding;
 
-use crate::text::document::{Document, Eol, content_hash};
+use crate::text::document::{Document, Eol, content_hash, decode, inflate};
 
 impl Document {
+    pub fn reopen_as(&mut self, encoding: &'static Encoding) -> Result<(), String> {
+        let path = self
+            .path
+            .clone()
+            .ok_or(tr!("файл не сохранён на этом компьютере"))?;
+        let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
+        let (bytes, gzip) = inflate(bytes)?;
+        self.gzip = gzip;
+        let decoded = decode(bytes, Some(encoding))?;
+        self.apply_decoded(decoded);
+        Ok(())
+    }
+
     pub fn recovered(
         id: u64,
         untitled: u32,
@@ -153,5 +166,38 @@ impl Document {
 
     pub fn pin_if_listed(&mut self, pinned: &[PathBuf]) {
         self.pinned = self.path.as_ref().is_some_and(|p| pinned.contains(p));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::text::document::EditKind;
+
+    #[test]
+    fn gzip_files_open_as_text_and_save_compressed() {
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        std::io::Write::write_all(&mut gz, b"GET / 200\nGET /a 404\n").unwrap();
+        let bytes = gz.finish().unwrap();
+        let path = std::env::temp_dir().join(format!("tror-gz-{}.log.2.gz", std::process::id()));
+        std::fs::write(&path, &bytes).unwrap();
+        let mut doc = Document::open(1, &path).unwrap();
+        assert!(doc.gzip);
+        assert_eq!(String::from(&doc.rope), "GET / 200\nGET /a 404\n");
+        doc.replace(0..3, "POST", EditKind::Other);
+        doc.save().unwrap();
+        let (plain, gzip) = inflate(std::fs::read(&path).unwrap()).unwrap();
+        assert!(gzip);
+        assert_eq!(plain, b"POST / 200\nGET /a 404\n");
+        std::fs::remove_file(&path).ok();
+        let mut tar = vec![0u8; 512];
+        tar[257..262].copy_from_slice(b"ustar");
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        std::io::Write::write_all(&mut gz, &tar).unwrap();
+        assert!(inflate(gz.finish().unwrap()).is_err());
+        assert_eq!(
+            inflate(b"plain".to_vec()).unwrap(),
+            (b"plain".to_vec(), false)
+        );
     }
 }

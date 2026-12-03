@@ -218,6 +218,29 @@ impl ConsolePanel {
         self.store.known_host(&profile.address())
     }
 
+    pub fn open_here(&mut self, profile: TermProfile, ctx: &egui::Context) {
+        let same = |s: &Session| {
+            s.connected
+                && s.profile.protocol == profile.protocol
+                && match (&s.profile.origin, &profile.origin) {
+                    (Some(a), Some(b)) => a == b,
+                    _ => {
+                        s.profile.host.trim() == profile.host.trim()
+                            && s.profile.port == profile.port
+                            && s.profile.user.trim() == profile.user.trim()
+                    }
+                }
+        };
+        let at = self.sessions.get(self.active).filter(|s| same(s)).map(|_| self.active);
+        match at.or_else(|| self.sessions.iter().position(same)) {
+            Some(index) if !profile.startup.trim().is_empty() => {
+                self.active = index;
+                self.sessions[index].send(format!("{}\r", profile.startup.trim()).into_bytes());
+            }
+            _ => self.open(profile, ctx),
+        }
+    }
+
     pub fn open(&mut self, profile: TermProfile, ctx: &egui::Context) {
         let id = self.next_id;
         self.next_id += 1;

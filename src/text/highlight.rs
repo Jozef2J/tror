@@ -171,9 +171,19 @@ impl Syntaxes {
     }
 
     pub fn detect(&self, path: Option<&Path>, text: &str) -> String {
-        let by_path = path.and_then(|p| {
+        let inner = path.and_then(|p| {
+            let name = p.file_name()?.to_str()?;
+            let lower = name.to_ascii_lowercase();
+            lower
+                .ends_with(".gz")
+                .then(|| p.with_file_name(&name[..name.len() - 3]))
+        });
+        let by_path = inner.as_deref().or(path).and_then(|p| {
             let name = p.file_name()?.to_str()?;
             let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("");
+            if !ext.is_empty() && ext.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
             let lower = ext.to_lowercase();
             let alias = match lower.as_str() {
                 "twig" => Some("HTML (Twig)"),
@@ -188,7 +198,9 @@ impl Syntaxes {
                 .or_else(|| self.set.find_syntax_by_extension(ext))
                 .or_else(|| self.set.find_syntax_by_extension(&lower))
         });
-        if path
+        if inner
+            .as_deref()
+            .or(path)
             .and_then(|p| p.extension())
             .and_then(|e| e.to_str())
             .is_some_and(|e| e.eq_ignore_ascii_case("log") || e.eq_ignore_ascii_case("txt"))

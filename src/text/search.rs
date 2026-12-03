@@ -56,6 +56,7 @@ pub struct SearchState {
     pub extended: bool,
     pub files: bool,
     pub focus_query: bool,
+    select_query: bool,
     pub pending: Option<Pending>,
     pub matches: Vec<(usize, usize)>,
     pub truncated: bool,
@@ -149,6 +150,7 @@ impl SearchState {
         self.files = false;
         self.replace_mode = replace;
         self.focus_query = true;
+        self.select_query = true;
         self.last_replaced = None;
         if let Some(selected) = selected {
             if !selected.contains(['\n', '\r', '\t']) {
@@ -249,6 +251,9 @@ impl SearchState {
                 ui.add(form_field(&mut s.query, tr!("текст или выражение")).desired_width(width));
             if std::mem::take(&mut s.focus_query) {
                 query.request_focus();
+            }
+            if std::mem::take(&mut s.select_query) {
+                crate::widgets::select_all(ui, query.id, &s.query);
             }
             let mut changed = query.changed();
             if query.lost_focus() && ui.input(|i| i.key_pressed(KeyCode::Enter)) {

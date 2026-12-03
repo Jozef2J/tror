@@ -262,7 +262,7 @@ impl RemotePanel {
                             Icon::Server,
                             if selected { pal.accent } else { pal.subtext },
                         );
-                        let show_connect = selected || response.hovered();
+                        let show_connect = selected || ui.rect_contains_pointer(rect);
                         let button_w = if show_connect { 28.0 } else { 0.0 };
                         let text_right = rect.right() - 8.0 - button_w - if production { 14.0 } else { 0.0 };
                         let clip = Rect::from_min_max(
@@ -422,19 +422,47 @@ impl RemotePanel {
                             .small()
                             .color(pal.faint),
                     );
-                    let names: Vec<String> = self
+                    let mut names: Vec<(usize, String)> = self
                         .store
                         .iter::<Profile>()
                         .map(|p| p.name.clone())
+                        .enumerate()
                         .collect();
-                    for (index, other) in names.iter().enumerate() {
-                        if ui.selectable_label(index == self.selected, other).clicked()
-                            && index != self.selected
-                        {
-                            action = Some(ProfileAction::Select(index));
-                            ui.close();
+                    names.sort_by_cached_key(|(_, n)| n.to_lowercase());
+                    let find_id = egui::Id::unique(("tror_switch_find", self.id));
+                    let mut find: String = ui.data(|d| d.get_temp(find_id)).unwrap_or_default();
+                    if names.len() > 8 {
+                        let field = ui.add(
+                            TextEdit::singleline(&mut find)
+                                .hint_text(tr!("Поиск"))
+                                .desired_width(f32::INFINITY),
+                        );
+                        if !field.has_focus() && find.is_empty() {
+                            field.request_focus();
                         }
+                        ui.data_mut(|d| d.insert_temp(find_id, find.clone()));
                     }
+                    let needle = find.trim().to_lowercase();
+                    let height = (ui.ctx().content_rect().height() * 0.55).max(160.0);
+                    ScrollArea::vertical()
+                        .max_height(height)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            for (index, other) in &names {
+                                if !needle.is_empty() && !other.to_lowercase().contains(&needle) {
+                                    continue;
+                                }
+                                if ui
+                                    .selectable_label(*index == self.selected, other)
+                                    .clicked()
+                                    && *index != self.selected
+                                {
+                                    action = Some(ProfileAction::Select(*index));
+                                    ui.data_mut(|d| d.remove::<String>(find_id));
+                                    ui.close();
+                                }
+                            }
+                        });
                     ui.separator();
                     if ui.button(tr!("Изменить профиль…")).clicked() {
                         action = Some(ProfileAction::Edit(self.selected));
