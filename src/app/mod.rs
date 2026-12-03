@@ -288,6 +288,8 @@ pub struct TrorApp {
     ctx: egui::Context,
     checked: (u64, bool),
     goto: Option<String>,
+    asking: Option<(String, String, bool)>,
+    follows: Vec<(u64, crate::remote::SearchJob)>,
     jump: jump::Jump,
     plugin_dialog: Option<plugins::PluginDialog>,
     plugin_ask: Option<crate::plugins::gate::Ask>,
@@ -348,6 +350,7 @@ impl TrorApp {
         dock::translate(&mut dock);
         dock::hide(&mut dock, Pane::Preview);
         dock::hide(&mut dock, Pane::ServerSearch);
+        dock::hide(&mut dock, Pane::FindFiles);
         crate::text::preview::forget_webview();
         crate::system::trace::install();
         let hosts = start
@@ -419,6 +422,8 @@ impl TrorApp {
             ctx: cc.egui_ctx.clone(),
             checked: (0, false),
             goto: None,
+            asking: None,
+            follows: Vec::new(),
             jump: Default::default(),
             plugin_dialog: None,
             plugin_ask: None,

@@ -136,17 +136,12 @@ impl TrorApp {
             return;
         };
         let active = index == self.active;
-        if active && self.search.open && ui.ctx().viewport_id() == egui::ViewportId::ROOT {
-            let range = self.docs[index].selection();
-            match self.search.bar(ui, pal, Some((range.start, range.end))) {
-                crate::text::search::BarOut::Keep => {}
-                crate::text::search::BarOut::Close => actions.push(Action::CloseSearch),
-                crate::text::search::BarOut::Files => actions.push(Action::FindFiles),
-            }
+        if active && ui.ctx().viewport_id() == egui::ViewportId::ROOT {
+            self.find.anchor = Some(ui.max_rect());
         }
         if crate::visual::supports(&self.docs[index]) {
             if let Some(editor) = self.visual.get_mut(&id) {
-                let focus = active && !modal_open && !self.search.open;
+                let focus = active && !modal_open && !self.search.open && !self.find.files;
                 let size = self.settings.look.font_size;
                 let search = active.then_some(&mut self.search);
                 editor.ui(ui, &mut self.docs[index], pal, size, focus, search);
@@ -175,6 +170,7 @@ impl TrorApp {
             (self.settings.wrap, look.font_size, look.line_spacing);
         if active {
             let idle = !self.search.open
+                && !self.find.files
                 && !self.console.focused()
                 && ui.ctx().memory(|m| m.focused().is_none());
             let focus = (std::mem::take(&mut self.focus_editor) || idle) && !modal_open;
@@ -576,9 +572,7 @@ impl TabViewer for TrorApp {
             Pane::ServerSearch => {
                 side.show(ui, |ui| app.remotes[0].search_ui(ui, &pal));
             }
-            Pane::FindFiles => {
-                side.show(ui, |ui| app.files_search(ui, &pal));
-            }
+            Pane::FindFiles => {}
             Pane::Settings => {
                 app.settings_shown = true;
                 let note = app.settings.ui(ui, &pal, &mut app.capturing);
@@ -715,50 +709,180 @@ impl TabViewer for TrorApp {
     }
 }
 
-#[derive(Default)]
 pub(super) struct FindWindow {
     pub scope: usize,
+    pub files: bool,
+    pub anchor: Option<egui::Rect>,
+    moved: bool,
+    height: f32,
+    rect: Option<egui::Rect>,
 }
 
+impl Default for FindWindow {
+    fn default() -> Self {
+        Self { scope: 0, files: false, anchor: None, moved: false, height: 460.0, rect: None }
+    }
+}
+
+const TABS_SCOPE: usize = usize::MAX;
+
 impl TrorApp {
-    pub(super) fn files_search(&mut self, ui: &mut Ui, pal: &Palette) {
-        let mut scopes: Vec<(usize, String)> = vec![(0, tr!("Проект").to_owned())];
+    pub(super) fn find_popup(&mut self, ctx: &egui::Context, pal: &Palette, actions: &mut Vec<Action>) {
+        let anchor = self.find.anchor.take();
+        if !self.search.open && !self.find.files {
+            self.find.rect = None;
+            return;
+        }
+        let screen = ctx.content_rect();
+        let area_rect = anchor.unwrap_or(screen);
+        let width: f32 = if self.find.files { 580.0 } else { 450.0 };
+        let width = width.min(screen.width() - 16.0);
+        let id = egui::Id::unique("tror_find_popup");
+        let mut area = egui::Area::new(id)
+            .order(egui::Order::Foreground)
+            .movable(true)
+            .pivot(egui::Align2::RIGHT_TOP)
+            .constrain_to(screen);
+        if !self.find.moved {
+            area = area.current_pos(area_rect.right_top() + egui::vec2(-12.0, 8.0));
+        }
+        let layer = egui::LayerId::new(egui::Order::Foreground, id);
+        let inside = ctx
+            .memory(|m| m.focused())
+            .and_then(|f| ctx.read_response(f))
+            .is_some_and(|r| r.layer_id == layer);
+        let hovered = self
+            .find
+            .rect
+            .zip(ctx.pointer_hover_pos())
+            .is_some_and(|(r, p)| r.contains(p));
+        let faded = !inside && !hovered;
+        let shown = area.show(ctx, |ui| {
+            if faded {
+                ui.set_opacity(0.8);
+            }
+            egui::Frame::new()
+                .fill(pal.mantle)
+                .stroke(egui::Stroke::new(1.0, pal.border))
+                .corner_radius(10.0)
+                .shadow(egui::epaint::Shadow { offset: [0, 4], blur: 16, spread: 0, color: egui::Color32::from_black_alpha(60) })
+                .inner_margin(egui::Margin { left: 6, right: 6, top: 6, bottom: if self.find.files { 12 } else { 6 } })
+                .show(ui, |ui| {
+                    ui.set_width(width - 14.0);
+                    if self.find.files {
+                        let limit = (screen.height() - 60.0).max(240.0);
+                        self.find.height = self.find.height.clamp(240.0, limit);
+                        ui.set_max_height(self.find.height);
+                        self.files_search(ui, pal, actions);
+                    } else {
+                        let range = self.docs.get(self.active).map(|d| d.selection());
+                        match self.search.bar(ui, pal, range.map(|r| (r.start, r.end))) {
+                            crate::text::search::BarOut::Keep => {}
+                            crate::text::search::BarOut::Close => actions.push(Action::CloseSearch),
+                            crate::text::search::BarOut::Files => actions.push(Action::FindFiles),
+                        }
+                    }
+                });
+        });
+        let rect = shown.response.rect;
+        self.find.rect = Some(rect);
+        if shown.response.drag_started() {
+            self.find.moved = true;
+        }
+        if shown.response.double_clicked() {
+            self.find.moved = false;
+        }
+        if self.find.files {
+            let grip = egui::Rect::from_center_size(egui::pos2(rect.center().x, rect.bottom() - 3.0), egui::vec2(rect.width() - 40.0, 8.0));
+            let handle = ctx.layer_painter(layer);
+            let drag = egui::Area::new(id.with("grip"))
+                .order(egui::Order::Foreground)
+                .fixed_pos(grip.min)
+                .show(ctx, |ui| ui.allocate_response(grip.size(), Sense::drag()))
+                .inner;
+            let color = if drag.hovered() || drag.dragged() { pal.subtext } else { pal.border };
+            handle.line_segment(
+                [egui::pos2(grip.center().x - 20.0, grip.center().y), egui::pos2(grip.center().x + 20.0, grip.center().y)],
+                egui::Stroke::new(3.0, color),
+            );
+            if drag.hovered() || drag.dragged() {
+                ctx.set_cursor_icon(egui::CursorIcon::ResizeVertical);
+            }
+            if drag.dragged() {
+                self.find.height += drag.drag_delta().y;
+            }
+        }
+    }
+
+    pub(super) fn find_mode(&mut self, files: bool) {
+        if files == self.find.files && (files || self.search.open) {
+            return;
+        }
+        if files {
+            let seed = self.search.has_query().then(|| self.search.query.clone());
+            self.search.close();
+            self.find.files = true;
+            self.find_files.show(seed);
+        } else {
+            self.find.files = false;
+            let seed = Some(self.find_files.query().to_owned()).filter(|q| !q.is_empty());
+            self.search.open(false, seed);
+        }
+    }
+
+    fn files_search(&mut self, ui: &mut Ui, pal: &Palette, actions: &mut Vec<Action>) {
+        let mut scopes: Vec<(usize, String, Option<Icon>)> = vec![(0, tr!("Проект").to_owned(), Some(Icon::Desktop))];
         if self.project2.root().is_some() {
-            scopes.push((1, tr!("Проект 2").to_owned()));
+            scopes.push((1, tr!("Проект 2").to_owned(), Some(Icon::Desktop)));
         }
         for (index, remote) in self.remotes.iter().enumerate() {
             if let Some((profile, _)) = remote.selected_profile()
                 && remote.connected()
             {
-                scopes.push((2 + index, tf!("Сервер: {}", "Server: {}", profile.name)));
+                scopes.push((2 + index, profile.name.clone(), Some(Icon::Server)));
             }
+        }
+        scopes.push((TABS_SCOPE, tr!("Открытые вкладки").to_owned(), None));
+        if self.find_files.in_tabs {
+            self.find.scope = TABS_SCOPE;
         }
         if !scopes.iter().any(|s| s.0 == self.find.scope) {
             self.find.scope = 0;
         }
-        ui.add_space(4.0);
         ui.horizontal(|ui| {
-            let current = scopes
-                .iter()
-                .find(|s| s.0 == self.find.scope)
-                .map(|s| s.1.clone())
-                .unwrap_or_default();
-            egui::ComboBox::from_id_salt("tror_find_scope")
-                .selected_text(current)
-                .width(ui.available_width())
-                .show_ui(ui, |ui| {
-                    for (id, label) in &scopes {
-                        ui.selectable_value(&mut self.find.scope, *id, label);
+            let mut files = true;
+            crate::widgets::segmented(ui, pal, &mut files, &[(false, tr!("Документ")), (true, tr!("Файлы"))], 90.0);
+            if !files {
+                actions.push(Action::Find);
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if crate::widgets::icon_button(ui, pal, Icon::Close).on_hover_text(tr!("Закрыть (Esc)")).clicked() {
+                    actions.push(Action::CloseSearch);
+                }
+            });
+        });
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(5.0, 5.0);
+            ui.label(RichText::new(tr!("Где:")).small().color(pal.subtext));
+            for (id, label, icon) in &scopes {
+                let on = self.find.scope == *id;
+                if crate::widgets::chip(ui, pal, on, *icon, label).clicked() && !on {
+                    self.find.scope = *id;
+                    self.find_files.search_tabs_only(*id == TABS_SCOPE);
+                    if let Some(remote) = id.checked_sub(2).and_then(|n| self.remotes.get_mut(n)) {
+                        remote.seed_search(self.find_files.query());
                     }
-                });
+                }
+            }
         });
         ui.add_space(6.0);
         match self.find.scope {
-            0 | 1 => {
-                let root = if self.find.scope == 0 {
-                    self.project.root().map(Path::to_path_buf)
-                } else {
+            0 | 1 | TABS_SCOPE => {
+                let root = if self.find.scope == 1 {
                     self.project2.root().map(Path::to_path_buf)
+                } else {
+                    self.project.root().map(Path::to_path_buf)
                 };
                 if let Some(out) = self.find_files.body(ui, pal, root.as_deref(), &self.docs) {
                     self.find_out = Some(out);

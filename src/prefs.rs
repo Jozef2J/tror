@@ -297,7 +297,7 @@ impl Settings {
         self.migrate();
         crate::dock::set_homes(self.homes.clone());
         self.detached
-            .retain(|p| !matches!(p, Pane::Preview | Pane::ServerSearch));
+            .retain(|p| !matches!(p, Pane::Preview | Pane::ServerSearch | Pane::FindFiles));
         Startup {
             plugins_off: self.plugins_off.clone(),
             panel_sizes: self.panel_sizes.clone(),

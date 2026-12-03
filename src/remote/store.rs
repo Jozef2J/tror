@@ -59,6 +59,38 @@ pub struct Profile {
     pub term_theme: String,
     pub term_font: String,
     pub term_font_size: f32,
+    pub ask_password: bool,
+    pub tune: Tune,
+    pub deploy: Deploy,
+}
+
+#[derive(Clone, Serialize, Deserialize, Default, PartialEq, Debug)]
+#[serde(default)]
+pub struct Tune {
+    pub encoding: String,
+    pub time_shift: i32,
+    pub keepalive: u32,
+    pub timeout: u32,
+    pub hide_dotfiles: bool,
+    pub active_ftp: bool,
+    pub list_all: bool,
+    pub no_mlsd: bool,
+    pub jump: String,
+}
+
+#[derive(Clone, Serialize, Deserialize, Default, PartialEq, Debug)]
+#[serde(default)]
+pub struct Mapping {
+    pub local: String,
+    pub remote: String,
+}
+
+#[derive(Clone, Serialize, Deserialize, Default, PartialEq, Debug)]
+#[serde(default)]
+pub struct Deploy {
+    pub mappings: Vec<Mapping>,
+    pub exclude: String,
+    pub upload_on_save: bool,
 }
 
 impl Profile {
@@ -152,12 +184,20 @@ impl Store {
         let mut out = Vec::new();
         for p in &mut self.profiles {
             let id = format!("host|{}|{}@{}:{}", p.name, p.user, p.host, p.port);
-            out.push((format!("{id}|password"), &mut p.password));
+            if p.ask_password {
+                p.password.clear();
+            } else {
+                out.push((format!("{id}|password"), &mut p.password));
+            }
             out.push((format!("{id}|passphrase"), &mut p.passphrase));
         }
         for p in &mut self.terminals {
             let id = format!("term|{}|{}@{}:{}", p.name, p.user, p.host, p.port);
-            out.push((format!("{id}|password"), &mut p.password));
+            if p.ask_password {
+                p.password.clear();
+            } else {
+                out.push((format!("{id}|password"), &mut p.password));
+            }
             out.push((format!("{id}|passphrase"), &mut p.passphrase));
         }
         for p in &mut self.databases {
@@ -185,6 +225,8 @@ impl Store {
             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         }
         let mut copy = self.clone();
+        copy.profiles.iter_mut().filter(|p| p.ask_password).for_each(|p| p.password.clear());
+        copy.terminals.iter_mut().filter(|p| p.ask_password).for_each(|p| p.password.clear());
         if crate::remote::vault::in_file() {
             if !self.locked {
                 crate::remote::vault::clear();
@@ -470,6 +512,8 @@ pub struct TermProfile {
     pub mosh_server: String,
     pub mosh_ports: String,
     pub startup: String,
+    pub ask_password: bool,
+    pub jump: String,
     #[serde(skip)]
     pub origin: Option<String>,
 }
@@ -491,6 +535,8 @@ impl Default for TermProfile {
             mosh_server: String::new(),
             mosh_ports: String::new(),
             startup: String::new(),
+            ask_password: false,
+            jump: String::new(),
             origin: None,
         }
     }
@@ -507,6 +553,8 @@ impl TermProfile {
             password: self.password.clone(),
             key_file: self.key_file.clone(),
             passphrase: self.passphrase.clone(),
+            ask_password: self.ask_password,
+            tune: Tune { jump: self.jump.clone(), ..Default::default() },
             ..Default::default()
         }
     }
@@ -528,6 +576,8 @@ impl TermProfile {
             theme: profile.term_theme.clone(),
             font: profile.term_font.clone(),
             font_size: profile.term_font_size,
+            ask_password: profile.ask_password,
+            jump: profile.tune.jump.clone(),
             origin: Some(profile.name.clone()),
             ..Default::default()
         }

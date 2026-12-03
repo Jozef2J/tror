@@ -435,6 +435,54 @@ impl TrorApp {
         }
     }
 
+    pub(super) fn password_modal(&mut self, ctx: &egui::Context, pal: &Palette) {
+        crate::remote::wake_with(ctx);
+        if self.asking.is_none() {
+            let Some(key) = crate::remote::pending_ask() else {
+                return;
+            };
+            self.asking = Some((key, String::new(), false));
+        }
+        let Some((key, password, remember)) = &mut self.asking else {
+            return;
+        };
+        let mut answer = None;
+        let modal = dialog("tror_ask_password", pal).show(ctx, |ui| {
+            ui.set_width(340.0);
+            crate::widgets::title(ui, pal, tr!("Пароль для подключения"));
+            ui.label(RichText::new(key.as_str()).color(pal.subtext));
+            ui.add_space(6.0);
+            let field = ui.add(
+                TextEdit::singleline(password)
+                    .password(true)
+                    .hint_text(tr!("пароль"))
+                    .desired_width(f32::INFINITY),
+            );
+            if !field.has_focus() && ui.memory(|m| m.focused().is_none()) {
+                field.request_focus();
+            }
+            let enter = (field.has_focus() || field.lost_focus()) && ui.input(|i| i.key_pressed(Key::Enter));
+            ui.add_space(4.0);
+            ui.checkbox(remember, tr!("Помнить до закрытия программы"));
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if dialog_button(ui, pal, tr!("Подключить"), true) || enter {
+                    answer = Some(Some(password.clone()));
+                }
+                if dialog_button(ui, pal, tr!("Отмена"), false) {
+                    answer = Some(None);
+                }
+            });
+        });
+        if modal.should_close() && answer.is_none() {
+            answer = Some(None);
+        }
+        if let Some(answer) = answer {
+            crate::remote::answer_ask(key, answer, *remember);
+            self.asking = None;
+        }
+    }
+
     pub(super) fn confirm_modal(&mut self, ctx: &egui::Context) {
         let Some(confirm) = self.confirm else {
             return;

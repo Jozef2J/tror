@@ -253,8 +253,14 @@ impl TrorApp {
         match doc.save() {
             Ok(()) => {
                 let title = doc.title();
+                let path = doc.path.clone();
                 self.preview.touch();
-                self.notify(tf!("Сохранено: {title}", "Saved: {title}"), now);
+                let sent = path.is_some_and(|p| self.remotes.iter_mut().any(|r| r.upload_saved(&p)));
+                if sent {
+                    self.notify(tf!("Сохранено и отправлено на сервер: {title}", "Saved and sent to the server: {title}"), now);
+                } else {
+                    self.notify(tf!("Сохранено: {title}", "Saved: {title}"), now);
+                }
                 self.plugin_event("saved", index);
                 true
             }

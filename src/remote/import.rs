@@ -143,6 +143,25 @@ fn server(fields: &[(String, String, String)], folders: &[String]) -> Option<Pro
     profile.directory = get("RemoteDir")
         .map(|f| remote_dir(&f.1))
         .unwrap_or_default();
+    profile.ask_password = get("Logontype").is_some_and(|f| f.1 == "3");
+    profile.tune.active_ftp = get("PasvMode").is_some_and(|f| f.1 == "MODE_ACTIVE");
+    if get("EncodingType").is_some_and(|f| f.1 == "Custom") {
+        profile.tune.encoding = get("CustomEncoding")
+            .map(|f| f.1.clone())
+            .unwrap_or_default();
+    }
+    profile.tune.time_shift = get("TimezoneOffset")
+        .and_then(|f| f.1.parse::<i32>().ok())
+        .map_or(0, |m| m / 60);
+    if let Some(local) = get("LocalDir")
+        .map(|f| f.1.clone())
+        .filter(|d| !d.is_empty())
+    {
+        profile.deploy.mappings.push(crate::remote::Mapping {
+            local,
+            remote: String::new(),
+        });
+    }
     Some(profile)
 }
 
@@ -234,6 +253,16 @@ pub fn winscp(sections: &[(String, Vec<(String, String)>)]) -> Vec<Profile> {
         }
         profile.directory = get("RemoteDirectory").map(url_decode).unwrap_or_default();
         profile.key_file = get("PublicKeyFile").map(url_decode).unwrap_or_default();
+        profile.tune.active_ftp = ftp && get("FtpPasvMode") == Some("0");
+        if let Some(local) = get("LocalDirectory")
+            .map(url_decode)
+            .filter(|d| !d.is_empty())
+        {
+            profile.deploy.mappings.push(crate::remote::Mapping {
+                local,
+                remote: String::new(),
+            });
+        }
         out.push(profile);
     }
     out
@@ -390,6 +419,12 @@ mod tests {
       <Protocol>4</Protocol>
       <User>bob</User>
       <Pass encoding="crypt">ABCDEF</Pass>
+      <Logontype>3</Logontype>
+      <PasvMode>MODE_ACTIVE</PasvMode>
+      <EncodingType>Custom</EncodingType>
+      <CustomEncoding>CP1251</CustomEncoding>
+      <TimezoneOffset>120</TimezoneOffset>
+      <LocalDir>C:\sites\old</LocalDir>
       <Name>Old</Name>
     </Server>
   </Servers>
@@ -404,6 +439,12 @@ mod tests {
         assert_eq!(found[0].directory, "/www/html");
         assert_eq!(found[1].protocol, Protocol::Ftps);
         assert_eq!(found[1].password, "");
+        assert!(found[1].ask_password && found[1].tune.active_ftp && !found[0].tune.active_ftp);
+        assert_eq!(
+            (found[1].tune.encoding.as_str(), found[1].tune.time_shift),
+            ("CP1251", 2)
+        );
+        assert_eq!(found[1].deploy.mappings[0].local, "C:\\sites\\old");
     }
 
     #[test]

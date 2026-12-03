@@ -294,8 +294,6 @@ impl SearchState {
                 });
         };
         egui::Frame::new()
-            .fill(pal.mantle)
-            .inner_margin(egui::Margin::symmetric(6, 5))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 3.0;
@@ -351,7 +349,7 @@ impl SearchState {
                     if icon_button(ui, pal, Icon::Down).on_hover_text(tr!("Найти далее (F3)")).clicked() {
                         s.pending = Some(Pending::Next);
                     }
-                    if crate::widgets::icon_hint(ui, pal, Icon::Search, tr!("Искать во всех файлах (Ctrl+Shift+F)")).clicked() {
+                    if crate::widgets::icon_hint(ui, pal, Icon::Search, tr!("Искать в файлах (Ctrl+Shift+F)")).clicked() {
                         out = BarOut::Files;
                     }
                     if icon_button(ui, pal, Icon::Close).on_hover_text(tr!("Закрыть (Esc)")).clicked() {
@@ -423,8 +421,6 @@ impl SearchState {
                         });
                 });
             });
-        let line = ui.cursor().top();
-        ui.painter().hline(ui.max_rect().x_range(), line, egui::Stroke::new(1.0, pal.border));
         out
     }
 

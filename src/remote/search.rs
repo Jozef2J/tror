@@ -8,9 +8,10 @@ pub struct SearchParams {
     pub case: bool,
     pub word: bool,
     pub regex: bool,
+    pub files_only: bool,
 }
 
-pub(super) fn ere_escape(text: &str) -> String {
+pub fn ere_escape(text: &str) -> String {
     let mut out = String::new();
     for c in text.chars() {
         if "\\^$.|?*+()[]{}".contains(c) {
@@ -97,7 +98,8 @@ pub fn search_command(params: &SearchParams) -> String {
             ("tolower($NF)", re.to_lowercase())
         };
         format!(
-            "{check}find -H {root} {prune}-print 2>/dev/null | RE={} awk -F/ '{name} ~ ENVIRON[\"RE\"]' | head -n {MAX_HITS}",
+            "{check}find -H {root} {prune}{}-print 2>/dev/null | RE={} awk -F/ '{name} ~ ENVIRON[\"RE\"]' | head -n {MAX_HITS}",
+            if params.files_only { "-type f " } else { "" },
             quote(&re)
         )
     } else {
@@ -264,7 +266,7 @@ pub(super) fn search_walk(
                 stack.push(path.clone());
             }
             if !params.content {
-                if re.is_match(&entry.name) {
+                if re.is_match(&entry.name) && !(params.files_only && entry.is_dir) {
                     emit(SearchEvent::Hit {
                         path,
                         line: None,
@@ -352,6 +354,59 @@ pub fn search(
                 emit(SearchEvent::Done(tf!("найдено: {hits} ({how}{stopped})", "found: {hits} ({how}{stopped})"
                 )));
             }
+            Err(e) => emit(SearchEvent::Failed(e)),
+        }
+    });
+    SearchJob { rx, cancel }
+}
+
+pub fn follow(profile: &Profile, known: Option<String>, path: &str, wake: impl Fn() + Send + 'static) -> SearchJob {
+    let (tx, rx) = channel();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let flag = cancel.clone();
+    let (profile, path) = (profile.clone(), path.to_owned());
+    std::thread::spawn(move || {
+        let emit = |event: SearchEvent| {
+            let _ = tx.send(event);
+            wake();
+        };
+        let run = || -> Result<(), String> {
+            let (session, _) = open_session(&profile, known.as_deref(), &|_, _| false)?;
+            let mut channel = session.channel_session().map_err(|e| e.to_string())?;
+            let command = format!("tail -n 500 -F -- {}", quote(&path));
+            trace::client(format!("[SSH] exec: {command}"));
+            channel.exec(&command).map_err(|e| e.to_string())?;
+            session.set_blocking(false);
+            let mut buf = [0u8; 16 * 1024];
+            let mut pending: Vec<u8> = Vec::new();
+            let mut pinged = std::time::Instant::now();
+            while !flag.load(Ordering::Relaxed) {
+                match channel.read(&mut buf) {
+                    Ok(0) if channel.eof() => break,
+                    Ok(0) => std::thread::sleep(Duration::from_millis(50)),
+                    Ok(n) => {
+                        pending.extend_from_slice(&buf[..n]);
+                        if let Some(end) = pending.iter().rposition(|b| *b == b'\n') {
+                            let chunk: Vec<u8> = pending.drain(..=end).collect();
+                            emit(SearchEvent::Hit { path: path.clone(), line: None, text: String::from_utf8_lossy(&chunk).into_owned() });
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        if pinged.elapsed() > KEEPALIVE {
+                            pinged = std::time::Instant::now();
+                            let _ = session.keepalive_send();
+                        }
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                    Err(e) => return Err(e.to_string()),
+                }
+            }
+            session.set_blocking(true);
+            let _ = channel.close();
+            Ok(())
+        };
+        match run() {
+            Ok(()) => emit(SearchEvent::Done(String::new())),
             Err(e) => emit(SearchEvent::Failed(e)),
         }
     });

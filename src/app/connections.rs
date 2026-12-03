@@ -22,6 +22,7 @@ pub struct Connections {
     query: String,
     reveal: bool,
     more: bool,
+    tab: u8,
     login: Option<Login>,
     probe: Option<Receiver<Result<String, String>>>,
     result: Option<Result<String, String>>,
@@ -180,6 +181,7 @@ impl Connections {
             query: String::new(),
             reveal: false,
             more: false,
+            tab: 0,
             login: None,
             probe: None,
             result: None,
@@ -556,14 +558,22 @@ impl Connections {
                 .map(|d| format!("{} · {}", d.name, d.kind.label()))
                 .collect()
         };
+        let jumps: Vec<String> = self
+            .hosts
+            .iter()
+            .enumerate()
+            .filter(|(i, h)| {
+                *i != index && h.protocol == Protocol::Sftp && !h.name.trim().is_empty()
+            })
+            .map(|(_, h)| h.name.clone())
+            .collect();
         let Some(p) = self.hosts.get_mut(index) else {
             return;
         };
-        let reveal = &mut self.reveal;
-        let login = &mut self.login;
-        egui::Grid::new("tror_connections_host")
+        egui::Grid::new("tror_connections_host_head")
             .num_columns(2)
             .spacing([12.0, 8.0])
+            .min_col_width(LABEL_W)
             .show(ui, |ui| {
                 ui.label(tr!("Название"));
                 ui.add(TextEdit::singleline(&mut p.name).desired_width(wide));
@@ -579,158 +589,38 @@ impl Connections {
                     p.protocol = protocol;
                 }
                 ui.end_row();
-                ui.label(tr!("Сервер"));
-                ui.horizontal(|ui| {
-                    ui.add(
-                        TextEdit::singleline(&mut p.host)
-                            .hint_text("example.org")
-                            .desired_width(wide - 70.0),
-                    );
-                    crate::widgets::port_field(ui, &mut p.port, 60.0).on_hover_text(tr!("Порт"));
-                });
-                ui.end_row();
-                ui.label(tr!("Пользователь"));
-                ui.add(TextEdit::singleline(&mut p.user).desired_width(wide));
-                ui.end_row();
-                if p.protocol == Protocol::Sftp {
-                    Self::login_rows(
-                        ui,
-                        login,
-                        &mut p.password,
-                        &mut p.key_file,
-                        &mut p.passphrase,
-                    );
-                }
-                let mode = login.unwrap_or(if p.key_file.trim().is_empty() {
-                    Login::Password
-                } else {
-                    Login::Key
-                });
-                match (p.protocol == Protocol::Sftp, mode) {
-                    (true, Login::Agent) => {
-                        ui.label("");
-                        ui.label(
-                            RichText::new(tr!(
-                                "Ключи из ssh-agent (на Windows — Pageant или OpenSSH Agent)."
-                            ))
-                            .small()
-                            .color(pal.subtext),
-                        );
-                        ui.end_row();
-                    }
-                    (true, Login::Key) => {
-                        key_rows(ui, pal, &mut p.key_file, &mut p.passphrase, reveal, wide)
-                    }
-                    _ => {
-                        ui.label(tr!("Пароль"));
-                        secret(ui, pal, &mut p.password, reveal, "", wide);
-                        ui.end_row();
-                    }
-                }
-                if p.protocol.tls() {
-                    ui.label(tr!("Сертификат"));
-                    ui.checkbox(&mut p.insecure_tls, tr!("не проверять (самоподписанный)"));
-                    ui.end_row();
-                }
-                ui.label(tr!("Папка сайта"));
-                ui.add(
-                    TextEdit::singleline(&mut p.directory)
-                        .hint_text(tr!("домашняя папка"))
-                        .desired_width(wide),
-                );
-                ui.end_row();
             });
-        ui.add_space(6.0);
-        if egui::CollapsingHeader::new(tr!("Дополнительно"))
-            .id_salt("tror_connections_more")
-            .open(Some(self.more))
-            .show(ui, |ui| {
-                egui::Grid::new("tror_connections_host_more")
-                    .num_columns(2)
-                    .spacing([12.0, 8.0])
-                    .show(ui, |ui| {
-                        ui.label(tr!("Адрес сайта"));
-                        ui.add(
-                            TextEdit::singleline(&mut p.url)
-                                .hint_text(tr!("https://example.ru — для предпросмотра (F12)"))
-                                .desired_width(wide),
-                        );
-                        ui.end_row();
-                        ui.label(tr!("Боевой сервер"));
-                        ui.checkbox(
-                            &mut p.production,
-                            tr!("отмечать цветом, спрашивать перед загрузкой"),
-                        );
-                        ui.end_row();
-                        if p.protocol == Protocol::Sftp {
-                            ui.label(tr!("SSH-консоль"));
-                            ui.label(
-                                RichText::new(tr!(
-                                    "открывается из этого профиля, отдельный не нужен"
-                                ))
-                                .small()
-                                .color(pal.subtext),
-                            );
-                            ui.end_row();
-                            crate::widgets::appearance_rows(
-                                ui,
-                                pal,
-                                &mut p.term_theme,
-                                &mut p.term_font,
-                                &mut p.term_font_size,
-                                wide,
-                            );
-                            ui.label(tr!("Базы данных"));
-                            let text = if tunnels.is_empty() {
-                                tr!("нет баз с туннелем через этот сервер").to_owned()
-                            } else {
-                                tf!(
-                                    "через SSH-туннель: {}",
-                                    "via SSH tunnel: {}",
-                                    tunnels.join(", ")
-                                )
-                            };
-                            ui.label(RichText::new(text).small().color(pal.subtext));
-                            ui.end_row();
-                        }
-                    });
-            })
-            .header_response
-            .clicked()
-        {
-            self.more = !self.more;
+        ui.add_space(8.0);
+        tab_bar(
+            ui,
+            pal,
+            &mut self.tab,
+            &[
+                tr!("Подключение"),
+                tr!("Сопоставления"),
+                tr!("Дополнительно"),
+            ],
+        );
+        ui.add_space(8.0);
+        match self.tab {
+            1 => mapping_tab(ui, pal, p, wide),
+            2 => advanced_tab(ui, pal, p, &jumps, &tunnels, wide),
+            _ => {
+                let reveal = &mut self.reveal;
+                let login = &mut self.login;
+                connection_tab(ui, pal, p, login, reveal, wide);
+            }
         }
-        ui.add_space(4.0);
-        let (text, color) = match p.protocol {
-            Protocol::Ftp => (tr!("FTP передаёт пароль и файлы без шифрования."), pal.warn),
-            _ if p.insecure_tls && p.protocol.tls() => (
-                tr!(
-                    "Соединение шифруется, но подлинность сервера не проверяется — включайте только для своего сервера с самоподписанным сертификатом."
-                ),
-                pal.warn,
-            ),
-            Protocol::Ftps => (
-                tr!("FTPS с явным TLS (AUTH TLS, обычно порт 21): шифруются и команды, и данные."),
-                pal.subtext,
-            ),
-            Protocol::FtpsImplicit => (
-                tr!(
-                    "Неявный FTPS (обычно порт 990): TLS включается сразу при соединении. Старый способ — выбирайте его, только если хостинг не поддерживает явный FTPS."
-                ),
-                pal.subtext,
-            ),
-            Protocol::Sftp => (
-                tr!(
-                    "Вход по паролю, по ключу (RSA, ECDSA, Ed25519, PuTTY .ppk) или через ssh-agent."
-                ),
-                pal.subtext,
-            ),
-        };
-        ui.label(RichText::new(text).small().color(color));
     }
 
     fn term_form(&mut self, ui: &mut Ui, pal: &Palette, index: usize) {
         let wide = 330.0;
+        let jumps: Vec<String> = self
+            .hosts
+            .iter()
+            .filter(|h| h.protocol == Protocol::Sftp && !h.name.trim().is_empty())
+            .map(|h| h.name.clone())
+            .collect();
         let Some(p) = self.terms.get_mut(index) else {
             return;
         };
@@ -784,6 +674,7 @@ impl Connections {
                 });
                 match (keys, mode) {
                     (true, Login::Agent) => {
+                        p.ask_password = false;
                         ui.label("");
                         ui.label(
                             RichText::new(tr!(
@@ -795,13 +686,21 @@ impl Connections {
                         ui.end_row();
                     }
                     (true, Login::Key) => {
+                        p.ask_password = false;
                         key_rows(ui, pal, &mut p.key_file, &mut p.passphrase, reveal, wide)
                     }
+                    (true, _) => {
+                        password_rows(ui, pal, &mut p.password, &mut p.ask_password, reveal, wide)
+                    }
                     _ => {
+                        p.ask_password = false;
                         ui.label(tr!("Пароль"));
                         secret(ui, pal, &mut p.password, reveal, "", wide);
                         ui.end_row();
                     }
+                }
+                if keys {
+                    jump_row(ui, &mut p.jump, &jumps, wide);
                 }
                 if p.protocol == TermProtocol::Mosh {
                     ui.label("mosh-server");
@@ -1201,5 +1100,435 @@ impl TrorApp {
                 }
             }
         }
+    }
+}
+
+const LABEL_W: f32 = 150.0;
+
+fn tab_bar(ui: &mut Ui, pal: &Palette, tab: &mut u8, labels: &[&str]) {
+    let top = ui.cursor().top();
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 18.0;
+        for (i, label) in labels.iter().enumerate() {
+            let on = *tab as usize == i;
+            let text = RichText::new(*label).color(if on { pal.text } else { pal.subtext });
+            let response = ui
+                .add(egui::Label::new(text).sense(egui::Sense::click()))
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            if on {
+                let r = response.rect;
+                ui.painter().hline(
+                    r.x_range(),
+                    r.bottom() + 5.0,
+                    egui::Stroke::new(2.0, pal.accent),
+                );
+            }
+            if response.clicked() {
+                *tab = i as u8;
+            }
+        }
+    });
+    let line = ui.cursor().top().max(top + 22.0);
+    ui.painter().hline(
+        ui.max_rect().x_range(),
+        line + 1.0,
+        egui::Stroke::new(1.0, pal.border),
+    );
+    ui.add_space(4.0);
+}
+
+fn connection_tab(
+    ui: &mut Ui,
+    pal: &Palette,
+    p: &mut Profile,
+    login: &mut Option<Login>,
+    reveal: &mut bool,
+    wide: f32,
+) {
+    egui::Grid::new("tror_connections_host")
+        .num_columns(2)
+        .spacing([12.0, 8.0])
+        .min_col_width(LABEL_W)
+        .show(ui, |ui| {
+            ui.label(tr!("Сервер"));
+            ui.horizontal(|ui| {
+                ui.add(
+                    TextEdit::singleline(&mut p.host)
+                        .hint_text("example.org")
+                        .desired_width(wide - 70.0),
+                );
+                crate::widgets::port_field(ui, &mut p.port, 60.0).on_hover_text(tr!("Порт"));
+            });
+            ui.end_row();
+            ui.label(tr!("Пользователь"));
+            ui.add(TextEdit::singleline(&mut p.user).desired_width(wide));
+            ui.end_row();
+            if p.protocol == Protocol::Sftp {
+                Connections::login_rows(
+                    ui,
+                    login,
+                    &mut p.password,
+                    &mut p.key_file,
+                    &mut p.passphrase,
+                );
+            }
+            let mode = login.unwrap_or(if p.key_file.trim().is_empty() {
+                Login::Password
+            } else {
+                Login::Key
+            });
+            match (p.protocol == Protocol::Sftp, mode) {
+                (true, Login::Agent) => {
+                    p.ask_password = false;
+                    ui.label("");
+                    ui.label(
+                        RichText::new(tr!(
+                            "Ключи из ssh-agent (на Windows — Pageant или OpenSSH Agent)."
+                        ))
+                        .small()
+                        .color(pal.subtext),
+                    );
+                    ui.end_row();
+                }
+                (true, Login::Key) => {
+                    p.ask_password = false;
+                    key_rows(ui, pal, &mut p.key_file, &mut p.passphrase, reveal, wide)
+                }
+                _ => password_rows(ui, pal, &mut p.password, &mut p.ask_password, reveal, wide),
+            }
+            if p.protocol.tls() {
+                ui.label(tr!("Сертификат"));
+                ui.checkbox(&mut p.insecure_tls, tr!("не проверять (самоподписанный)"));
+                ui.end_row();
+            }
+            ui.label(tr!("Корневой путь"));
+            ui.add(
+                TextEdit::singleline(&mut p.directory)
+                    .hint_text(tr!("домашняя папка"))
+                    .desired_width(wide),
+            )
+            .on_hover_text(tr!(
+                "Папка, которая открывается при подключении; от неё считаются пути сопоставлений"
+            ));
+            ui.end_row();
+            ui.label(tr!("Адрес сайта"));
+            ui.add(
+                TextEdit::singleline(&mut p.url)
+                    .hint_text(tr!("https://example.ru — для предпросмотра (F12)"))
+                    .desired_width(wide),
+            );
+            ui.end_row();
+            ui.label(tr!("Боевой сервер"));
+            ui.checkbox(
+                &mut p.production,
+                tr!("отмечать цветом, спрашивать перед загрузкой"),
+            );
+            ui.end_row();
+        });
+    ui.add_space(6.0);
+    let (text, color) = match p.protocol {
+        Protocol::Ftp => (tr!("FTP передаёт пароль и файлы без шифрования."), pal.warn),
+        _ if p.insecure_tls && p.protocol.tls() => (
+            tr!(
+                "Соединение шифруется, но подлинность сервера не проверяется — включайте только для своего сервера с самоподписанным сертификатом."
+            ),
+            pal.warn,
+        ),
+        Protocol::Ftps => (
+            tr!("FTPS с явным TLS (AUTH TLS, обычно порт 21): шифруются и команды, и данные."),
+            pal.subtext,
+        ),
+        Protocol::FtpsImplicit => (
+            tr!(
+                "Неявный FTPS (обычно порт 990): TLS включается сразу при соединении. Старый способ — выбирайте его, только если хостинг не поддерживает явный FTPS."
+            ),
+            pal.subtext,
+        ),
+        Protocol::Sftp => (
+            tr!("Вход по паролю, по ключу (RSA, ECDSA, Ed25519, PuTTY .ppk) или через ssh-agent."),
+            pal.subtext,
+        ),
+    };
+    ui.label(RichText::new(text).small().color(color));
+}
+
+fn jump_row(ui: &mut Ui, jump: &mut String, jumps: &[String], wide: f32) {
+    ui.label(tr!("Через хост"));
+    let none = tr!("нет — напрямую");
+    let current = if jump.is_empty() {
+        none.to_owned()
+    } else {
+        jump.clone()
+    };
+    egui::ComboBox::from_id_salt("tror_conn_jump")
+        .selected_text(current)
+        .width(wide)
+        .show_ui(ui, |ui| {
+            ui.selectable_value(jump, String::new(), none);
+            for name in jumps {
+                ui.selectable_value(jump, name.clone(), name);
+            }
+        })
+        .response
+        .on_hover_text(tr!(
+            "Промежуточный SSH-сервер (jump host): соединение идёт через него"
+        ));
+    ui.end_row();
+}
+
+fn password_rows(
+    ui: &mut Ui,
+    pal: &Palette,
+    password: &mut String,
+    ask: &mut bool,
+    reveal: &mut bool,
+    wide: f32,
+) {
+    ui.label(tr!("Пароль"));
+    if *ask {
+        ui.add_enabled(
+            false,
+            TextEdit::singleline(&mut String::new())
+                .hint_text(tr!("будет запрошен при подключении"))
+                .desired_width(wide - 34.0),
+        );
+    } else {
+        secret(ui, pal, password, reveal, "", wide);
+    }
+    ui.end_row();
+    ui.label("");
+    let mut save = !*ask;
+    if ui
+        .checkbox(&mut save, tr!("Сохранить пароль"))
+        .on_hover_text(tr!(
+            "Без галочки пароль не хранится нигде и спрашивается при каждом подключении"
+        ))
+        .changed()
+    {
+        *ask = !save;
+        if *ask {
+            password.clear();
+        }
+    }
+    ui.end_row();
+}
+
+fn mapping_tab(ui: &mut Ui, pal: &Palette, p: &mut Profile, wide: f32) {
+    let deploy = &mut p.deploy;
+    if deploy.mappings.is_empty() {
+        deploy.mappings.push(crate::remote::Mapping::default());
+    }
+    let root = if p.directory.trim().is_empty() {
+        tr!("корневой путь").to_owned()
+    } else {
+        p.directory.trim().to_owned()
+    };
+    let mut drop = None;
+    egui::Grid::new("tror_connections_maps")
+        .num_columns(2)
+        .spacing([12.0, 8.0])
+        .min_col_width(LABEL_W)
+        .show(ui, |ui| {
+            let many = deploy.mappings.len() > 1;
+            for (i, map) in deploy.mappings.iter_mut().enumerate() {
+                ui.label(tr!("Локальная папка"));
+                ui.horizontal(|ui| {
+                    ui.add(
+                        TextEdit::singleline(&mut map.local)
+                            .hint_text(tr!("папка проекта на компьютере"))
+                            .desired_width(wide - 78.0),
+                    );
+                    if ui.button(tr!("Обзор…")).clicked()
+                        && let Some(dir) = crate::system::picker::files().pick_folder()
+                    {
+                        map.local = dir.display().to_string();
+                    }
+                });
+                ui.end_row();
+                ui.label(tr!("Путь на сервере"));
+                ui.horizontal(|ui| {
+                    ui.add(
+                        TextEdit::singleline(&mut map.remote)
+                            .hint_text(format!("/  ({root})"))
+                            .desired_width(wide - 34.0),
+                    )
+                    .on_hover_text(tr!(
+                        "Относительно корневого пути; абсолютный путь начинается с /"
+                    ));
+                    if many
+                        && crate::widgets::icon_button(ui, pal, Icon::Close)
+                            .on_hover_text(tr!("Удалить сопоставление"))
+                            .clicked()
+                    {
+                        drop = Some(i);
+                    }
+                });
+                ui.end_row();
+            }
+        });
+    if let Some(i) = drop {
+        deploy.mappings.remove(i);
+    }
+    if ui.button(tr!("+ Ещё сопоставление")).clicked() {
+        deploy.mappings.push(crate::remote::Mapping::default());
+    }
+    ui.add_space(8.0);
+    egui::Grid::new("tror_connections_deploy")
+        .num_columns(2)
+        .spacing([12.0, 8.0])
+        .min_col_width(LABEL_W)
+        .show(ui, |ui| {
+            ui.label(tr!("Исключить"));
+            ui.add(
+                TextEdit::singleline(&mut deploy.exclude)
+                    .hint_text(".git; node_modules; *.log")
+                    .desired_width(wide),
+            );
+            ui.end_row();
+            ui.label(tr!("Загрузка"));
+            ui.checkbox(
+                &mut deploy.upload_on_save,
+                tr!("загружать файл на сервер при сохранении"),
+            );
+            ui.end_row();
+        });
+    ui.add_space(6.0);
+    ui.label(
+        RichText::new(tr!(
+            "Файл из локальной папки после сохранения отправляется по тому же относительному пути на сервер, если хост подключён в панели хостов. Для папки из сопоставления в меню панели проекта есть «Сравнить с сервером»."
+        ))
+        .small()
+        .color(pal.subtext),
+    );
+}
+
+fn advanced_tab(
+    ui: &mut Ui,
+    pal: &Palette,
+    p: &mut Profile,
+    jumps: &[String],
+    tunnels: &[String],
+    wide: f32,
+) {
+    let tune = &mut p.tune;
+    let ftp = p.protocol != Protocol::Sftp;
+    egui::Grid::new("tror_connections_tune")
+        .num_columns(2)
+        .spacing([12.0, 8.0])
+        .min_col_width(LABEL_W)
+        .show(ui, |ui| {
+            ui.label(tr!("Таймаут, с"));
+            ui.add(
+                egui::DragValue::new(&mut tune.timeout)
+                    .range(0..=600)
+                    .custom_formatter(|v, _| {
+                        if v == 0.0 {
+                            tr!("как в настройках").into()
+                        } else {
+                            format!("{v}")
+                        }
+                    }),
+            );
+            ui.end_row();
+            ui.label(tr!("Keepalive, с"));
+            ui.add(
+                egui::DragValue::new(&mut tune.keepalive)
+                    .range(0..=3600)
+                    .custom_formatter(|v, _| {
+                        if v == 0.0 {
+                            "25".into()
+                        } else {
+                            format!("{v}")
+                        }
+                    }),
+            )
+            .on_hover_text(tr!(
+                "Как часто проверять простаивающее соединение, чтобы сервер его не закрыл"
+            ));
+            ui.end_row();
+            ui.label(tr!("Файлы"));
+            let mut shown = !tune.hide_dotfiles;
+            if ui
+                .checkbox(&mut shown, tr!("показывать скрытые (.htaccess, .env)"))
+                .changed()
+            {
+                tune.hide_dotfiles = !shown;
+            }
+            ui.end_row();
+        });
+    ui.add_space(6.0);
+    if ftp {
+        ui.label(RichText::new("FTP / FTPS").small().color(pal.subtext));
+        ui.separator();
+        egui::Grid::new("tror_connections_ftp")
+            .num_columns(2)
+            .spacing([12.0, 8.0])
+            .min_col_width(LABEL_W)
+            .show(ui, |ui| {
+                ui.label(tr!("Режим"));
+                let mut active = tune.active_ftp;
+                if segments(ui, &mut active, &[(false, tr!("Пассивный")), (true, tr!("Активный"))]) {
+                    tune.active_ftp = active;
+                }
+                ui.end_row();
+                ui.label(tr!("Список файлов"));
+                ui.checkbox(&mut tune.list_all, tr!("команда «LIST -a»"))
+                    .on_hover_text(tr!("Для серверов, которые без -a не показывают скрытые файлы"));
+                ui.end_row();
+                ui.label("");
+                ui.checkbox(&mut tune.no_mlsd, tr!("режим совместимости (без MLSD)"))
+                    .on_hover_text(tr!("Старые серверы неверно отвечают на MLSD; тогда список читается только через LIST"));
+                ui.end_row();
+                ui.label(tr!("Кодировка имён"));
+                let current = if tune.encoding.trim().is_empty() { "UTF-8".to_owned() } else { tune.encoding.clone() };
+                egui::ComboBox::from_id_salt("tror_conn_encoding").selected_text(current).width(160.0).show_ui(ui, |ui| {
+                    for name in ["UTF-8", "windows-1251", "KOI8-R", "IBM866", "windows-1252", "ISO-8859-1"] {
+                        let value = if name == "UTF-8" { String::new() } else { name.to_owned() };
+                        ui.selectable_value(&mut tune.encoding, value, name);
+                    }
+                });
+                ui.end_row();
+                ui.label(tr!("Сдвиг времени, ч"));
+                ui.add(egui::DragValue::new(&mut tune.time_shift).range(-14..=14))
+                    .on_hover_text(tr!("На сколько часов время сервера в списке LIST отличается от вашего; MLSD передаёт время точно"));
+                ui.end_row();
+            });
+    } else {
+        ui.label(RichText::new("SSH").small().color(pal.subtext));
+        ui.separator();
+        egui::Grid::new("tror_connections_ssh")
+            .num_columns(2)
+            .spacing([12.0, 8.0])
+            .min_col_width(LABEL_W)
+            .show(ui, |ui| {
+                jump_row(ui, &mut tune.jump, jumps, wide);
+                ui.label(tr!("SSH-консоль"));
+                ui.label(
+                    RichText::new(tr!("открывается из этого профиля, отдельный не нужен"))
+                        .small()
+                        .color(pal.subtext),
+                );
+                ui.end_row();
+                crate::widgets::appearance_rows(
+                    ui,
+                    pal,
+                    &mut p.term_theme,
+                    &mut p.term_font,
+                    &mut p.term_font_size,
+                    wide,
+                );
+                ui.label(tr!("Базы данных"));
+                let text = if tunnels.is_empty() {
+                    tr!("нет баз с туннелем через этот сервер").to_owned()
+                } else {
+                    tf!(
+                        "через SSH-туннель: {}",
+                        "via SSH tunnel: {}",
+                        tunnels.join(", ")
+                    )
+                };
+                ui.label(RichText::new(text).small().color(pal.subtext));
+                ui.end_row();
+            });
     }
 }

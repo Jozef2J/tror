@@ -11,6 +11,10 @@ pub(super) struct Jump {
     root: Option<PathBuf>,
     pub files: Vec<PathBuf>,
     rx: Option<Receiver<Vec<PathBuf>>>,
+    jobs: Vec<(usize, crate::remote::SearchJob)>,
+    asked: String,
+    typed_at: f64,
+    found: Vec<(usize, String)>,
 }
 
 #[derive(Clone)]
@@ -70,6 +74,8 @@ impl Jump {
         self.query = prefix.to_owned();
         self.picked = 0;
         self.focus = true;
+        self.asked.clear();
+        self.found.clear();
         if root != self.root || self.files.is_empty() {
             self.root = root.clone();
             self.files.clear();
@@ -166,9 +172,14 @@ impl TrorApp {
                 }
             }
             for (panel, remote) in self.remotes.iter().enumerate() {
-                let Some((profile, files)) = remote.quick_files() else {
+                let Some((profile, mut files)) = remote.quick_files() else {
                     continue;
                 };
+                for (from, path) in &self.jump.found {
+                    if *from == panel && !files.contains(path) {
+                        files.push(path.clone());
+                    }
+                }
                 for path in files {
                     let name = crate::remote::file_name(&path).to_owned();
                     if let Some((score, hits)) = score(query, &name) {
@@ -217,6 +228,7 @@ impl TrorApp {
         if self.jump.rx.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
+        self.server_names(ctx);
         let rows = self.jump_rows();
         let (up, down, enter, escape) = ctx.input_mut(|i| {
             (
@@ -267,6 +279,7 @@ impl TrorApp {
                         }
                         if field.changed() {
                             self.jump.picked = 0;
+                            self.jump.typed_at = ui.input(|i| i.time);
                         }
                         ui.add_space(6.0);
                         if rows.is_empty() {
@@ -355,6 +368,8 @@ impl TrorApp {
                         ui.add_space(4.0);
                         let hint = if self.jump.query.trim_start().starts_with('>') {
                             tr!("↑↓ выбрать · Enter выполнить · Esc закрыть")
+                        } else if !self.jump.jobs.is_empty() {
+                            tr!("↑↓ выбрать · Enter открыть · Esc закрыть · ищу на сервере…")
                         } else {
                             tr!("↑↓ выбрать · Enter открыть · Esc закрыть · ● файл с сервера")
                         };
@@ -392,6 +407,47 @@ impl TrorApp {
         if close {
             self.jump.open = false;
             self.focus_editor = true;
+            for (_, job) in self.jump.jobs.drain(..) {
+                job.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+    }
+
+    fn server_names(&mut self, ctx: &egui::Context) {
+        let jump = &mut self.jump;
+        jump.jobs.retain(|(panel, job)| {
+            while let Ok(event) = job.rx.try_recv() {
+                match event {
+                    crate::remote::SearchEvent::Hit { path, .. } => {
+                        if !jump.found.iter().any(|(p, f)| p == panel && *f == path) {
+                            jump.found.push((*panel, path));
+                        }
+                    }
+                    crate::remote::SearchEvent::Status(_) => {}
+                    _ => return false,
+                }
+            }
+            true
+        });
+        let query = jump.query.trim();
+        if query.starts_with(['>', ':']) || query.chars().count() < 2 || query == jump.asked {
+            return;
+        }
+        let wait = 0.35 - (ctx.input(|i| i.time) - jump.typed_at);
+        if wait > 0.0 {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
+            return;
+        }
+        jump.asked = query.to_owned();
+        jump.found.clear();
+        for (_, job) in jump.jobs.drain(..) {
+            job.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        for (index, panel) in self.remotes.iter().enumerate() {
+            let wake = ctx.clone();
+            if let Some(job) = panel.find_names(query, move || wake.request_repaint()) {
+                jump.jobs.push((index, job));
+            }
         }
     }
 }

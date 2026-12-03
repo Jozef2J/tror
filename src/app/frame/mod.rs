@@ -305,6 +305,7 @@ impl eframe::App for TrorApp {
             .filter_map(|d| d.path.clone())
             .collect();
         self.find_files.note_unsaved(&unsaved);
+        self.poll_follows(now);
         let found = self.find_files.poll().or(self.find_out.take());
         match found {
             Some(crate::remote::findfiles::Out::Open(path, line)) => {
@@ -468,6 +469,7 @@ impl eframe::App for TrorApp {
         dock::remember_homes(&dock);
         self.settings.remember_homes();
         self.dock = dock;
+        self.find_popup(&ctx, &pal, &mut actions);
         if ctx.input(|i| i.viewport().focused) == Some(true) {
             owner::remember_main();
         }
@@ -728,6 +730,7 @@ impl eframe::App for TrorApp {
         self.confirm_modal(&ctx);
         self.conflict_modal(&ctx);
         self.connections_modal(&ctx, &pal);
+        self.password_modal(&ctx, &pal);
         let mut panes = self.hosts_panes();
         panes.extend([Pane::Console, Pane::Db, Pane::Project]);
         for pane in panes {
@@ -805,8 +808,24 @@ impl TrorApp {
                 self.file_undo.push(FileUndo::Trashed(paths));
             }
             ProjectEvent::Upload(paths) => {
-                if let Some(panel) = self.remotes.iter_mut().find(|r| r.connected()) {
-                    panel.upload_local(paths);
+                let mut rest = Vec::new();
+                for path in paths {
+                    if !self.remotes.iter_mut().any(|r| r.upload_mapped(&path)) {
+                        rest.push(path);
+                    }
+                }
+                if !rest.is_empty()
+                    && let Some(panel) = self.remotes.iter_mut().find(|r| r.connected())
+                {
+                    panel.upload_local(rest);
+                }
+            }
+            ProjectEvent::Compare(folder) => {
+                if !self.remotes.iter_mut().any(|r| r.compare_mapped(&folder)) {
+                    self.notify(
+                        tr!("Папка не входит в сопоставления подключённого сервера — задайте их в «Подключения → Сопоставления»"),
+                        now,
+                    );
                 }
             }
             ProjectEvent::Toast(text) => self.notify(text, now),

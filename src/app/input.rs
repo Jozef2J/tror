@@ -23,7 +23,7 @@ impl TrorApp {
                 crate::system::keys::Pressed::Extra(action) => actions.push(action),
             }
         }
-        if self.search.open
+        if (self.search.open || self.find.files)
             && self.goto.is_none()
             && self.confirm.is_none()
             && !self.complete.open

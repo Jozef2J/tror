@@ -30,6 +30,7 @@ pub enum ProjectEvent {
     Undo,
     Preview(PathBuf),
     Trashed(Vec<PathBuf>),
+    Compare(PathBuf),
 }
 
 fn free_name(dir: &Path, name: &std::ffi::OsStr) -> PathBuf {
@@ -933,6 +934,13 @@ impl ProjectPanel {
                                 self.out.push(ProjectEvent::Upload(
                                     chosen.iter().map(|(p, _)| p.clone()).collect(),
                                 ));
+                            }
+                            if self.upload_target.is_some()
+                                && chosen.len() == 1
+                                && is_dir
+                                && ui.button(tr!("Сравнить с сервером…")).on_hover_text(tr!("Сравнивает папку с её парой на сервере из сопоставлений подключения")).clicked()
+                            {
+                                self.out.push(ProjectEvent::Compare(path.clone()));
                             }
                             let parent = chosen.first().and_then(|(p, _)| p.parent().map(Path::to_path_buf));
                             if self.archiving.is_none()

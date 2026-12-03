@@ -7,6 +7,7 @@ use eframe::egui::{self, Button, Key, Rect, RichText, ScrollArea, Sense, TextEdi
 use crate::widgets::{dialog, dialog_button, size_label};
 use crate::remote::{self, Attrs, Cmd, Connection, Entry, Event, Profile, Protocol, Store};
 use crate::theme::Palette;
+mod deploy;
 mod dialogs;
 mod listing;
 mod search;
@@ -53,6 +54,7 @@ pub enum PanelEvent {
         server: Vec<u8>,
     },
     Console(Box<remote::TermProfile>),
+    Follow(String),
     Relay {
         target: u8,
         path: String,
@@ -271,6 +273,8 @@ pub struct RemotePanel {
     search_excludes: String,
     search_job: Option<remote::SearchJob>,
     hits: Vec<(String, Option<usize>, String)>,
+    folded: std::collections::HashSet<String>,
+    root: String,
     search_status: String,
     open_at: HashMap<String, usize>,
 }
@@ -308,6 +312,8 @@ impl RemotePanel {
                 .unwrap_or_else(|| DEFAULT_EXCLUDES.to_owned()),
             search_job: None,
             hits: Vec::new(),
+            folded: Default::default(),
+            root: String::new(),
             search_status: String::new(),
             open_at: HashMap::new(),
             store,
@@ -1134,6 +1140,7 @@ impl RemotePanel {
                 }
                 Event::Connected { home, fingerprint } => {
                     self.connected = true;
+                    self.root = home.clone();
                     self.no_times = false;
                     self.pending = 0;
                     if let (Some(print), Some(p)) =
@@ -1339,7 +1346,7 @@ impl RemotePanel {
                                 by_time: !self.no_times,
                                 remove: false,
                                 include: String::new(),
-                                exclude: String::new(),
+                                exclude: self.deploy_exclude(),
                                 no_times: self.no_times,
                             });
                         }

@@ -10,6 +10,7 @@ impl TrorApp {
                 None => (!range.is_empty() && range.len() < 200).then(|| doc.selected_text()),
             }
         });
+        self.find.files = false;
         self.search.open(replace, picked);
     }
 
@@ -176,6 +177,7 @@ impl TrorApp {
                 }
             }
             Action::Quit => ctx.send_viewport_cmd(ViewportCommand::Close),
+            Action::Find if self.find.files => self.find_mode(false),
             Action::Find if self.search.open => self.run(Action::CloseSearch, ctx),
             Action::Find => self.open_search(false),
             Action::Replace => self.open_search(true),
@@ -189,6 +191,7 @@ impl TrorApp {
             }
             Action::CloseSearch => {
                 self.search.close();
+                self.find.files = false;
                 self.focus_editor = true;
             }
             Action::GotoLine => {
@@ -350,11 +353,12 @@ impl TrorApp {
                     }
                 });
                 self.search.close();
-                self.settings.show_attached(&mut self.dock, Pane::FindFiles);
+                self.find.files = true;
                 self.find_files.show(seed);
             }
             Action::SearchServer(index) => {
                 self.run(Action::FindFiles, ctx);
+                self.find_files.search_tabs_only(false);
                 self.find.scope = 2 + index;
             }
             Action::MacroRecord => {

@@ -62,6 +62,22 @@ impl Document {
         self.set_syntax(syntax);
     }
 
+    pub fn append_tail(&mut self, text: &str) -> usize {
+        let end = self.len();
+        let follow = self.sel.1 >= end;
+        let keep = self.sel;
+        self.sel = (end, end);
+        self.insert_text(text);
+        self.sel = if follow {
+            (self.len(), self.len())
+        } else {
+            keep
+        };
+        self.forget_history();
+        self.mark_saved(self.version);
+        end
+    }
+
     pub fn start_as(&mut self, eol: u8, cp1251: bool) {
         match eol {
             1 => self.eol = Eol::Lf,

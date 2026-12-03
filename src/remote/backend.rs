@@ -25,6 +25,7 @@ pub(super) fn connect_sftp(
         wake();
         matches!(cmds.recv(), Ok(Cmd::TrustHost(true)))
     };
+    listing_for(profile);
     let stream = tcp(profile)?;
     let socket = stream.try_clone().ok();
     let (session, accepted) = handshake(stream, profile, known, &confirm)?;
@@ -71,7 +72,49 @@ pub(super) fn data_address(offered: std::net::SocketAddr, control: std::net::Soc
     }
 }
 
+#[derive(Debug)]
+struct Charset(&'static encoding_rs::Encoding);
+
+impl suppaftp::Encoding for Charset {
+    fn decode(&self, bytes: &[u8]) -> String {
+        self.0.decode_without_bom_handling(bytes).0.into_owned()
+    }
+
+    fn encode(&self, text: &str) -> std::io::Result<Vec<u8>> {
+        let (bytes, _, failed) = self.0.encode(text);
+        if failed {
+            Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, tf!("имя «{text}» не записать в кодировке {}", "\"{text}\" cannot be written in {}", self.0.name())))
+        } else {
+            Ok(bytes.into_owned())
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct Listing {
+    hide_dotfiles: bool,
+    shift: i64,
+    list_all: bool,
+    mlsd: Option<bool>,
+}
+
+thread_local! {
+    static LISTING: std::cell::Cell<Listing> = const { std::cell::Cell::new(Listing { hide_dotfiles: false, shift: 0, list_all: false, mlsd: None }) };
+}
+
+fn listing_for(profile: &Profile) {
+    let ftp = profile.protocol != Protocol::Sftp;
+    LISTING.set(Listing {
+        hide_dotfiles: profile.tune.hide_dotfiles,
+        shift: profile.tune.time_shift as i64 * 3600,
+        list_all: ftp && profile.tune.list_all,
+        mlsd: (!ftp || profile.tune.no_mlsd).then_some(false),
+    });
+}
+
 pub(super) fn connect_ftp(profile: &Profile) -> Result<(Backend, String), String> {
+    let profile = &*crate::remote::ssh::with_password(profile)?;
+    listing_for(profile);
     let control;
     let ftp = if profile.protocol == Protocol::FtpsImplicit {
         let address = profile
@@ -100,7 +143,7 @@ pub(super) fn connect_ftp(profile: &Profile) -> Result<(Backend, String), String
         let stream = tcp(profile)?;
         control = stream.peer_addr().map_err(|e| e.to_string())?;
         stream
-            .set_read_timeout(Some(Duration::from_millis(IO_TIMEOUT_MS as u64)))
+            .set_read_timeout(Some(Duration::from_millis(crate::remote::ssh::io_timeout(profile) as u64)))
             .ok();
         let mut ftp = suppaftp::NativeTlsFtpStream::connect_with_stream(stream)
             .map_err(|e| tf!("ошибка FTP: {e}", "FTP error: {e}"))?;
@@ -138,8 +181,21 @@ pub(super) fn connect_ftp(profile: &Profile) -> Result<(Backend, String), String
     } else {
         profile.user.trim()
     };
-    ftp.login(user, profile.password.as_str())
-        .map_err(|e| tf!("вход не выполнен: {e}", "login failed: {e}"))?;
+    if profile.tune.active_ftp {
+        ftp = ftp.active_mode(crate::remote::connect_timeout());
+        trace::client("[FTP] active mode");
+    }
+    let charset = profile.tune.encoding.trim();
+    if !charset.is_empty() && !charset.eq_ignore_ascii_case("utf-8") {
+        let encoding = encoding_rs::Encoding::for_label(charset.as_bytes())
+            .ok_or_else(|| tf!("неизвестная кодировка {charset}", "unknown encoding {charset}"))?;
+        ftp.set_encoding(Charset(encoding));
+        trace::client(format!("[FTP] file names in {}", encoding.name()));
+    }
+    if let Err(e) = ftp.login(user, profile.password.as_str()) {
+        forget_password(&profile.user, &profile.host, profile.port);
+        return Err(tf!("вход не выполнен: {e}", "login failed: {e}"));
+    }
     ftp.transfer_type(suppaftp::types::FileType::Binary)
         .map_err(|e| e.to_string())?;
     let home = ftp.pwd().unwrap_or_else(|_| "/".into());
@@ -216,12 +272,47 @@ impl Backend {
                     })
                 })
                 .collect::<Vec<_>>(),
-            Backend::Ftp(ftp) => ftp
-                .list(Some(path))
-                .map_err(|e| e.to_string())?
-                .iter()
-                .filter_map(|line| line.parse::<suppaftp::list::File>().ok())
-                .map(|f| Entry {
+            Backend::Ftp(ftp) => {
+                let mut opts = LISTING.get();
+                let mut files = None;
+                if opts.mlsd != Some(false) {
+                    match ftp.mlsd(Some(path)) {
+                        Ok(lines) => {
+                            if opts.mlsd.is_none() {
+                                trace::client("[FTP] MLSD");
+                            }
+                            opts.mlsd = Some(true);
+                            files = Some(
+                                lines
+                                    .iter()
+                                    .filter_map(|l| suppaftp::list::ListParser::parse_mlsd(l).ok())
+                                    .filter(|f| f.name() != "." && f.name() != "..")
+                                    .collect::<Vec<_>>(),
+                            );
+                        }
+                        Err(suppaftp::FtpError::UnexpectedResponse(r)) if opts.mlsd.is_none() && matches!(r.status.code(), 500..=504) => {
+                            trace::client("[FTP] MLSD not supported, using LIST");
+                            opts.mlsd = Some(false);
+                        }
+                        Err(e) => return Err(e.to_string()),
+                    }
+                    LISTING.set(opts);
+                }
+                let shift = if files.is_some() { 0 } else { opts.shift };
+                let files = match files {
+                    Some(files) => files,
+                    None => {
+                        let all = if opts.list_all { ftp.cwd(path).and_then(|_| ftp.list(Some("-a"))).ok() } else { None };
+                        match all {
+                            Some(lines) => lines,
+                            None => ftp.list(Some(path)).map_err(|e| e.to_string())?,
+                        }
+                            .iter()
+                            .filter_map(|line| line.parse::<suppaftp::list::File>().ok())
+                            .collect()
+                    }
+                };
+                files.into_iter().map(|f| Entry {
                     name: f.name().to_owned(),
                     is_dir: f.is_directory(),
                     link: f.is_symlink(),
@@ -231,16 +322,19 @@ impl Backend {
                         .duration_since(std::time::UNIX_EPOCH)
                         .ok()
                         .map(|d| d.as_secs())
-                        .filter(|secs| *secs > 0),
+                        .filter(|secs| *secs > 0)
+                        .map(|secs| secs.saturating_add_signed(-shift)),
                     perm: ftp_mode(&f),
                     owner: match (f.uid(), f.gid()) {
                         (Some(u), Some(g)) => format!("{u}:{g}"),
                         _ => String::new(),
                     },
                 })
-                .collect(),
+                .collect()
+            }
         };
-        entries.retain(|e| e.name != "." && e.name != "..");
+        let opts = LISTING.get();
+        entries.retain(|e| e.name != "." && e.name != ".." && !(opts.hide_dotfiles && e.name.starts_with('.')));
         sort(&mut entries);
         Ok(entries)
     }
@@ -624,4 +718,47 @@ fn drain(reader: &mut impl Read) -> Vec<u8> {
         kept.extend_from_slice(&buffer[..read.min(room)]);
     }
     kept
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ftp(port: u16) -> Profile {
+        Profile {
+            name: "t".into(),
+            protocol: Protocol::Ftp,
+            host: "127.0.0.1".into(),
+            port,
+            user: "jozef".into(),
+            password: "secret".into(),
+            ..Default::default()
+        }
+    }
+
+    fn names(profile: &Profile) -> Vec<String> {
+        let (mut backend, home) = connect_ftp(profile).unwrap();
+        let mut list: Vec<String> = backend.list(&home).unwrap().into_iter().map(|e| e.name).collect();
+        list.sort();
+        list
+    }
+
+    #[test]
+    #[ignore]
+    fn live_ftp_listing_options() {
+        let all = names(&ftp(2121));
+        assert!(all.contains(&".hidden".to_owned()) && all.contains(&"Привет.txt".to_owned()));
+        let mut hidden = ftp(2121);
+        hidden.tune.hide_dotfiles = true;
+        assert!(!names(&hidden).iter().any(|n| n.starts_with('.')));
+        let mut old = ftp(2122);
+        old.tune.encoding = "windows-1251".into();
+        old.tune.list_all = true;
+        assert_eq!(names(&old), all);
+        let mut active = ftp(2121);
+        active.tune.active_ftp = true;
+        active.tune.no_mlsd = true;
+        assert_eq!(names(&active), all);
+        assert!(!names(&ftp(2122)).contains(&"Привет.txt".to_owned()));
+    }
 }

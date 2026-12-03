@@ -404,6 +404,17 @@ impl RemotePanel {
                                 });
                             }
                             ui.separator();
+                            if chosen.len() == 1
+                                && !is_dir
+                                && self.sftp()
+                                && ui
+                                    .button(tr!("Следить за файлом (tail -f)"))
+                                    .on_hover_text(tr!("Открывает вкладку, в которую дописываются новые строки файла, например лога"))
+                                    .clicked()
+                            {
+                                self.notes.push(PanelEvent::Follow(path.clone()));
+                                ui.close();
+                            }
                             if chosen.len() == 1 && is_dir {
                                 if ui.button(tr!("Открыть консоль здесь")).clicked() {
                                     self.console_here(&path);

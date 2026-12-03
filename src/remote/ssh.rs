@@ -1,14 +1,133 @@
 use super::*;
 
+struct Ask {
+    key: String,
+    reply: std::sync::mpsc::Sender<Option<String>>,
+}
+
+static ASKS: std::sync::Mutex<Vec<Ask>> = std::sync::Mutex::new(Vec::new());
+static SESSION: std::sync::Mutex<BTreeMap<String, String>> = std::sync::Mutex::new(BTreeMap::new());
+static WAKE: std::sync::OnceLock<eframe::egui::Context> = std::sync::OnceLock::new();
+
+pub fn wake_with(ctx: &eframe::egui::Context) {
+    let _ = WAKE.set(ctx.clone());
+}
+
+fn session_key(user: &str, host: &str, port: u16) -> String {
+    format!("{}@{}:{port}", user.trim(), host.trim())
+}
+
+pub fn ask_password(user: &str, host: &str, port: u16) -> Result<String, String> {
+    let key = session_key(user, host, port);
+    if let Some(known) = SESSION.lock().ok().and_then(|s| s.get(&key).cloned()) {
+        return Ok(known);
+    }
+    let (reply, answer) = std::sync::mpsc::channel();
+    if let Ok(mut asks) = ASKS.lock() {
+        asks.push(Ask { key, reply });
+    }
+    if let Some(ctx) = WAKE.get() {
+        ctx.request_repaint();
+    }
+    match answer.recv() {
+        Ok(Some(password)) => Ok(password),
+        _ => Err(tr!("вход отменён: пароль не введён").into()),
+    }
+}
+
+pub fn forget_password(user: &str, host: &str, port: u16) {
+    if let Ok(mut session) = SESSION.lock() {
+        session.remove(&session_key(user, host, port));
+    }
+}
+
+pub fn pending_ask() -> Option<String> {
+    ASKS.lock().ok()?.first().map(|a| a.key.clone())
+}
+
+pub fn answer_ask(key: &str, password: Option<String>, remember: bool) {
+    if remember
+        && let Some(password) = &password
+        && let Ok(mut session) = SESSION.lock()
+    {
+        session.insert(key.to_owned(), password.clone());
+    }
+    if let Ok(mut asks) = ASKS.lock() {
+        asks.retain(|a| {
+            if a.key == key {
+                let _ = a.reply.send(password.clone());
+                false
+            } else {
+                true
+            }
+        });
+    }
+}
+
+pub(super) fn with_password(profile: &Profile) -> Result<std::borrow::Cow<'_, Profile>, String> {
+    if profile.ask_password && profile.password.is_empty() && profile.key_file.trim().is_empty() {
+        let password = ask_password(&profile.user, &profile.host, profile.port)?;
+        Ok(std::borrow::Cow::Owned(Profile { password, ..profile.clone() }))
+    } else {
+        Ok(std::borrow::Cow::Borrowed(profile))
+    }
+}
+
+pub(super) fn io_timeout(profile: &Profile) -> u32 {
+    match profile.tune.timeout {
+        0 => IO_TIMEOUT_MS,
+        secs => (secs * 1000).max(5000),
+    }
+}
+
 pub(super) fn tcp(profile: &Profile) -> Result<TcpStream, String> {
+    let jump = profile.tune.jump.trim();
+    if !jump.is_empty() && jump != profile.name {
+        return hop(profile, jump);
+    }
     let address = profile
         .address()
         .to_socket_addrs()
         .map_err(|e| tf!("не удалось найти хост: {e}", "could not resolve the host: {e}"))?
         .next()
         .ok_or(tr!("не удалось найти хост"))?;
-    TcpStream::connect_timeout(&address, crate::remote::connect_timeout())
-        .map_err(|e| tf!("нет соединения: {e}", "no connection: {e}"))
+    let limit = match profile.tune.timeout {
+        0 => crate::remote::connect_timeout(),
+        secs => Duration::from_secs(secs as u64),
+    };
+    TcpStream::connect_timeout(&address, limit).map_err(|e| tf!("нет соединения: {e}", "no connection: {e}"))
+}
+
+fn hop(profile: &Profile, jump: &str) -> Result<TcpStream, String> {
+    let store = Store::load(eframe::storage_dir("Tror").map(|dir| dir.join("connections.json")));
+    let mut via = store
+        .find::<Profile>(jump)
+        .filter(|p| p.protocol == Protocol::Sftp)
+        .cloned()
+        .ok_or_else(|| tf!("промежуточный хост «{jump}» не найден среди SFTP-подключений", "jump host \"{jump}\" is not among the SFTP connections"))?;
+    via.tune.jump.clear();
+    let known = store.known_host(&via.address());
+    let fresh = known.is_none();
+    let (session, _) = open_session(&via, known.as_deref(), &|_, _| false).map_err(|e| {
+        if fresh {
+            tf!("промежуточный хост «{jump}»: сначала подключитесь к нему и подтвердите его ключ", "jump host \"{jump}\": connect to it first and confirm its key")
+        } else {
+            tf!("промежуточный хост «{jump}»: {e}", "jump host \"{jump}\": {e}")
+        }
+    })?;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+    let local = listener.local_addr().map_err(|e| e.to_string())?;
+    let (host, port) = (profile.host.trim().to_owned(), profile.port);
+    trace::line(format!("[SSH] via {jump}: 127.0.0.1:{} -> {host}:{port}", local.port()), false);
+    std::thread::spawn(move || {
+        if let Ok((stream, _)) = listener.accept() {
+            let stop = AtomicBool::new(false);
+            if let Err(e) = forward(&session, stream, &host, port, &stop) {
+                trace::line(format!("[SSH] jump host: {e}"), true);
+            }
+        }
+    });
+    TcpStream::connect_timeout(&local, crate::remote::connect_timeout()).map_err(|e| tf!("нет соединения: {e}", "no connection: {e}"))
 }
 
 pub(super) fn fingerprint(session: &ssh2::Session) -> Option<String> {
@@ -32,7 +151,7 @@ pub(super) fn handshake(
 ) -> Result<(ssh2::Session, Option<String>), String> {
     let mut session = ssh2::Session::new().map_err(|e| e.to_string())?;
     session.set_tcp_stream(stream);
-    session.set_timeout(IO_TIMEOUT_MS);
+    session.set_timeout(io_timeout(profile));
     session
         .handshake()
         .map_err(|e| tf!("ошибка SSH: {e}", "SSH error: {e}"))?;
@@ -68,6 +187,7 @@ pub(super) fn handshake(
         trace::line("[SSH] host key accepted", false);
         accepted = Some(print);
     }
+    let profile = &*with_password(profile)?;
     let user = profile.user.trim();
     if let Ok(methods) = session.auth_methods(user) {
         trace::server(format!("[SSH] auth methods: {methods}"));
@@ -122,6 +242,7 @@ pub(super) fn handshake(
     }
     if let Err(e) = &auth {
         trace::line(format!("[SSH] {e}"), true);
+        forget_password(&profile.user, &profile.host, profile.port);
         if !key.is_empty()
             && let Err(why) = key_kind(key)
         {

@@ -297,6 +297,19 @@ impl FindFiles {
         }
     }
 
+    pub fn search_tabs_only(&mut self, on: bool) {
+        if self.in_tabs != on {
+            self.in_tabs = on;
+            self.hits.clear();
+            self.note.clear();
+            self.confirm = false;
+        }
+    }
+
+    pub fn query(&self) -> &str {
+        &self.query
+    }
+
     pub fn show(&mut self, seed: Option<String>) {
         self.focus = true;
         if let Some(text) = seed {
@@ -637,26 +650,55 @@ impl FindFiles {
             );
         });
         let in_tabs = self.in_tabs;
-        ui.add_enabled_ui(!in_tabs, |ui| {
+        if !in_tabs {
             let mut pick = false;
-            boxed(ui, &mut |ui| {
-                let hint = project
-                    .map(|p| p.display().to_string())
-                    .unwrap_or_else(|| tr!("папка для поиска").into());
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.dir)
-                        .frame(egui::Frame::NONE)
-                    .margin(egui::Margin::ZERO)
-                    .min_size(egui::vec2(0.0, 20.0))
-                    .align(egui::Align2::LEFT_CENTER)
-                        .hint_text(hint)
-                        .desired_width((ui.available_width() - 32.0).max(40.0)),
-                )
-                .on_hover_text(tr!("Папка; пусто — папка проекта"));
-                pick |= ui
-                    .add_sized(egui::vec2(26.0, 20.0), Button::new("…").fill(egui::Color32::TRANSPARENT))
-                    .on_hover_text(tr!("Выбрать папку"))
-                    .clicked();
+            let sized = |ui: &mut Ui, w: f32, add: &mut dyn FnMut(&mut Ui)| {
+                egui::Frame::new()
+                    .fill(pal.surface)
+                    .corner_radius(6.0)
+                    .inner_margin(egui::Margin { left: 8, right: 2, top: 3, bottom: 3 })
+                    .show(ui, |ui| {
+                        ui.set_width(w - 10.0);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 1.0;
+                            add(ui);
+                        });
+                    });
+            };
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let mask_w = (width * 0.3).clamp(110.0, 170.0);
+                sized(ui, width - mask_w - 8.0, &mut |ui| {
+                    let hint = project
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_else(|| tr!("папка для поиска").into());
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.dir)
+                            .frame(egui::Frame::NONE)
+                            .margin(egui::Margin::ZERO)
+                            .min_size(egui::vec2(0.0, 20.0))
+                            .align(egui::Align2::LEFT_CENTER)
+                            .hint_text(hint)
+                            .desired_width((ui.available_width() - 28.0).max(40.0)),
+                    )
+                    .on_hover_text(tr!("Папка; пусто — папка проекта"));
+                    pick |= ui
+                        .add_sized(egui::vec2(24.0, 20.0), Button::new("…").fill(egui::Color32::TRANSPARENT))
+                        .on_hover_text(tr!("Выбрать папку"))
+                        .clicked();
+                });
+                sized(ui, mask_w, &mut |ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.mask)
+                            .frame(egui::Frame::NONE)
+                            .margin(egui::Margin::ZERO)
+                            .min_size(egui::vec2(0.0, 20.0))
+                            .align(egui::Align2::LEFT_CENTER)
+                            .hint_text(tr!("*.php, *.js"))
+                            .desired_width(ui.available_width()),
+                    )
+                    .on_hover_text(tr!("Файлы: пусто — все, или маски через запятую"));
+                });
             });
             if pick {
                 let mut dialog = crate::system::picker::files();
@@ -667,38 +709,7 @@ impl FindFiles {
                     self.dir = dir.display().to_string();
                 }
             }
-            boxed(ui, &mut |ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.mask)
-                        .frame(egui::Frame::NONE)
-                    .margin(egui::Margin::ZERO)
-                    .min_size(egui::vec2(0.0, 20.0))
-                    .align(egui::Align2::LEFT_CENTER)
-                        .hint_text(tr!("Файлы: все или *.php, *.js"))
-                        .desired_width(ui.available_width()),
-                );
-            });
-        });
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 10.0;
-            let mut gitignore = !self.all_files;
-            if ui
-                .add_enabled(!in_tabs, egui::Checkbox::new(&mut gitignore, RichText::new(tr!("без .gitignore")).small()))
-                .on_hover_text(tr!("Пропускать файлы из .gitignore"))
-                .changed()
-            {
-                self.all_files = !gitignore;
-            }
-            if ui
-                .checkbox(&mut self.in_tabs, RichText::new(tr!("в открытых вкладках")).small())
-                .on_hover_text(tr!("Ищет и заменяет в тексте вкладок, включая несохранённые правки; замена отменяется Ctrl+Z"))
-                .changed()
-            {
-                self.hits.clear();
-                self.note.clear();
-                self.confirm = false;
-            }
-        });
+        }
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             let ready = !self.query.is_empty() && !busy && (root.is_some() || self.in_tabs);
@@ -706,6 +717,16 @@ impl FindFiles {
                 .add_enabled(ready, crate::widgets::primary(tr!("Найти"), pal))
                 .on_hover_text(tr!("Enter в поле поиска"))
                 .clicked();
+            if !in_tabs {
+                let mut gitignore = !self.all_files;
+                if ui
+                    .checkbox(&mut gitignore, RichText::new(tr!("без .gitignore")).small())
+                    .on_hover_text(tr!("Пропускать файлы из .gitignore"))
+                    .changed()
+                {
+                    self.all_files = !gitignore;
+                }
+            }
             if busy {
                 ui.spinner();
                 if ui.button(tr!("Остановить")).clicked() {

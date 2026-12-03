@@ -62,7 +62,6 @@ impl Lit for egui::Response {
 
 pub const FORM_LABEL: f32 = 86.0;
 pub const FORM_ROW: f32 = 28.0;
-pub const RESULTS: f32 = 320.0;
 
 pub fn form_label(ui: &mut Ui, pal: &Palette, text: &str) {
     ui.allocate_ui_with_layout(
@@ -179,6 +178,36 @@ pub fn segmented<T: PartialEq + Copy>(
             }
         });
     changed
+}
+
+pub fn chip(ui: &mut Ui, pal: &Palette, on: bool, glyph: Option<Icon>, label: &str) -> egui::Response {
+    let font = egui::FontId::proportional(12.5);
+    let galley = ui.painter().layout_no_wrap(label.to_owned(), font, if on { pal.text } else { pal.subtext });
+    let lead = if glyph.is_some() { 18.0 } else { 0.0 };
+    let size = egui::vec2(galley.size().x + lead + 20.0, 24.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, label));
+    let fill = if on {
+        pal.accent.gamma_multiply(0.22)
+    } else if response.hovered() {
+        pal.surface_hover
+    } else {
+        pal.surface
+    };
+    ui.painter().rect_filled(rect, 12.0, fill);
+    if on {
+        ui.painter().rect_stroke(rect, 12.0, Stroke::new(1.0, pal.accent.gamma_multiply(0.6)), egui::StrokeKind::Inside);
+    }
+    if let Some(icon) = glyph {
+        paint_glyph(ui.painter(), egui::pos2(rect.left() + 18.0, rect.center().y), icon, if on { pal.accent } else { pal.subtext });
+    }
+    ui.painter().galley(
+        egui::pos2(rect.left() + 10.0 + lead, rect.center().y - galley.size().y / 2.0),
+        galley,
+        pal.text,
+    );
+    response
 }
 
 pub fn window_frame(pal: &Palette) -> egui::Frame {
