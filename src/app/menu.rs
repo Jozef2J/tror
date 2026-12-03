@@ -339,6 +339,11 @@ impl TrorApp {
             });
             ui.menu_button(tr!("Подключения"), |ui| {
                 ui.set_min_width(280.0);
+                if item(ui, tr!("Все подключения…"), "", true) {
+                    crate::remote::ask_editor(crate::remote::Section::Hosts, None, false);
+                    ui.close();
+                }
+                ui.separator();
                 let label = if self.pane_open(Pane::Hosts) {
                     tr!("Скрыть удалённые хосты")
                 } else {

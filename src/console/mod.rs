@@ -2,16 +2,16 @@ pub mod terminal;
 pub mod telnet;
 pub mod mosh;
 pub mod local;
+mod view;
 
 use std::path::PathBuf;
-use std::sync::mpsc::Receiver;
 
 use eframe::egui::{
     self, Button, Color32, FontId, Rect, RichText, ScrollArea, Sense, Stroke, TextEdit,
     Ui,
 };
 
-use crate::widgets::{dialog, dialog_button, port_field};
+use crate::widgets::{dialog, dialog_button};
 use crate::remote::{self, Profile, Shell, ShellCmd, ShellEvent, Store, TermProfile, TermProtocol};
 use terminal::Screen;
 use crate::theme::Palette;
@@ -32,15 +32,6 @@ pub enum Split {
 }
 
 impl Split {
-    fn next(self) -> Self {
-        match self {
-            Split::Single => Split::Columns,
-            Split::Columns => Split::Rows,
-            Split::Rows => Split::Grid,
-            Split::Grid => Split::Single,
-        }
-    }
-
     fn label(self) -> &'static str {
         match self {
             Split::Single => tr!("Один сеанс"),
@@ -79,14 +70,6 @@ impl Session {
     }
 }
 
-struct Editor {
-    drafts: Vec<TermProfile>,
-    index: usize,
-    reveal: bool,
-    probe: Option<Receiver<Result<String, String>>>,
-    result: Option<Result<String, String>>,
-}
-
 pub struct ConsolePanel {
     pub store: Store,
     store_seen: u64,
@@ -94,11 +77,17 @@ pub struct ConsolePanel {
     active: usize,
     split: Split,
     next_id: u64,
-    editor: Option<Editor>,
     focused: bool,
     tabs_scroll: Option<f32>,
     tabs_overflow: bool,
     pub cwd: Option<std::path::PathBuf>,
+    recent: Vec<String>,
+    launch_query: String,
+    launch_focus: bool,
+    find: Option<String>,
+    find_focus: bool,
+    find_keep: bool,
+    find_miss: bool,
 }
 
 
@@ -176,11 +165,17 @@ impl ConsolePanel {
             active: 0,
             split: Split::Single,
             next_id: 1,
-            editor: None,
             focused: false,
             tabs_scroll: None,
             tabs_overflow: false,
             cwd: None,
+            recent: Vec::new(),
+            launch_query: String::new(),
+            launch_focus: false,
+            find: None,
+            find_focus: false,
+            find_keep: false,
+            find_miss: false,
         }
     }
 
@@ -196,7 +191,7 @@ impl ConsolePanel {
     }
 
     pub fn modal_open(&self) -> bool {
-        self.editor.is_some() || self.sessions.iter().any(|s| s.host_key.is_some())
+        self.sessions.iter().any(|s| s.host_key.is_some())
     }
 
     pub fn fonts(&self) -> Vec<PathBuf> {
@@ -242,6 +237,7 @@ impl ConsolePanel {
     }
 
     pub fn open(&mut self, profile: TermProfile, ctx: &egui::Context) {
+        self.remember(&profile);
         let id = self.next_id;
         self.next_id += 1;
         let mut session = Session {
@@ -368,13 +364,6 @@ impl ConsolePanel {
                 notes.push(tf!("Не удалось сохранить ключ: {e}", "Could not save the key: {e}"));
             }
         }
-        if let Some(editor) = &mut self.editor
-            && let Some(rx) = &editor.probe
-            && let Ok(result) = rx.try_recv()
-        {
-            editor.probe = None;
-            editor.result = Some(result);
-        }
         notes
     }
 
@@ -391,59 +380,6 @@ impl ConsolePanel {
         }
     }
 
-    fn quick_menu(&mut self, ui: &mut Ui, ctx: &egui::Context) {
-        ui.set_width(280.0);
-        ui.spacing_mut().button_padding = egui::vec2(10.0, 5.0);
-        let mut open = None;
-        if ui
-            .button(tr!("Локальный терминал"))
-            .on_hover_text(tf!(
-                "{} на этом компьютере, в папке проекта",
-                "{} on this computer, in the project folder",
-                crate::console::local::program()
-            ))
-            .clicked()
-        {
-            open = Some(self.local_profile());
-        }
-        ui.separator();
-        let names: Vec<(String, String)> = self
-            .store
-            .iter::<TermProfile>()
-            .map(|p| (p.name.clone(), p.protocol.label().to_owned()))
-            .collect();
-        let hosts: Vec<_> = self
-            .store
-            .iter::<Profile>()
-            .filter(|p| p.protocol == remote::Protocol::Sftp)
-            .cloned()
-            .collect();
-        if !hosts.is_empty() {
-            ui.menu_button(tr!("По профилю SFTP"), |ui| {
-                for host in &hosts {
-                    if ui.button(&host.name).clicked() {
-                        open = Some(TermProfile::from_host(host));
-                    }
-                }
-            });
-            ui.separator();
-        }
-        let action = crate::widgets::profile_list(
-            ui,
-            egui::Id::unique("tror_term_profiles"),
-            &names,
-            None,
-            tr!("Добавить подключение…"),
-        );
-        if let Some(action) = action {
-            self.profile_action(action, ctx);
-        }
-        if let Some(profile) = open {
-            self.open(profile, ctx);
-            ui.close();
-        }
-    }
-
     fn profile_action(&mut self, action: crate::widgets::ProfileAction, ctx: &egui::Context) {
         use crate::widgets::ProfileAction;
         match action {
@@ -453,10 +389,8 @@ impl ConsolePanel {
                 }
             }
             ProfileAction::Edit(i) => {
-                self.open_editor(false);
-                if let Some(editor) = &mut self.editor {
-                    editor.index = i.min(editor.drafts.len().saturating_sub(1));
-                }
+                let name = self.store.get::<TermProfile>(i).map(|p| p.name.clone());
+                remote::ask_editor(remote::Section::Consoles, name, false);
             }
             ProfileAction::Rename(i, name) => {
                 let _ = self.store.rename::<TermProfile>(i, name);
@@ -469,28 +403,25 @@ impl ConsolePanel {
     }
 
     fn open_editor(&mut self, new: bool) {
-        let mut drafts = self.store.drafts::<TermProfile>();
-        if new || drafts.is_empty() {
-            drafts.push(TermProfile {
-                name: tf!("Сервер {}", "Server {}", drafts.len() + 1),
-                ..Default::default()
-            });
+        let current = self.sessions.get(self.active).map(|s| (s.profile.origin.clone(), s.profile.name.clone()));
+        match current {
+            Some((Some(host), _)) if !new => remote::ask_editor(remote::Section::Hosts, Some(host), false),
+            Some((None, name)) if !new && self.store.find::<TermProfile>(&name).is_some() => {
+                remote::ask_editor(remote::Section::Consoles, Some(name), false)
+            }
+            _ => remote::ask_editor(remote::Section::Consoles, None, new),
         }
-        let index = if new {
-            drafts.len() - 1
-        } else {
-            self.sessions
-                .get(self.active)
-                .and_then(|s| drafts.iter().position(|d| d.name == s.profile.name))
-                .unwrap_or(0)
-        };
-        self.editor = Some(Editor {
-            drafts,
-            index,
-            reveal: false,
-            probe: None,
-            result: None,
-        });
+    }
+
+    pub fn open_named(&mut self, ctx: &egui::Context, name: &str) {
+        let profile = self
+            .store
+            .find::<TermProfile>(name)
+            .cloned()
+            .or_else(|| self.store.find::<Profile>(name).map(TermProfile::from_host));
+        if let Some(profile) = profile {
+            self.open(profile, ctx);
+        }
     }
 
     pub fn ui(&mut self, ui: &mut Ui, pal: &Palette, dark: bool, font_size: f32, prefs: &Prefs) {
@@ -507,15 +438,14 @@ impl ConsolePanel {
         }
         ui.add_space(4.0);
         let mut close = None;
-        let mut toggle_split = false;
-        let mut reconnect = false;
+        let mut reconnect: Option<usize> = None;
         let mut disconnect = false;
         let mut clear = false;
         let mut activate = None;
         let mut look: Option<(String, f32)> = None;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            let reserve = if self.tabs_overflow { 138.0 } else { 96.0 };
+            let reserve = if self.tabs_overflow { 186.0 } else { 144.0 };
             let strip_w = (ui.available_width() - reserve).max(40.0);
             let mut strip = ScrollArea::horizontal()
                 .id_salt("tror_console_tabs")
@@ -538,7 +468,7 @@ impl ConsolePanel {
                                     .size()
                                     .x
                             });
-                            let size = egui::vec2(text_w + 46.0, 24.0);
+                            let size = egui::vec2(text_w + 62.0, 24.0);
                             let (rect, response) = ui.allocate_exact_size(size, Sense::click());
                             let fill = if active {
                                 pal.surface
@@ -560,8 +490,18 @@ impl ConsolePanel {
                                 3.5,
                                 dot,
                             );
+                            crate::widgets::paint_glyph(
+                                ui.painter(),
+                                egui::pos2(rect.left() + 27.0, rect.center().y),
+                                if session.profile.protocol == TermProtocol::Local {
+                                    crate::widgets::Icon::Desktop
+                                } else {
+                                    crate::widgets::Icon::Server
+                                },
+                                if active { pal.accent } else { pal.faint },
+                            );
                             ui.painter().text(
-                                egui::pos2(rect.left() + 20.0, rect.center().y),
+                                egui::pos2(rect.left() + 38.0, rect.center().y),
                                 egui::Align2::LEFT_CENTER,
                                 &title,
                                 font,
@@ -622,6 +562,20 @@ impl ConsolePanel {
                     self.tabs_scroll = Some((offset + 140.0).min(reach));
                 }
             }
+            let plus = crate::widgets::plus_button(ui, pal, egui::vec2(24.0, 22.0))
+                .on_hover_text(tr!("Новый сеанс"));
+            if plus.clicked() {
+                self.launch_focus = true;
+            }
+            egui::Popup::menu(&plus)
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                .show(|ui| {
+                    ui.set_width(300.0);
+                    let height = (ui.ctx().content_rect().height() * 0.45).max(140.0);
+                    if self.launcher(ui, pal, &ctx, height) {
+                        ui.close();
+                    }
+                });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 let dots = crate::widgets::dots_button(ui, pal).on_hover_text(tr!("Ещё"));
@@ -632,16 +586,11 @@ impl ConsolePanel {
                         let has = !self.sessions.is_empty();
                         if ui.add_enabled(has, Button::new(tr!("Переподключить"))).clicked()
                         {
-                            reconnect = true;
+                            reconnect = Some(self.active);
                             ui.close();
                         }
                         if ui.add_enabled(has, Button::new(tr!("Отключить"))).clicked() {
                             disconnect = true;
-                            ui.close();
-                        }
-                        if ui.add_enabled(has, Button::new(tr!("Очистить экран"))).clicked()
-                        {
-                            clear = true;
                             ui.close();
                         }
                         if let Some(session) = self.sessions.get(self.active) {
@@ -686,38 +635,42 @@ impl ConsolePanel {
                             });
                         }
                         ui.separator();
-                        ui.label(
-                            RichText::new(tr!("Разделение экрана"))
-                                .small()
-                                .color(pal.faint),
-                        );
-                        for split in [Split::Single, Split::Columns, Split::Rows, Split::Grid] {
-                            if ui
-                                .selectable_label(self.split == split, split.label())
-                                .clicked()
-                            {
-                                self.split = split;
-                            }
-                        }
-                        ui.separator();
                         if ui.button(tr!("Настроить подключения…")).clicked() {
                             self.open_editor(false);
                             ui.close();
                         }
                     });
-                if split_icon(ui, pal, self.split, tr!("Разделить экран между сеансами")).clicked()
-                {
-                    toggle_split = true;
-                }
-                let plus = crate::widgets::plus_button(ui, pal, egui::vec2(24.0, 22.0))
-                    .on_hover_text(tr!("Новый сеанс"));
-                egui::Popup::menu(&plus)
+                let layout = split_icon(ui, pal, self.split, tr!("Расположение сеансов"));
+                egui::Popup::menu(&layout)
                     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                    .show(|ui| self.quick_menu(ui, &ctx));
+                    .show(|ui| {
+                        ui.set_min_width(180.0);
+                        for split in [Split::Single, Split::Columns, Split::Rows, Split::Grid] {
+                            if ui.selectable_label(self.split == split, split.label()).clicked() {
+                                self.split = split;
+                                ui.close();
+                            }
+                        }
+                    });
+                let has = !self.sessions.is_empty();
+                if has && crate::widgets::icon_hint(ui, pal, crate::widgets::Icon::Eraser, tr!("Очистить экран")).clicked() {
+                    clear = true;
+                }
+                if has
+                    && crate::widgets::icon_hint(ui, pal, crate::widgets::Icon::Search, tr!("Найти в выводе"))
+                        .clicked()
+                {
+                    if self.find.is_some() {
+                        self.find_focus = true;
+                    } else {
+                        self.find = Some(String::new());
+                        self.find_focus = true;
+                    }
+                }
             });
         });
-        if toggle_split {
-            self.split = self.split.next();
+        if !self.sessions.is_empty() {
+            self.find_bar(ui, pal);
         }
         if let Some((theme, size)) = look {
             self.restyle(theme, size);
@@ -743,19 +696,21 @@ impl ConsolePanel {
                 session.send(vec![0x0c]);
             }
         }
-        if reconnect && self.active < self.sessions.len() {
-            let mut session = self.sessions.remove(self.active);
+        if let Some(index) = reconnect.filter(|&i| i < self.sessions.len()) {
+            let mut session = self.sessions.remove(index);
             self.connect(&mut session, &ctx);
-            self.sessions.insert(self.active, session);
+            self.sessions.insert(index, session);
         }
         ui.add_space(2.0);
-        let rect = ui.available_rect_before_wrap();
-        ui.allocate_rect(rect, Sense::hover());
+        let mut rect = ui.available_rect_before_wrap();
         if self.sessions.is_empty() {
+            ui.allocate_rect(rect, Sense::hover());
             self.empty(ui, rect, pal, &ctx);
             self.focused = false;
             return;
         }
+        rect.max.y -= 20.0;
+        ui.allocate_rect(rect, Sense::hover());
         self.active = self.active.min(self.sessions.len() - 1);
         let visible: Vec<usize> = match self.split {
             Split::Single => vec![self.active],
@@ -768,6 +723,7 @@ impl ConsolePanel {
         let rects = layout(rect, self.split, visible.len());
         let mut focused = false;
         let mut clicked = None;
+        let mut reconnect_index = None;
         let show_labels = visible.len() > 1;
         for (slot, index) in visible.iter().enumerate() {
             let Some(&pane) = rects.get(slot) else {
@@ -826,9 +782,11 @@ impl ConsolePanel {
                 confirm_paste: prefs.confirm_paste,
             };
             let typed = session.screen.show(ui, body, id, &look);
-            if !session.status.is_empty() && !session.connected
-                || (session.connected && !session.status.is_empty())
-            {
+            if !session.connected && session.shell.is_none() {
+                if Self::lost_banner(ui, pal, body, &session.status, session.id) {
+                    reconnect_index = Some(*index);
+                }
+            } else if !session.status.is_empty() {
                 let note = Rect::from_min_size(
                     egui::pos2(body.left() + 8.0, body.bottom() - 26.0),
                     egui::vec2((body.width() - 16.0).max(10.0), 20.0),
@@ -857,6 +815,14 @@ impl ConsolePanel {
             self.active = index;
         }
         self.focused = focused;
+        if let Some(index) = reconnect_index {
+            let mut session = self.sessions.remove(index);
+            self.connect(&mut session, &ctx);
+            self.sessions.insert(index, session);
+        }
+        let line = Rect::from_min_max(egui::pos2(rect.left() + 6.0, rect.bottom() + 2.0), egui::pos2(rect.right() - 6.0, rect.bottom() + 20.0));
+        let mut strip = ui.new_child(egui::UiBuilder::new().max_rect(line).layout(egui::Layout::left_to_right(egui::Align::Center)));
+        self.status_line(&mut strip, pal);
     }
 
     fn restyle(&mut self, theme: String, size: f32) {
@@ -892,79 +858,8 @@ impl ConsolePanel {
         }
     }
 
-    fn empty(&mut self, ui: &mut Ui, rect: Rect, pal: &Palette, ctx: &egui::Context) {
-        ui.painter().rect_filled(rect, 0.0, pal.base);
-        let mut child =
-            ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(egui::vec2(16.0, 4.0))));
-        ScrollArea::vertical()
-            .id_salt("tror_console_empty")
-            .auto_shrink(false)
-            .show(&mut child, |ui| {
-                ui.add_space(12.0);
-                ui.label(RichText::new(tr!("Нет открытых сеансов")).color(pal.subtext));
-                ui.add_space(6.0);
-                let mut open = None;
-                let mut action = None;
-                ui.horizontal_wrapped(|ui| {
-                    if ui.add(Button::new(tr!("Локальный терминал"))).clicked() {
-                        open = Some(self.local_profile());
-                    }
-                    let mut order: Vec<_> = self.store.iter::<TermProfile>().enumerate().collect();
-                    order.sort_by_cached_key(|(_, p)| p.name.to_lowercase());
-                    for (index, profile) in order {
-                        let text = format!("{}  ·  {}", profile.name, profile.protocol.label());
-                        let chip = ui.add(Button::new(text));
-                        if chip.clicked() {
-                            open = Some(profile.clone());
-                        }
-                        chip.context_menu(|ui| {
-                            let id = egui::Id::unique("tror_term_profiles");
-                            if let Some(a) = crate::widgets::profile_menu(ui, id, index, &profile.name) {
-                                action = Some(a);
-                            }
-                        });
-                    }
-                    for host in self
-                        .store
-                        .iter::<Profile>()
-                        .filter(|p| p.protocol == remote::Protocol::Sftp)
-                    {
-                        let text = tf!("{}  ·  SFTP-профиль", "{}  ·  SFTP profile", host.name);
-                        if ui.add(Button::new(text)).clicked() {
-                            open = Some(TermProfile::from_host(host));
-                        }
-                    }
-                });
-                if let Some(action) = action {
-                    self.profile_action(action, ctx);
-                }
-                if let Some(profile) = open {
-                    self.open(profile, ctx);
-                }
-                ui.add_space(12.0);
-            });
-    }
-
     pub fn dialogs(&mut self, ctx: &egui::Context, pal: &Palette) {
         self.host_key_dialog(ctx, pal);
-        let editing = self.editor.is_some();
-        self.editor_dialog(ctx, pal);
-        if let Some(editor) = &self.editor {
-            for session in &mut self.sessions {
-                if session.profile.origin.is_none()
-                    && let Some(draft) = editor
-                        .drafts
-                        .iter()
-                        .find(|d| d.name == session.profile.name)
-                {
-                    session.profile.theme = draft.theme.clone();
-                    session.profile.font = draft.font.clone();
-                    session.profile.font_size = draft.font_size;
-                }
-            }
-        } else if editing {
-            self.sync_looks();
-        }
     }
 
     fn sync_looks(&mut self) {
@@ -1050,227 +945,7 @@ impl ConsolePanel {
             None => {}
         }
     }
-
-    fn editor_dialog(&mut self, ctx: &egui::Context, pal: &Palette) {
-        let Some(editor) = &mut self.editor else {
-            return;
-        };
-        let mut save = false;
-        let mut cancel = false;
-        let mut connect = false;
-        let mut test = false;
-        let modal = dialog("tror_console_profiles", pal).show(ctx, |ui| {
-            ui.set_width(660.0);
-            crate::widgets::title(ui, pal, tr!("Подключения консоли"));
-            ui.add_space(8.0);
-            let limit = (ui.ctx().content_rect().height() - 200.0).max(200.0);
-            ScrollArea::vertical()
-                .id_salt("tror_profile_scroll")
-                .max_height(limit)
-                .show(ui, |ui| {
-                ui.horizontal_top(|ui| {
-                    ui.vertical(|ui| {
-                        ui.set_width(170.0);
-                        ScrollArea::vertical().max_height(330.0).show(ui, |ui| {
-                            for (i, profile) in editor.drafts.iter().enumerate() {
-                                let name = if profile.name.trim().is_empty() {
-                                    tr!("без имени").to_owned()
-                                } else {
-                                    format!("{}  ·  {}", profile.name, profile.protocol.label())
-                                };
-                                if ui.selectable_label(i == editor.index, name).clicked() {
-                                    editor.index = i;
-                                    editor.result = None;
-                                }
-                            }
-                        });
-                        ui.add_space(6.0);
-                        ui.horizontal(|ui| {
-                            if ui.add(Button::new(tr!("Добавить"))).clicked() {
-                                editor.drafts.push(TermProfile {
-                                    name: tf!("Сервер {}", "Server {}", editor.drafts.len() + 1),
-                                    ..Default::default()
-                                });
-                                editor.index = editor.drafts.len() - 1;
-                                editor.result = None;
-                            }
-                            if ui
-                                .add_enabled(!editor.drafts.is_empty(), Button::new(tr!("Удалить")))
-                                .clicked()
-                            {
-                                editor.drafts.remove(editor.index);
-                                editor.index = editor.index.saturating_sub(1);
-                            }
-                        });
-                    });
-                    ui.add_space(10.0);
-                    ui.vertical(|ui| {
-                        let Some(p) = editor.drafts.get_mut(editor.index) else {
-                            ui.label(RichText::new(tr!("Добавьте подключение.")).color(pal.subtext));
-                            return;
-                        };
-                        egui::Grid::new("tror_term_form")
-                            .num_columns(2)
-                            .spacing([10.0, 7.0])
-                            .show(ui, |ui| {
-                                let wide = 320.0;
-                                ui.label(tr!("Название"));
-                                ui.add(TextEdit::singleline(&mut p.name).desired_width(wide));
-                                ui.end_row();
-                                ui.label(tr!("Протокол"));
-                                ui.horizontal(|ui| {
-                                    for protocol in TermProtocol::ALL {
-                                        if ui.selectable_label(p.protocol == protocol, protocol.label()).clicked()
-                                            && p.protocol != protocol
-                                        {
-                                            if p.port == p.protocol.default_port() {
-                                                p.port = protocol.default_port();
-                                            }
-                                            p.protocol = protocol;
-                                        }
-                                    }
-                                });
-                                ui.end_row();
-                                ui.label(tr!("Сервер"));
-                                ui.horizontal(|ui| {
-                                    ui.add(TextEdit::singleline(&mut p.host).hint_text("example.org").desired_width(wide - 70.0));
-                                    port_field(ui, &mut p.port, 60.0);
-                                });
-                                ui.end_row();
-                                ui.label(tr!("Пользователь"));
-                                ui.add(TextEdit::singleline(&mut p.user).desired_width(wide));
-                                ui.end_row();
-                                ui.label(tr!("Пароль"));
-                                ui.horizontal(|ui| {
-                                    ui.add(TextEdit::singleline(&mut p.password).password(!editor.reveal).desired_width(wide - 88.0));
-                                    let label = if editor.reveal { tr!("Скрыть") } else { tr!("Показать") };
-                                    if ui.add_sized([80.0, 22.0], Button::new(label)).clicked() {
-                                        editor.reveal = !editor.reveal;
-                                    }
-                                });
-                                ui.end_row();
-                                if p.protocol != TermProtocol::Telnet {
-                                    ui.label(tr!("Файл ключа"));
-                                    ui.horizontal(|ui| {
-                                        ui.add(TextEdit::singleline(&mut p.key_file).hint_text("RSA, ECDSA, Ed25519").desired_width(wide - 78.0));
-                                        if ui.button(tr!("Обзор…")).clicked()
-                                            && let Some(file) = crate::system::picker::files().pick_file()
-                                        {
-                                            p.key_file = file.display().to_string();
-                                        }
-                                    });
-                                    ui.end_row();
-                                    if !p.key_file.trim().is_empty() {
-                                        ui.label("");
-                                        match remote::key_kind(&p.key_file) {
-                                            Ok(kind) => ui.label(RichText::new(tf!("ключ: {kind}", "key: {kind}")).small().color(pal.subtext)),
-                                            Err(e) => ui.label(RichText::new(e).small().color(pal.warn)),
-                                        };
-                                        ui.end_row();
-                                        ui.label(tr!("Парольная фраза"));
-                                        ui.add(TextEdit::singleline(&mut p.passphrase).password(!editor.reveal).hint_text(tr!("если ключ защищён")).desired_width(wide));
-                                        ui.end_row();
-                                    }
-                                }
-                                if p.protocol == TermProtocol::Mosh {
-                                    ui.label("mosh-server");
-                                    ui.add(TextEdit::singleline(&mut p.mosh_server).hint_text("mosh-server").desired_width(wide));
-                                    ui.end_row();
-                                    ui.label(tr!("Порты UDP"));
-                                    ui.add(TextEdit::singleline(&mut p.mosh_ports).hint_text("60000:61000").desired_width(wide));
-                                    ui.end_row();
-                                }
-                                if p.protocol == TermProtocol::Ssh {
-                                    ui.label(tr!("Команда при входе"));
-                                    ui.add(TextEdit::singleline(&mut p.startup).hint_text(tr!("например: cd /var/www && ls")).desired_width(wide));
-                                    ui.end_row();
-                                }
-                                ui.label("");
-                                ui.vertical(|ui| {
-                                    ui.set_max_width(wide);
-                                    if editor.probe.is_some() {
-                                        ui.horizontal(|ui| {
-                                            ui.spinner();
-                                            ui.label(RichText::new(tr!("проверка…")).color(pal.subtext));
-                                        });
-                                    } else if ui.add(Button::new(tr!("Проверить подключение"))).clicked() {
-                                        test = true;
-                                    }
-                                    if let Some(result) = &editor.result {
-                                        let (text, color) = match result {
-                                            Ok(text) => (tf!("Работает: {text}", "Works: {text}"), crate::widgets::ok_color(ui)),
-                                            Err(e) => (tf!("Ошибка: {e}", "Error: {e}"), pal.warn),
-                                        };
-                                        ui.label(RichText::new(text).small().color(color));
-                                    }
-                                });
-                                ui.end_row();
-                                crate::widgets::appearance_rows(ui, pal, &mut p.theme, &mut p.font, &mut p.font_size, wide);
-                            });
-                        ui.add_space(4.0);
-                        let note = match p.protocol {
-                            TermProtocol::Ssh => tr!("Вход по паролю, по ключу (RSA, ECDSA, Ed25519, PuTTY .ppk) или через ssh-agent, если не заданы ни пароль, ни ключ."),
-                            TermProtocol::Telnet => tr!("Telnet передаёт всё, включая пароль, без шифрования — используйте его для сетевого оборудования в своей сети. Имя и пароль, если указаны, вводятся сами в ответ на приглашение входа."),
-                            TermProtocol::Local => "",
-                            TermProtocol::Mosh => tr!("Mosh входит по SSH, запускает на сервере mosh-server и дальше работает по UDP: сеанс переживает обрывы, смену сети и сон ноутбука. На сервере должен быть установлен mosh, а порты UDP 60000–61000 — открыты."),
-                        };
-                        let color = if p.protocol == TermProtocol::Telnet { pal.warn } else { pal.subtext };
-                        ui.label(RichText::new(note).small().color(color));
-                    });
-                });
-                });
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                if dialog_button(ui, pal, tr!("Сохранить"), true) {
-                    save = true;
-                }
-                if dialog_button(ui, pal, tr!("Сохранить и подключиться"), false) {
-                    save = true;
-                    connect = true;
-                }
-                if dialog_button(ui, pal, tr!("Отмена"), false) {
-                    cancel = true;
-                }
-            });
-        });
-        if test
-            && let Some(editor) = &mut self.editor
-            && let Some(profile) = editor.drafts.get(editor.index).cloned()
-        {
-            let known = self.store.known_host(&profile.address());
-            editor.result = None;
-            editor.probe = Some(remote::probe(move || test_terminal(&profile, known)));
-        }
-        if save
-            && let Some(editor) = &mut self.editor
-            && editor
-                .drafts
-                .get(editor.index)
-                .is_some_and(|p| p.host.trim().is_empty() && !self.store.iter::<TermProfile>().any(|q| q == p))
-        {
-            editor.result = Some(Err(tr!("Укажите сервер").into()));
-            save = false;
-        }
-        if save {
-            if let Some(mut editor) = self.editor.take() {
-                let chosen = editor.drafts.get(editor.index).cloned();
-                let store = &self.store;
-                editor
-                    .drafts
-                    .retain(|p| !p.host.trim().is_empty() || store.iter::<TermProfile>().any(|q| q == p));
-                if let Err(e) = self.store.replace(editor.drafts) {
-                    crate::system::trace::popup(tf!("Подключения не сохранены: {e}", "Connections not saved: {e}"), false);
-                }
-                if connect && let Some(profile) = chosen {
-                    self.open(profile, ctx);
-                }
-            }
-        } else if cancel || modal.should_close() {
-            self.editor = None;
-        }
-    }
 }
-
 
 fn layout(rect: Rect, split: Split, count: usize) -> Vec<Rect> {
     let gap = 2.0;
@@ -1408,6 +1083,5 @@ mod tests {
         assert_eq!(grid[3].min, egui::pos2(402.0, 202.0));
         let three = layout(rect, Split::Grid, 3);
         assert_eq!(three[2].width(), 802.0);
-        assert_eq!(Split::Grid.next(), Split::Single);
     }
 }

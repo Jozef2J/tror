@@ -1,7 +1,6 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use crate::widgets::Lit;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::Receiver;
 
 use eframe::egui::{self, Button, Key, Rect, RichText, ScrollArea, Sense, TextEdit, Ui};
 
@@ -95,15 +94,6 @@ struct AttrsDialog {
     files: bool,
     mtime: String,
     mtime_was: String,
-}
-
-struct ProfileEditor {
-    drafts: Vec<Profile>,
-    index: usize,
-    reveal: bool,
-    probe: Option<Receiver<Result<String, String>>>,
-    result: Option<Result<String, String>>,
-    note: Option<Result<String, String>>,
 }
 
 const SAVER_IDLE: std::time::Duration = std::time::Duration::from_secs(30);
@@ -257,7 +247,6 @@ pub struct RemotePanel {
     notes: Vec<PanelEvent>,
     attrs: Option<AttrsDialog>,
     host_key: Option<(String, bool)>,
-    editor: Option<ProfileEditor>,
     save_to: HashMap<String, PathBuf>,
     compare: HashSet<String>,
     batch: Option<Batch>,
@@ -354,7 +343,6 @@ impl RemotePanel {
             notes: Vec::new(),
             attrs: None,
             host_key: None,
-            editor: None,
             compare: HashSet::new(),
             save_to: HashMap::new(),
             batch: None,
@@ -426,7 +414,6 @@ impl RemotePanel {
     pub fn modal_open(&self) -> bool {
         self.prompt.is_some()
             || self.host_key.is_some()
-            || self.editor.is_some()
             || self.attrs.is_some()
     }
 
@@ -1101,13 +1088,6 @@ impl RemotePanel {
                 .min(self.store.count::<Profile>().saturating_sub(1));
         }
         let mut out = std::mem::take(&mut self.notes);
-        if let Some(editor) = &mut self.editor
-            && let Some(rx) = &editor.probe
-            && let Ok(result) = rx.try_recv()
-        {
-            editor.probe = None;
-            editor.result = Some(result);
-        }
         self.poll_saver(&mut out);
         if let Some(job) = &self.search_job {
             let mut finished = false;
@@ -1492,18 +1472,8 @@ impl RemotePanel {
     }
 
     fn open_editor(&mut self) {
-        let mut drafts = self.store.drafts::<Profile>();
-        if drafts.is_empty() {
-            drafts.push(Profile::new(tr!("Новый профиль").into()));
-        }
-        self.editor = Some(ProfileEditor {
-            index: self.selected.min(drafts.len() - 1),
-            drafts,
-            reveal: false,
-            probe: None,
-            result: None,
-            note: None,
-        });
+        let name = self.store.get::<Profile>(self.selected).map(|p| p.name.clone());
+        remote::ask_editor(remote::Section::Hosts, name, false);
     }
 
     fn open_attrs(&mut self, items: Vec<(String, bool)>) {
@@ -1625,26 +1595,6 @@ impl RemotePanel {
             }
         }
     }
-}
-
-fn merge_profiles(drafts: &mut Vec<Profile>, found: Vec<Profile>) -> usize {
-    if drafts.len() == 1 && drafts[0].host.trim().is_empty() {
-        drafts.clear();
-    }
-    let mut added = 0;
-    for profile in found {
-        let same = drafts.iter().any(|d| {
-            d.host.eq_ignore_ascii_case(&profile.host)
-                && d.port == profile.port
-                && d.user == profile.user
-                && d.protocol == profile.protocol
-        });
-        if !same {
-            drafts.push(profile);
-            added += 1;
-        }
-    }
-    added
 }
 
 #[cfg(test)]

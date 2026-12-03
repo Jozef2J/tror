@@ -26,8 +26,8 @@ use crate::theme::{self, Palette};
 
 mod actions;
 mod bars;
+mod connections;
 mod files;
-mod find;
 mod frame;
 mod hosts;
 mod input;
@@ -275,6 +275,7 @@ pub struct TrorApp {
     closed: Vec<(Option<PathBuf>, Option<(String, String)>)>,
     close_queue: std::collections::VecDeque<u64>,
     rename: Option<(u64, String)>,
+    connections: Option<connections::Connections>,
     tab_orders: Vec<Vec<u64>>,
     dock: DockState<Pane>,
     diff: DiffPanel,
@@ -303,7 +304,7 @@ pub struct TrorApp {
     update: Updater,
     macros: editor::Macro,
     macro_dialog: Option<MacroDialog>,
-    find: find::FindWindow,
+    find: tabs::FindWindow,
     floats: Floats,
     manager: Option<plugins::Manager>,
     plugin_active: Option<u64>,
@@ -393,6 +394,7 @@ impl TrorApp {
             closed: Vec::new(),
             close_queue: std::collections::VecDeque::new(),
             rename: None,
+            connections: None,
             tab_orders: Vec::new(),
             dock,
             diff: DiffPanel::default(),
@@ -576,6 +578,7 @@ impl TrorApp {
             || self.mcp_window
             || self.macro_dialog.is_some()
             || self.rename.is_some()
+            || self.connections.is_some()
             || self.confirm.is_some()
             || self.remotes.iter().any(|r| r.modal_open())
             || self.console.modal_open()

@@ -4,7 +4,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
-    self, Align2, Button, ComboBox, FontId, Key, Modifiers, RichText, ScrollArea, Sense, Stroke,
+    self, Align2, FontId, Key, Modifiers, RichText, ScrollArea, Sense, Stroke,
     TextEdit, Ui,
 };
 
@@ -137,13 +137,13 @@ pub fn one_shot(store: &Store, name: &str, sql: &str) -> Result<serde_json::Valu
     }))
 }
 
-fn test_profile(profile: DbProfile, ssh: Ssh) -> Result<String, String> {
+pub fn test_profile(profile: DbProfile, ssh: Ssh) -> Result<String, String> {
     let (mut engine, version, _tunnel) = link(&profile, &ssh)?;
     engine.query("SELECT 1")?;
     Ok(version)
 }
 
-type Ssh = Option<(Profile, Option<String>)>;
+pub type Ssh = Option<(Profile, Option<String>)>;
 
 fn link(profile: &DbProfile, ssh: &Ssh) -> Result<(Engine, String, Option<remote::Tunnel>), String> {
     let mut host = profile.host.trim().to_owned();
@@ -342,14 +342,6 @@ struct Schema {
     open: bool,
 }
 
-struct Editor {
-    drafts: Vec<DbProfile>,
-    index: usize,
-    show_password: bool,
-    probe: Option<Receiver<Result<String, String>>>,
-    result: Option<Result<String, String>>,
-}
-
 #[derive(Default)]
 struct Edits {
     cells: BTreeMap<(usize, usize), Option<String>>,
@@ -398,7 +390,6 @@ pub struct DbPanel {
     error: bool,
     busy: bool,
     scroll_x: f32,
-    editor: Option<Editor>,
     profile: String,
     history: Option<History>,
     import: Option<(String, Vec<String>)>,
@@ -443,7 +434,7 @@ impl DbPanel {
     }
 
     pub fn modal_open(&self) -> bool {
-        self.editor.is_some() || self.edits.confirm.is_some() || self.risky.is_some() || self.structure_modal()
+        self.edits.confirm.is_some() || self.risky.is_some() || self.structure_modal()
     }
 
     fn send(&mut self, cmd: Cmd) {
@@ -485,6 +476,17 @@ impl DbPanel {
         self.last_sql = sql.clone();
         self.pending_tab = Some(self.active_tab);
         self.send(Cmd::Query(sql, source));
+    }
+
+    pub fn connect_named(&mut self, ctx: &egui::Context, name: &str) {
+        self.reload();
+        if let Some(index) = self.store.iter::<DbProfile>().position(|p| p.name == name) {
+            if self.conn.is_some() {
+                self.disconnect();
+            }
+            self.selected = index;
+            self.connect(ctx);
+        }
     }
 
     fn connect(&mut self, ctx: &egui::Context) {

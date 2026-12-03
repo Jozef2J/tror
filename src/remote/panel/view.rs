@@ -76,17 +76,13 @@ impl RemotePanel {
                         .min(self.store.count::<Profile>().saturating_sub(1));
                 }
             }
-            ProfileAction::Add => {
-                self.open_editor();
-                if let Some(editor) = &mut self.editor {
-                    editor.drafts.push(Profile::new(tf!(
-                        "Сервер {}",
-                        "Server {}",
-                        editor.drafts.len() + 1
-                    )));
-                    editor.index = editor.drafts.len() - 1;
-                }
-            }
+            ProfileAction::Add => remote::ask_editor(remote::Section::Hosts, None, true),
+        }
+    }
+
+    pub fn connect_named(&mut self, ctx: &egui::Context, name: &str) {
+        if let Some(index) = self.store.iter::<Profile>().position(|p| p.name == name) {
+            self.profile_action(ctx, ProfileAction::Select(index), true);
         }
     }
 
@@ -487,7 +483,7 @@ impl RemotePanel {
                 )
                 .clicked()
             {
-                let cwd = self.cwd.clone();
+                let cwd = self.target_dir();
                 self.console_here(&cwd);
             }
             if icon_hint(ui, pal, Icon::Unplug, tr!("Отключиться")).clicked() {
@@ -510,6 +506,7 @@ impl RemotePanel {
     }
 
     fn path_bar(&mut self, ui: &mut Ui, pal: &Palette) {
+        let shown = self.target_dir();
         let mut go: Option<String> = None;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
@@ -542,7 +539,7 @@ impl RemotePanel {
                     .on_hover_cursor(egui::CursorIcon::Text)
                     .on_hover_text(tr!("Щёлкните, чтобы ввести путь"));
                 if blank.clicked() {
-                    self.path_input = self.cwd.clone();
+                    self.path_input = shown.clone();
                     self.path_edit = true;
                 }
                 let mut crumbs = ui.new_child(
@@ -557,8 +554,7 @@ impl RemotePanel {
                     .max_width(rect.width())
                     .show(&mut crumbs, |ui| {
                         ui.spacing_mut().item_spacing.x = 2.0;
-                        let parts: Vec<&str> =
-                            self.cwd.split('/').filter(|p| !p.is_empty()).collect();
+                        let parts: Vec<&str> = shown.split('/').filter(|p| !p.is_empty()).collect();
                         let measure = |text: &str| {
                             ui.fonts_mut(|f| {
                                 f.layout_no_wrap(
@@ -591,10 +587,7 @@ impl RemotePanel {
                             .on_hover_cursor(egui::CursorIcon::PointingHand)
                         };
                         if skip > 0 {
-                            if crumb(ui, "…", false)
-                                .on_hover_text(self.cwd.clone())
-                                .clicked()
-                            {
+                            if crumb(ui, "…", false).on_hover_text(shown.clone()).clicked() {
                                 go = Some(format!("/{}", parts[..skip].join("/")));
                             }
                         } else if crumb(ui, "/", parts.is_empty()).clicked() {
@@ -614,7 +607,7 @@ impl RemotePanel {
                         }
                     });
             }
-            let cwd = self.cwd.clone();
+            let cwd = shown.clone();
             if wide {
                 if icon_hint(ui, pal, Icon::FileAdd, tr!("Новый файл…")).clicked() {
                     self.prompt = Some(Prompt::NewFile(cwd.clone(), String::new()));
@@ -632,7 +625,7 @@ impl RemotePanel {
                 .on_hover_text(tr!("Обновить каталог"))
                 .clicked()
             {
-                self.list(cwd.clone());
+                self.list(self.cwd.clone());
                 let open: Vec<String> = self.expanded.iter().cloned().collect();
                 for dir in open {
                     self.load(dir);
@@ -645,6 +638,29 @@ impl RemotePanel {
         });
         if let Some(path) = go {
             self.list(path);
+        }
+    }
+
+    fn target_dir(&self) -> String {
+        let Some(path) = self.anchor.as_deref().filter(|_| self.tree) else {
+            return self.cwd.clone();
+        };
+        let inside = path.len() > self.cwd.len()
+            && path.starts_with(&self.cwd)
+            && (self.cwd == "/" || path.as_bytes()[self.cwd.len()] == b'/');
+        if !inside {
+            return self.cwd.clone();
+        }
+        let parent = remote::parent(path);
+        let list = if parent == self.cwd {
+            Some(&self.entries)
+        } else {
+            self.children.get(&parent)
+        };
+        match list.and_then(|l| l.iter().find(|e| remote::join(&parent, &e.name) == path)) {
+            Some(entry) if entry.is_dir => path.to_owned(),
+            Some(_) => parent,
+            None => self.cwd.clone(),
         }
     }
 

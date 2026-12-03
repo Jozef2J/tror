@@ -312,7 +312,7 @@ impl Visual {
         let id = egui::Id::unique(("tror_visual", doc.id));
         let mut changed: Option<EditKind> = None;
         match search {
-            Some(search) if search.open && !search.files => {
+            Some(search) if search.open => {
                 changed = self.find(search, doc.version);
             }
             Some(search) => {

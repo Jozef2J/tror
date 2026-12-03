@@ -657,7 +657,6 @@ impl eframe::App for TrorApp {
                 actions.push(Action::Toggle(pane));
             }
         }
-        self.find_window(&ctx, pal, &mut actions);
         self.focus_editor = false;
         if !self.console_shown {
             self.console.unfocus();
@@ -728,6 +727,7 @@ impl eframe::App for TrorApp {
         self.rename_modal(&ctx, &pal);
         self.confirm_modal(&ctx);
         self.conflict_modal(&ctx);
+        self.connections_modal(&ctx, &pal);
         let mut panes = self.hosts_panes();
         panes.extend([Pane::Console, Pane::Db, Pane::Project]);
         for pane in panes {

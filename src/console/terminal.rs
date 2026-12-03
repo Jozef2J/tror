@@ -365,6 +365,62 @@ impl Screen {
         self.selection().is_some()
     }
 
+    pub fn deselect(&mut self) {
+        self.select = None;
+        self.parser.screen_mut().set_scrollback(0);
+    }
+
+    pub fn find(&mut self, query: &str, older: bool) -> bool {
+        let needle: Vec<char> = query.chars().flat_map(char::to_lowercase).collect();
+        if needle.is_empty() {
+            return false;
+        }
+        let (cols, rows) = (self.size.0, self.size.1 as i64);
+        let screen = self.parser.screen_mut();
+        let saved = screen.scrollback();
+        screen.set_scrollback(usize::MAX);
+        let depth = screen.scrollback() as i64;
+        let (from_line, from_col) = match self.select {
+            Some(((line, col), _)) => (line, col as i64),
+            None if older => (rows, 0),
+            None => (-depth - 1, 0),
+        };
+        let mut line = from_line;
+        let found = loop {
+            if line < -depth || line >= rows {
+                if line != from_line {
+                    break None;
+                }
+            } else {
+                screen.set_scrollback((-line).max(0) as usize);
+                let row = (line + screen.scrollback() as i64) as u16;
+                let text: Vec<char> = screen
+                    .contents_between(row, 0, row, cols)
+                    .chars()
+                    .flat_map(char::to_lowercase)
+                    .collect();
+                let hits: Vec<i64> = (0..text.len().saturating_sub(needle.len() - 1))
+                    .filter(|&i| text[i..i + needle.len()] == needle[..])
+                    .map(|i| i as i64)
+                    .filter(|&i| line != from_line || if older { i < from_col } else { i > from_col })
+                    .collect();
+                let hit = if older { hits.last() } else { hits.first() };
+                if let Some(&col) = hit {
+                    break Some((line, col));
+                }
+            }
+            line += if older { -1 } else { 1 };
+        };
+        let Some((line, col)) = found else {
+            screen.set_scrollback(saved);
+            return false;
+        };
+        let back = (rows / 2 - line).clamp(0, depth) as usize;
+        screen.set_scrollback(back);
+        self.select = Some(((line, col as u16), (line, (col + needle.len() as i64) as u16)));
+        true
+    }
+
     pub fn selected_text(&mut self) -> Option<String> {
         let ((r0, c0), (r1, c1)) = self.selection()?;
         let cols = self.size.0;
@@ -766,6 +822,26 @@ mod tests {
         t.parser.screen_mut().set_scrollback(0);
         t.process(b"line 30\r\nline 31\r\n");
         assert_eq!(t.selected_text().unwrap(), "line 22\nline 23\nline 24");
+    }
+
+    #[test]
+    fn find_walks_matches_through_the_scrollback() {
+        let mut t = Screen::new();
+        t.resize(30, 4);
+        for n in 0..40 {
+            t.process(format!("row {n} {}\r\n", if n % 10 == 3 { "Error here" } else { "ok" }).as_bytes());
+        }
+        assert!(t.find("error", true));
+        assert_eq!(t.selected_text().unwrap(), "Error");
+        let first = t.select.unwrap().0.0;
+        assert!(t.find("error", true));
+        assert_eq!(t.select.unwrap().0.0, first - 10);
+        assert!(t.find("error", false));
+        assert_eq!(t.select.unwrap().0.0, first);
+        assert!(t.find("ERROR", true) && t.find("error", true) && t.find("error", true));
+        assert!(!t.find("error", true));
+        assert!(!t.find("missing", false));
+        assert!(t.parser.screen().scrollback() > 0);
     }
 
     #[test]

@@ -25,7 +25,7 @@ impl DbKind {
         }
     }
 
-    pub(super) fn default_port(self) -> u16 {
+    pub fn default_port(self) -> u16 {
         match self {
             DbKind::Postgres => 5432,
             _ => 3306,

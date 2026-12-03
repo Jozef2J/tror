@@ -136,12 +136,16 @@ impl TrorApp {
             return;
         };
         let active = index == self.active;
+        if active && self.search.open && ui.ctx().viewport_id() == egui::ViewportId::ROOT {
+            let range = self.docs[index].selection();
+            match self.search.bar(ui, pal, Some((range.start, range.end))) {
+                crate::text::search::BarOut::Keep => {}
+                crate::text::search::BarOut::Close => actions.push(Action::CloseSearch),
+                crate::text::search::BarOut::Files => actions.push(Action::FindFiles),
+            }
+        }
         if crate::visual::supports(&self.docs[index]) {
             if let Some(editor) = self.visual.get_mut(&id) {
-                if active && ui.ctx().viewport_id() == egui::ViewportId::ROOT {
-                    self.find.anchor =
-                        Some(ui.available_rect_before_wrap().right_top() + egui::vec2(-22.0, 8.0));
-                }
                 let focus = active && !modal_open && !self.search.open;
                 let size = self.settings.look.font_size;
                 let search = active.then_some(&mut self.search);
@@ -166,7 +170,6 @@ impl TrorApp {
         if active {
             self.search.leave_visual();
         }
-        let pane = ui.available_rect_before_wrap();
         let look = self.settings.look();
         let (wrap, font_size, line_spacing) =
             (self.settings.wrap, look.font_size, look.line_spacing);
@@ -198,9 +201,6 @@ impl TrorApp {
             );
             if let Some((line, at)) = picked {
                 self.gutter_pick(id, line, at);
-            }
-            if ui.ctx().viewport_id() == egui::ViewportId::ROOT {
-                self.find.anchor = Some(pane.right_top() + egui::vec2(-22.0, 8.0));
             }
             return;
         }
@@ -576,6 +576,9 @@ impl TabViewer for TrorApp {
             Pane::ServerSearch => {
                 side.show(ui, |ui| app.remotes[0].search_ui(ui, &pal));
             }
+            Pane::FindFiles => {
+                side.show(ui, |ui| app.files_search(ui, &pal));
+            }
             Pane::Settings => {
                 app.settings_shown = true;
                 let note = app.settings.ui(ui, &pal, &mut app.capturing);
@@ -709,5 +712,63 @@ impl TabViewer for TrorApp {
 
     fn scroll_bars(&self, _tab: &Pane) -> [bool; 2] {
         [false, false]
+    }
+}
+
+#[derive(Default)]
+pub(super) struct FindWindow {
+    pub scope: usize,
+}
+
+impl TrorApp {
+    pub(super) fn files_search(&mut self, ui: &mut Ui, pal: &Palette) {
+        let mut scopes: Vec<(usize, String)> = vec![(0, tr!("Проект").to_owned())];
+        if self.project2.root().is_some() {
+            scopes.push((1, tr!("Проект 2").to_owned()));
+        }
+        for (index, remote) in self.remotes.iter().enumerate() {
+            if let Some((profile, _)) = remote.selected_profile()
+                && remote.connected()
+            {
+                scopes.push((2 + index, tf!("Сервер: {}", "Server: {}", profile.name)));
+            }
+        }
+        if !scopes.iter().any(|s| s.0 == self.find.scope) {
+            self.find.scope = 0;
+        }
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            let current = scopes
+                .iter()
+                .find(|s| s.0 == self.find.scope)
+                .map(|s| s.1.clone())
+                .unwrap_or_default();
+            egui::ComboBox::from_id_salt("tror_find_scope")
+                .selected_text(current)
+                .width(ui.available_width())
+                .show_ui(ui, |ui| {
+                    for (id, label) in &scopes {
+                        ui.selectable_value(&mut self.find.scope, *id, label);
+                    }
+                });
+        });
+        ui.add_space(6.0);
+        match self.find.scope {
+            0 | 1 => {
+                let root = if self.find.scope == 0 {
+                    self.project.root().map(Path::to_path_buf)
+                } else {
+                    self.project2.root().map(Path::to_path_buf)
+                };
+                if let Some(out) = self.find_files.body(ui, pal, root.as_deref(), &self.docs) {
+                    self.find_out = Some(out);
+                }
+            }
+            n => {
+                if let Some(remote) = self.remotes.get_mut(n - 2) {
+                    remote.search_ui(ui, pal);
+                }
+            }
+        }
     }
 }

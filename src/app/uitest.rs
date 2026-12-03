@@ -170,17 +170,11 @@ fn ui_database_profiles_add_and_save() {
     let before = databases(&harness);
     harness.get_by_label("+ Новое подключение").click();
     harness.run_steps(3);
-    harness.get_by_label("Профили баз данных");
-    harness
-        .get_all_by_label("Добавить")
-        .max_by(|a, b| a.rect().top().total_cmp(&b.rect().top()))
-        .unwrap()
-        .click();
-    harness.run_steps(2);
+    harness.get_by_label(&format!("Базы данных · {}", before + 1));
     harness.get_by_label("Сохранить").click();
     harness.run_steps(3);
-    assert!(harness.query_by_label("Профили баз данных").is_none());
-    assert_eq!(databases(&harness), before + 2);
+    assert!(harness.query_by_label_contains("Базы данных ·").is_none());
+    assert_eq!(databases(&harness), before + 1);
 }
 
 #[test]

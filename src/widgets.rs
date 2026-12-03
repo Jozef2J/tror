@@ -1514,6 +1514,8 @@ pub enum Icon {
     Upload,
     Server,
     Connect,
+    Desktop,
+    Eraser,
 }
 
 impl Icon {
@@ -1546,6 +1548,8 @@ impl Icon {
             Icon::Upload => tr!("Загрузить файлы с компьютера…"),
             Icon::Server => tr!("Сервер"),
             Icon::Connect => tr!("Подключить"),
+            Icon::Desktop => tr!("Этот компьютер"),
+            Icon::Eraser => tr!("Очистить экран"),
         }
     }
 }
@@ -1605,6 +1609,25 @@ pub fn paint_glyph(painter: &egui::Painter, c: Pos2, icon: Icon, color: Color32)
             painter.add(egui::Shape::line(outline, Stroke::new(1.2, color)));
             line(c + v(-2.5, 1.0), c + v(2.5, 1.0));
             line(c + v(0.0, -1.5), c + v(0.0, 3.5));
+        }
+        Icon::Desktop => {
+            let screen = Rect::from_center_size(c + v(0.0, -1.5), v(13.0, 9.0));
+            painter.rect_stroke(screen, 1.5, stroke, egui::StrokeKind::Inside);
+            line(c + v(0.0, 3.0), c + v(0.0, 5.5));
+            line(c + v(-3.0, 5.5), c + v(3.0, 5.5));
+        }
+        Icon::Eraser => {
+            let body = vec![
+                c + v(-1.0, -6.0),
+                c + v(6.0, 1.0),
+                c + v(1.5, 5.5),
+                c + v(-1.5, 5.5),
+                c + v(-6.0, 1.0),
+                c + v(-1.0, -6.0),
+            ];
+            painter.add(egui::Shape::line(body, stroke));
+            line(c + v(-3.5, -1.5), c + v(3.5, 5.5));
+            line(c + v(1.5, 5.5), c + v(6.5, 5.5));
         }
         Icon::Connect => {
             line(c + v(-6.0, 0.0), c + v(2.5, 0.0));

@@ -2,7 +2,6 @@ use super::*;
 
 impl TrorApp {
     pub(super) fn open_search(&mut self, replace: bool) {
-        self.find.focus = true;
         let picked = self.docs.get(self.active).and_then(|doc| {
             let visual = self.visual.get(&doc.id).map(|v| v.selection_text());
             let range = doc.selection();
@@ -190,7 +189,6 @@ impl TrorApp {
             }
             Action::CloseSearch => {
                 self.search.close();
-                self.find_files.close();
                 self.focus_editor = true;
             }
             Action::GotoLine => {
@@ -343,9 +341,17 @@ impl TrorApp {
                 self.notify(tr!("Проверяю обновления…"), now);
             }
             Action::FindFiles => {
-                self.open_search(false);
-                self.search.show_files(true);
-                self.find_files.show();
+                let seed = self.docs.get(self.active).and_then(|doc| {
+                    let range = doc.selection();
+                    if !range.is_empty() && range.len() < 200 {
+                        Some(doc.selected_text()).filter(|t| !t.contains('\n'))
+                    } else {
+                        (self.search.open && self.search.has_query()).then(|| self.search.query.clone())
+                    }
+                });
+                self.search.close();
+                self.settings.show_attached(&mut self.dock, Pane::FindFiles);
+                self.find_files.show(seed);
             }
             Action::SearchServer(index) => {
                 self.run(Action::FindFiles, ctx);

@@ -192,20 +192,6 @@ impl TrorApp {
         response.on_hover_text(hint).clicked()
     }
 
-    pub(super) fn search_bar(&mut self, ui: &mut Ui, pal: &Palette, _actions: &mut Vec<Action>) {
-        let selection = self.docs.get(self.active).map(|d| {
-            let range = d.selection();
-            (range.start, range.end)
-        });
-        self.search.form(ui, pal, selection);
-        let Some(doc) = self.docs.get_mut(self.active) else {
-            return;
-        };
-        if let Some((start, end)) = self.search.results(ui, pal, doc) {
-            doc.jump_to(start, end);
-        }
-    }
-
     pub(super) fn status_bar(&mut self, ui: &mut Ui, pal: &Palette) {
         ui.visuals_mut().widgets.inactive.weak_bg_fill = egui::Color32::TRANSPARENT;
         let now = ui.input(|i| i.time);

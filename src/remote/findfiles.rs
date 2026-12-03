@@ -7,7 +7,6 @@ use std::{
     },
 };
 
-use crate::widgets::Lit;
 use eframe::egui::{self, Button, RichText, ScrollArea, Sense, Ui};
 use regex::Regex;
 
@@ -141,6 +140,7 @@ pub struct FindFiles {
     pub all_files: bool,
     pub in_tabs: bool,
     undo: Vec<(PathBuf, PathBuf)>,
+    collapsed: std::collections::HashSet<PathBuf>,
 }
 
 fn wanted(name: &str, masks: &[String]) -> bool {
@@ -297,8 +297,11 @@ impl FindFiles {
         }
     }
 
-    pub fn show(&mut self) {
+    pub fn show(&mut self, seed: Option<String>) {
         self.focus = true;
+        if let Some(text) = seed {
+            self.query = text;
+        }
     }
 
     fn start(&mut self, root: &Path, ctx: &egui::Context) {
@@ -574,86 +577,120 @@ impl FindFiles {
             Some(chosen)
         };
         let mut go = false;
-        use crate::widgets::{FORM_ROW, form_field, form_row, toggle};
-        ui.spacing_mut().item_spacing.y = 8.0;
-        form_row(ui, pal, tr!("Найти"), |ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
-            let width = crate::widgets::field_width(ui, 3.0 * 32.0 + 34.0);
-            let query = ui
-                .add(form_field(&mut self.query, tr!("текст или выражение")).desired_width(width));
-            if std::mem::take(&mut self.focus) {
-                query.request_focus();
-                crate::widgets::select_all(ui, query.id, &self.query);
+        let width = ui.available_width();
+        let tiny = |ui: &mut Ui, value: &mut bool, label: &str, hint: &str| -> bool {
+            let text = RichText::new(label).monospace().size(11.5).color(if *value { pal.accent } else { pal.faint });
+            let button = Button::new(text).fill(if *value { pal.surface_hover } else { egui::Color32::TRANSPARENT });
+            let clicked = ui.add_sized(egui::vec2(24.0, 20.0), button).on_hover_text(hint).clicked();
+            if clicked {
+                *value = !*value;
             }
-            go |= query.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if crate::widgets::icon_button(ui, pal, crate::widgets::Icon::Close)
-                .on_hover_text(tr!("Очистить поиск"))
-                .clicked()
-            {
-                self.cancel();
-                self.query.clear();
-                self.replace.clear();
-                self.hits.clear();
-                self.note.clear();
-                self.confirm = false;
-                self.focus = true;
-            }
-            ui.add_space(6.0);
-            toggle(ui, pal, &mut self.case, "Aa", tr!("Учитывать регистр"));
-            toggle(ui, pal, &mut self.word, "ab", tr!("Слово целиком"));
-            toggle(ui, pal, &mut self.regex, ".*", tr!("Регулярное выражение"));
+            clicked
+        };
+        let boxed = |ui: &mut Ui, add: &mut dyn FnMut(&mut Ui)| {
+            egui::Frame::new()
+                .fill(pal.surface)
+                .corner_radius(6.0)
+                .inner_margin(egui::Margin { left: 8, right: 2, top: 3, bottom: 3 })
+                .show(ui, |ui| {
+                    ui.set_width(width - 12.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 1.0;
+                        add(ui);
+                    });
+                });
+        };
+        ui.spacing_mut().item_spacing.y = 6.0;
+        let mut changed = false;
+        boxed(ui, &mut |ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 1.0;
+                changed |= tiny(ui, &mut self.regex, ".*", tr!("Регулярное выражение"));
+                changed |= tiny(ui, &mut self.word, "ab", tr!("Слово целиком"));
+                changed |= tiny(ui, &mut self.case, "Aa", tr!("Учитывать регистр"));
+                let query = ui.add(
+                    egui::TextEdit::singleline(&mut self.query)
+                        .frame(egui::Frame::NONE)
+                        .margin(egui::Margin::ZERO)
+                        .min_size(egui::vec2(0.0, 20.0))
+                        .align(egui::Align2::LEFT_CENTER)
+                        .hint_text(tr!("Найти"))
+                        .desired_width(ui.available_width()),
+                );
+                if std::mem::take(&mut self.focus) {
+                    query.request_focus();
+                    crate::widgets::select_all(ui, query.id, &self.query);
+                }
+                go |= query.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            });
         });
-        form_row(ui, pal, tr!("Заменить на"), |ui| {
-            let hint = if self.regex { "$1, ${name}" } else { "" };
+        boxed(ui, &mut |ui| {
+            let hint = if self.regex { "$1, ${name}" } else { tr!("Заменить на") };
             ui.add(
-                form_field(&mut self.replace, hint)
-                    .desired_width(crate::widgets::field_width(ui, 0.0)),
+                egui::TextEdit::singleline(&mut self.replace)
+                    .frame(egui::Frame::NONE)
+                    .margin(egui::Margin::ZERO)
+                    .min_size(egui::vec2(0.0, 20.0))
+                    .align(egui::Align2::LEFT_CENTER)
+                    .hint_text(hint)
+                    .desired_width(ui.available_width()),
             );
         });
         let in_tabs = self.in_tabs;
         ui.add_enabled_ui(!in_tabs, |ui| {
-            form_row(ui, pal, tr!("Папка"), |ui| {
+            let mut pick = false;
+            boxed(ui, &mut |ui| {
                 let hint = project
                     .map(|p| p.display().to_string())
-                    .unwrap_or_else(|| tr!("выберите папку").into());
+                    .unwrap_or_else(|| tr!("папка для поиска").into());
                 ui.add(
-                    form_field(&mut self.dir, hint)
-                        .desired_width(crate::widgets::field_width(ui, 94.0)),
-                );
-                if ui
-                    .add(Button::new(tr!("Выбрать…")).min_size(egui::vec2(88.0, FORM_ROW)))
-                    .clicked()
-                {
-                    let mut dialog = crate::system::picker::files();
-                    if let Some(start) = root.as_deref().or(project) {
-                        dialog = dialog.set_directory(start);
-                    }
-                    if let Some(dir) = dialog.pick_folder() {
-                        self.dir = dir.display().to_string();
-                    }
-                }
+                    egui::TextEdit::singleline(&mut self.dir)
+                        .frame(egui::Frame::NONE)
+                    .margin(egui::Margin::ZERO)
+                    .min_size(egui::vec2(0.0, 20.0))
+                    .align(egui::Align2::LEFT_CENTER)
+                        .hint_text(hint)
+                        .desired_width((ui.available_width() - 32.0).max(40.0)),
+                )
+                .on_hover_text(tr!("Папка; пусто — папка проекта"));
+                pick |= ui
+                    .add_sized(egui::vec2(26.0, 20.0), Button::new("…").fill(egui::Color32::TRANSPARENT))
+                    .on_hover_text(tr!("Выбрать папку"))
+                    .clicked();
             });
-            form_row(ui, pal, tr!("Файлы"), |ui| {
+            if pick {
+                let mut dialog = crate::system::picker::files();
+                if let Some(start) = root.as_deref().or(project) {
+                    dialog = dialog.set_directory(start);
+                }
+                if let Some(dir) = dialog.pick_folder() {
+                    self.dir = dir.display().to_string();
+                }
+            }
+            boxed(ui, &mut |ui| {
                 ui.add(
-                    form_field(
-                        &mut self.mask,
-                        tr!("все; или маски через запятую: *.php, *.js"),
-                    )
-                    .desired_width(crate::widgets::field_width(ui, 0.0)),
+                    egui::TextEdit::singleline(&mut self.mask)
+                        .frame(egui::Frame::NONE)
+                    .margin(egui::Margin::ZERO)
+                    .min_size(egui::vec2(0.0, 20.0))
+                    .align(egui::Align2::LEFT_CENTER)
+                        .hint_text(tr!("Файлы: все или *.php, *.js"))
+                        .desired_width(ui.available_width()),
                 );
             });
         });
         ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
             let mut gitignore = !self.all_files;
             if ui
-                .add_enabled(!in_tabs, egui::Checkbox::new(&mut gitignore, tr!("Пропускать файлы из .gitignore")))
+                .add_enabled(!in_tabs, egui::Checkbox::new(&mut gitignore, RichText::new(tr!("без .gitignore")).small()))
+                .on_hover_text(tr!("Пропускать файлы из .gitignore"))
                 .changed()
             {
                 self.all_files = !gitignore;
             }
-            ui.add_space(12.0);
             if ui
-                .checkbox(&mut self.in_tabs, tr!("Искать в открытых вкладках"))
+                .checkbox(&mut self.in_tabs, RichText::new(tr!("в открытых вкладках")).small())
                 .on_hover_text(tr!("Ищет и заменяет в тексте вкладок, включая несохранённые правки; замена отменяется Ctrl+Z"))
                 .changed()
             {
@@ -662,80 +699,33 @@ impl FindFiles {
                 self.confirm = false;
             }
         });
-        ui.add_space(10.0);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
-            let size = egui::vec2(0.0, FORM_ROW);
             let ready = !self.query.is_empty() && !busy && (root.is_some() || self.in_tabs);
             go |= ui
-                .add_enabled(
-                    ready,
-                    crate::widgets::primary(tr!("Найти"), pal).min_size(size),
-                )
-                .lit(ui)
+                .add_enabled(ready, crate::widgets::primary(tr!("Найти"), pal))
+                .on_hover_text(tr!("Enter в поле поиска"))
                 .clicked();
-            if busy
-                && ui
-                    .add(Button::new(tr!("Остановить")).min_size(size))
-                    .clicked()
-            {
-                self.cancel();
-                self.note = tr!("Остановлено").to_owned();
+            if busy {
+                ui.spinner();
+                if ui.button(tr!("Остановить")).clicked() {
+                    self.cancel();
+                    self.note = tr!("Остановлено").to_owned();
+                }
             }
             let fresh = !self.hits.is_empty() && self.searched == self.query && !busy;
-            if self.confirm {
-                let paths: std::collections::BTreeSet<&PathBuf> =
-                    self.hits.iter().map(|h| &h.path).collect();
-                let label = if self.in_tabs {
-                    tf!(
-                        "Да, заменить во вкладках: {}",
-                        "Yes, replace in tabs: {}",
-                        paths.len()
-                    )
-                } else {
-                    tf!(
-                        "Да, заменить в {} файлах",
-                        "Yes, replace in {} files",
-                        paths.len()
-                    )
-                };
-                if ui
-                    .add(crate::widgets::danger(label, pal).min_size(crate::widgets::ACTION))
-                    .lit(ui)
+            if !self.confirm
+                && ui
+                    .add_enabled(fresh, Button::new(tr!("Заменить во всех…")))
+                    .on_disabled_hover_text(tr!("Сначала выполните поиск"))
                     .clicked()
-                {
-                    self.confirm = false;
-                    if self.in_tabs {
-                        if let Ok(re) = pattern(&self.query, self.regex, self.case, self.word) {
-                            out = Some(Out::ReplaceTabs(re, self.replace.clone(), !self.regex));
-                            self.hits.clear();
-                            self.note = tr!(
-                                "Заменено во вкладках — отменить можно Ctrl+Z в каждой вкладке"
-                            )
-                            .to_owned();
-                        }
-                    } else {
-                        let dirty = self.dirty.clone();
-                        self.start_replace(dirty, ui.ctx());
-                    }
-                }
-                if ui.add(Button::new(tr!("Отмена"))).clicked() {
-                    self.confirm = false;
-                }
-            } else if ui
-                .add_enabled(
-                    fresh,
-                    Button::new(tr!("Заменить во всех найденных…")).min_size(size),
-                )
-                .on_disabled_hover_text(tr!("Сначала выполните поиск"))
-                .clicked()
             {
                 self.confirm = true;
             }
             if !self.undo.is_empty()
                 && !busy
                 && ui
-                    .add(Button::new(tr!("Вернуть как было")).min_size(size))
+                    .button(tr!("Вернуть как было"))
                     .on_hover_text(tr!("Восстановить файлы из копий, сделанных перед заменой"))
                     .clicked()
             {
@@ -743,13 +733,43 @@ impl FindFiles {
                 out = Some(Out::Changed);
             }
         });
-        if self.confirm && !self.in_tabs {
-            ui.label(
-                RichText::new(tr!(
-                    "Файлы будут перезаписаны на диске. Перед заменой сохраняются копии — замену можно отменить кнопкой «Вернуть как было»."
-                ))
-                .color(pal.warn),
-            );
+        if self.confirm {
+            let paths: std::collections::BTreeSet<&PathBuf> = self.hits.iter().map(|h| &h.path).collect();
+            let label = if self.in_tabs {
+                tf!("Да, заменить во вкладках: {}", "Yes, replace in tabs: {}", paths.len())
+            } else {
+                tf!("Да, заменить в {} файлах", "Yes, replace in {} files", paths.len())
+            };
+            if !self.in_tabs {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(tr!(
+                            "Файлы будут перезаписаны на диске. Перед заменой сохраняются копии — замену можно отменить кнопкой «Вернуть как было»."
+                        ))
+                        .small()
+                        .color(pal.warn),
+                    )
+                    .wrap(),
+                );
+            }
+            ui.horizontal_wrapped(|ui| {
+                if ui.add(crate::widgets::danger(label, pal)).clicked() {
+                    self.confirm = false;
+                    if self.in_tabs {
+                        if let Ok(re) = pattern(&self.query, self.regex, self.case, self.word) {
+                            out = Some(Out::ReplaceTabs(re, self.replace.clone(), !self.regex));
+                            self.hits.clear();
+                            self.note = tr!("Заменено во вкладках — отменить можно Ctrl+Z в каждой вкладке").to_owned();
+                        }
+                    } else {
+                        let dirty = self.dirty.clone();
+                        self.start_replace(dirty, ui.ctx());
+                    }
+                }
+                if ui.button(tr!("Отмена")).clicked() {
+                    self.confirm = false;
+                }
+            });
         }
         if self.in_tabs {
             if go && !self.query.is_empty() {
@@ -758,68 +778,123 @@ impl FindFiles {
         } else if root.is_none() {
             ui.label(
                 RichText::new(tr!("Откройте папку проекта или выберите папку для поиска."))
+                    .small()
                     .color(pal.subtext),
             );
             return out;
         }
         let root = root.unwrap_or_default();
-        if go && !self.query.is_empty() && !self.in_tabs {
+        if (go || (changed && !self.hits.is_empty())) && !self.query.is_empty() && !self.in_tabs {
             if root.is_dir() {
                 self.start(&root, ui.ctx());
             } else {
                 self.note = tr!("Папка не найдена").to_owned();
             }
         }
-        if !self.note.is_empty() {
-            ui.add_space(6.0);
-            ui.label(RichText::new(&self.note).small().color(pal.subtext));
+        let files = {
+            let mut seen: Vec<&PathBuf> = Vec::new();
+            for hit in &self.hits {
+                if seen.last() != Some(&&hit.path) && !seen.contains(&&hit.path) {
+                    seen.push(&hit.path);
+                }
+            }
+            seen.len()
+        };
+        let total: usize = self.hits.iter().map(|h| h.count.max(1)).sum();
+        let summary = if !self.note.is_empty() {
+            self.note.clone()
+        } else if !self.hits.is_empty() {
+            tf!("{total} совпадений в {files} файлах", "{total} matches in {files} files")
+        } else {
+            String::new()
+        };
+        if !summary.is_empty() {
+            ui.label(RichText::new(summary).small().color(pal.subtext));
         }
-        if !self.hits.is_empty() {
-            ui.add_space(6.0);
-            ui.separator();
+        if self.hits.is_empty() {
+            return out;
+        }
+        let line = ui.cursor().top();
+        ui.painter().hline(ui.max_rect().x_range(), line, egui::Stroke::new(1.0, pal.border));
+        let mut rows: Vec<(bool, usize)> = Vec::new();
+        let mut index = 0;
+        while index < self.hits.len() {
+            let path = &self.hits[index].path;
+            let end = self.hits[index..].iter().position(|h| &h.path != path).map_or(self.hits.len(), |n| index + n);
+            rows.push((true, index));
+            if !self.collapsed.contains(path) {
+                rows.extend((index..end).map(|i| (false, i)));
+            }
+            index = end;
         }
         ui.spacing_mut().item_spacing.y = 0.0;
         let row_h = crate::widgets::RESULT_ROW;
-        let tall = (self.hits.len() as f32 * row_h).min(crate::widgets::RESULTS);
+        let mut flip = None;
         ScrollArea::vertical()
             .id_salt("tror_find_files_hits")
-            .min_scrolled_height(tall)
-            .max_height(tall)
-            .auto_shrink([false, true])
-            .show_rows(ui, row_h, self.hits.len(), |ui, range| {
-                for hit in &self.hits[range] {
-                    let (rect, response) = ui.allocate_exact_size(
-                        egui::vec2(ui.available_width(), row_h),
-                        Sense::click(),
-                    );
+            .auto_shrink([false, false])
+            .show_rows(ui, row_h, rows.len(), |ui, range| {
+                for &(header, at) in &rows[range] {
+                    let hit = &self.hits[at];
+                    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), row_h), Sense::click());
                     if response.hovered() {
                         ui.painter().rect_filled(rect, 4.0, pal.surface_hover);
                     }
-                    let rel = hit.path.strip_prefix(&root).unwrap_or(&hit.path);
-                    let place = if hit.count > 1 {
-                        format!("{}:{} ×{}", rel.display(), hit.line, hit.count)
-                    } else {
-                        format!("{}:{}", rel.display(), hit.line)
-                    };
                     let painter = ui.painter_at(rect);
-                    let end = painter
-                        .text(
-                            egui::pos2(rect.left() + 6.0, rect.center().y),
-                            egui::Align2::LEFT_CENTER,
-                            place,
-                            egui::FontId::proportional(12.5),
+                    if header {
+                        let open = !self.collapsed.contains(&hit.path);
+                        crate::widgets::chevron(&painter, egui::pos2(rect.left() + 8.0, rect.center().y), open, pal.faint);
+                        let name = hit.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                        crate::widgets::paint_icon(&painter, egui::pos2(rect.left() + 24.0, rect.center().y), false, &name, pal);
+                        let count: usize = self.hits.iter().filter(|h| h.path == hit.path).map(|h| h.count.max(1)).sum();
+                        let badge = painter.text(
+                            egui::pos2(rect.right() - 6.0, rect.center().y),
+                            egui::Align2::RIGHT_CENTER,
+                            count.to_string(),
+                            egui::FontId::proportional(11.5),
                             pal.accent,
-                        )
-                        .right();
+                        );
+                        let drawn = painter.text(
+                            egui::pos2(rect.left() + 36.0, rect.center().y),
+                            egui::Align2::LEFT_CENTER,
+                            &name,
+                            egui::FontId::proportional(12.5),
+                            pal.text,
+                        );
+                        let rel = hit.path.strip_prefix(&root).unwrap_or(&hit.path);
+                        let folder = rel.parent().map(|p| p.display().to_string()).unwrap_or_default();
+                        if !folder.is_empty() {
+                            ui.painter_at(egui::Rect::from_min_max(rect.min, egui::pos2(badge.left() - 6.0, rect.bottom()))).text(
+                                egui::pos2(drawn.right() + 8.0, rect.center().y),
+                                egui::Align2::LEFT_CENTER,
+                                folder,
+                                egui::FontId::proportional(11.5),
+                                pal.faint,
+                            );
+                        }
+                        if response.clicked() {
+                            flip = Some(hit.path.clone());
+                        }
+                        continue;
+                    }
+                    let number = painter.text(
+                        egui::pos2(rect.left() + 26.0, rect.center().y),
+                        egui::Align2::LEFT_CENTER,
+                        hit.line.to_string(),
+                        egui::FontId::monospace(11.5),
+                        pal.faint,
+                    );
                     let mut job = egui::text::LayoutJob::default();
-                    let font = egui::FontId::monospace(12.5);
+                    let font = egui::FontId::monospace(12.0);
                     let plain = egui::TextFormat::simple(font.clone(), pal.text);
-                    let marked = egui::TextFormat {
-                        background: pal.match_bg,
-                        ..egui::TextFormat::simple(font, pal.text)
-                    };
+                    let marked = egui::TextFormat { background: pal.match_bg, ..egui::TextFormat::simple(font, pal.text) };
                     let chars: Vec<char> = hit.text.chars().collect();
-                    let mut at = 0;
+                    let first = hit.spans.first().map_or(0, |s| s.0);
+                    let skip = first.saturating_sub(12).min(chars.len());
+                    let mut at = skip;
+                    if skip > 0 {
+                        job.append("…", 0.0, plain.clone());
+                    }
                     for &(a, b) in &hit.spans {
                         let (a, b) = (a.min(chars.len()).max(at), b.min(chars.len()));
                         if a >= b {
@@ -832,7 +907,7 @@ impl FindFiles {
                     job.append(&chars[at..].iter().collect::<String>(), 0.0, plain);
                     let galley = ui.fonts_mut(|f| f.layout_job(job));
                     painter.galley(
-                        egui::pos2(end + 12.0, rect.center().y - galley.size().y / 2.0),
+                        egui::pos2(number.right().max(rect.left() + 50.0) + 8.0, rect.center().y - galley.size().y / 2.0),
                         galley,
                         pal.text,
                     );
@@ -844,11 +919,12 @@ impl FindFiles {
                     }
                 }
             });
+        if let Some(path) = flip
+            && !self.collapsed.remove(&path)
+        {
+            self.collapsed.insert(path);
+        }
         out
-    }
-
-    pub fn close(&mut self) {
-        self.cancel();
     }
 }
 

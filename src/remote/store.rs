@@ -334,6 +334,31 @@ impl Store {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Section {
+    Hosts,
+    Consoles,
+    Databases,
+}
+
+pub struct EditRequest {
+    pub section: Section,
+    pub name: Option<String>,
+    pub new: bool,
+}
+
+thread_local! {
+    static ASKED: std::cell::RefCell<Option<EditRequest>> = const { std::cell::RefCell::new(None) };
+}
+
+pub fn ask_editor(section: Section, name: Option<String>, new: bool) {
+    ASKED.with(|a| *a.borrow_mut() = Some(EditRequest { section, name, new }));
+}
+
+pub fn asked_editor() -> Option<EditRequest> {
+    ASKED.with(|a| a.borrow_mut().take())
+}
+
 pub trait Shelf<T> {
     fn shelf(&self) -> &Vec<T>;
     fn shelf_mut(&mut self) -> &mut Vec<T>;

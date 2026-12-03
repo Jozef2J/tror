@@ -2,13 +2,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 
-use eframe::egui::{self, Align, Button, Key as KeyCode, Layout, RichText, Sense};
+use eframe::egui::{self, Button, Key as KeyCode, RichText, Sense, TextEdit};
 use regex::{Captures, Regex, RegexBuilder};
 use ropey::Rope;
 
 use crate::text::document::{Document, EditKind};
 use crate::theme::Palette;
-use crate::widgets::{Icon, Lit, icon_button};
+use crate::widgets::{Icon, icon_button};
 
 pub const MAX_MATCHES: usize = 100_000;
 const SYNC_LIMIT: usize = 256 * 1024;
@@ -21,6 +21,12 @@ pub enum Pending {
     Replace,
     ReplaceAll,
     DeleteAll,
+}
+
+pub enum BarOut {
+    Keep,
+    Close,
+    Files,
 }
 
 #[derive(Clone, PartialEq)]
@@ -48,13 +54,13 @@ struct Job {
 pub struct SearchState {
     pub open: bool,
     pub replace_mode: bool,
+    replacing: bool,
     pub query: String,
     pub replacement: String,
     pub case: bool,
     pub word: bool,
     pub regex: bool,
     pub extended: bool,
-    pub files: bool,
     pub focus_query: bool,
     select_query: bool,
     pub pending: Option<Pending>,
@@ -147,8 +153,8 @@ pub fn escape(text: &str) -> String {
 impl SearchState {
     pub fn open(&mut self, replace: bool, selected: Option<String>) {
         self.open = true;
-        self.files = false;
         self.replace_mode = replace;
+        self.replacing |= replace;
         self.focus_query = true;
         self.select_query = true;
         self.last_replaced = None;
@@ -196,13 +202,6 @@ impl SearchState {
         true
     }
 
-    pub fn show_files(&mut self, files: bool) {
-        self.files = files;
-        if !files {
-            self.focus_query = true;
-        }
-    }
-
     pub fn showing_matches(&self) -> bool {
         self.open && !self.matches.is_empty()
     }
@@ -239,227 +238,194 @@ impl SearchState {
         (self.query.clone(), self.case, self.word, self.regex, self.extended)
     }
 
-    pub fn form(&mut self, ui: &mut egui::Ui, pal: &Palette, selection: Option<(usize, usize)>) {
-        use crate::widgets::{FORM_ROW, form_field, form_row, toggle};
+    fn info(&self, pal: &Palette, selection: Option<(usize, usize)>) -> RichText {
         let s = self;
-        let tools_w = 4.0 * 32.0 + 3.0 * 30.0 + 10.0;
-        ui.spacing_mut().item_spacing.y = 8.0;
-        form_row(ui, pal, tr!("Найти"), |ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
-            let width = crate::widgets::field_width(ui, tools_w);
-            let query =
-                ui.add(form_field(&mut s.query, tr!("текст или выражение")).desired_width(width));
-            if std::mem::take(&mut s.focus_query) {
-                query.request_focus();
+        if let Some(error) = &s.error {
+            RichText::new(error).color(pal.warn)
+        } else if let Some(n) = s.last_replaced {
+            let verb = if s.deleted { tr!("удалено") } else { tr!("заменено") };
+            RichText::new(format!("{verb}: {n}")).color(pal.subtext)
+        } else if s.query.is_empty() {
+            RichText::new("")
+        } else if s.searching() {
+            RichText::new(tr!("поиск…")).color(pal.subtext)
+        } else if let Some((current, total)) = s.visual {
+            match (current, total) {
+                (_, 0) => RichText::new(tr!("нет совпадений")).color(pal.warn),
+                (Some(i), _) => RichText::new(tf!("{} из {total}", "{} of {total}", i + 1)).color(pal.subtext),
+                (None, _) => RichText::new(tf!("совпадений: {total}", "matches: {total}")).color(pal.subtext),
             }
-            if std::mem::take(&mut s.select_query) {
-                crate::widgets::select_all(ui, query.id, &s.query);
+        } else if s.matches.is_empty() {
+            RichText::new(tr!("нет совпадений")).color(pal.warn)
+        } else {
+            let total = if s.truncated { format!("{}+", s.matches.len()) } else { s.matches.len().to_string() };
+            match selection.and_then(|sel| s.current(sel)) {
+                Some(i) => RichText::new(tf!("{} из {total}", "{} of {total}", i + 1)),
+                None => RichText::new(tf!("совпадений: {total}", "matches: {total}")),
             }
-            let mut changed = query.changed();
-            if query.lost_focus() && ui.input(|i| i.key_pressed(KeyCode::Enter)) {
-                s.pending = Some(if ui.input(|i| i.modifiers.shift) {
-                    Pending::Prev
-                } else {
-                    Pending::Next
-                });
-                query.request_focus();
-            }
-            if icon_button(ui, pal, Icon::Close)
-                .on_hover_text(tr!("Очистить поиск"))
-                .clicked()
-            {
-                s.query.clear();
-                s.replacement.clear();
-                s.matches.clear();
-                s.error = None;
-                s.focus_query = true;
-                changed = true;
-            }
-            ui.add_space(6.0);
-            changed |= toggle(ui, pal, &mut s.case, "Aa", tr!("Учитывать регистр"));
-            changed |= toggle(ui, pal, &mut s.word, "ab", tr!("Слово целиком"));
-            changed |= toggle(ui, pal, &mut s.regex, ".*", tr!("Регулярное выражение"));
-            changed |= toggle(
-                ui,
-                pal,
-                &mut s.extended,
-                "\\n",
-                tr!("Расширенный режим: \\n, \\r, \\t, \\0, \\xFF, \\uFFFF"),
-            );
-            if changed {
-                s.pending = Some(Pending::FromAnchor);
-                s.last_replaced = None;
-            }
-            ui.add_space(2.0);
-            if icon_button(ui, pal, Icon::Up)
-                .on_hover_text(tr!("Найти ранее (Shift+F3)"))
-                .clicked()
-            {
-                s.pending = Some(Pending::Prev);
-            }
-            if icon_button(ui, pal, Icon::Down)
-                .on_hover_text(tr!("Найти далее (F3)"))
-                .clicked()
-            {
-                s.pending = Some(Pending::Next);
-            }
-        });
-        form_row(ui, pal, tr!("Заменить на"), |ui| {
-            let hint = if s.regex { "$1, ${name}" } else { "" };
-            let replace = ui.add(
-                form_field(&mut s.replacement, hint)
-                    .desired_width(crate::widgets::field_width(ui, 0.0)),
-            );
-            if std::mem::take(&mut s.replace_mode) {
-                replace.request_focus();
-            }
-        });
-        ui.add_space(10.0);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            let ready = !s.query.is_empty();
-            let size = egui::vec2(0.0, FORM_ROW);
-            if ui
-                .add_enabled(
-                    ready,
-                    crate::widgets::primary(tr!("Найти"), pal).min_size(size),
-                )
-                .lit(ui)
-                .on_hover_text(tr!("Найти далее (Enter, F3)"))
-                .clicked()
-            {
-                s.pending = Some(Pending::Next);
-            }
-            if ui
-                .add_enabled(ready, Button::new(tr!("Заменить")).min_size(size))
-                .clicked()
-            {
-                s.pending = Some(Pending::Replace);
-            }
-            if ui
-                .add_enabled(ready, Button::new(tr!("Заменить все")).min_size(size))
-                .clicked()
-            {
-                s.pending = Some(Pending::ReplaceAll);
-            }
-            if ui
-                .add_enabled(
-                    ready && (!s.matches.is_empty() || s.visual.is_some_and(|v| v.1 > 0)),
-                    Button::new(tr!("Удалить повторения")).min_size(size),
-                )
-                .on_hover_text(tr!(
-                    "Удаляет все найденные совпадения. Если совпадение занимает строку целиком, \
-                     строка удаляется вместе с переводом строки."
-                ))
-                .clicked()
-            {
-                s.pending = Some(Pending::DeleteAll);
-            }
-            let info = if let Some(error) = &s.error {
-                RichText::new(error).color(pal.warn)
-            } else if let Some(n) = s.last_replaced {
-                let verb = if s.deleted {
-                    tr!("удалено")
-                } else {
-                    tr!("заменено")
-                };
-                RichText::new(format!("{verb}: {n}")).color(pal.subtext)
-            } else if s.query.is_empty() {
-                RichText::new(tr!("введите текст")).color(pal.faint)
-            } else if s.searching() {
-                RichText::new(tr!("поиск…")).color(pal.subtext)
-            } else if let Some((current, total)) = s.visual {
-                match (current, total) {
-                    (_, 0) => RichText::new(tr!("нет совпадений")).color(pal.warn),
-                    (Some(i), _) => RichText::new(tf!("{} из {total}", "{} of {total}", i + 1))
-                        .color(pal.subtext),
-                    (None, _) => RichText::new(tf!("совпадений: {total}", "matches: {total}"))
-                        .color(pal.subtext),
-                }
-            } else if s.matches.is_empty() {
-                RichText::new(tr!("нет совпадений")).color(pal.warn)
-            } else {
-                let total = if s.truncated {
-                    format!("{}+", s.matches.len())
-                } else {
-                    s.matches.len().to_string()
-                };
-                match selection.and_then(|sel| s.current(sel)) {
-                    Some(i) => RichText::new(tf!("{} из {total}", "{} of {total}", i + 1)),
-                    None => RichText::new(tf!("совпадений: {total}", "matches: {total}")),
-                }
-                .color(pal.subtext)
-            };
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.add(egui::Label::new(info.small()).truncate());
-            });
-        });
+            .color(pal.subtext)
+        }
     }
 
-    pub fn results(&self, ui: &mut egui::Ui, pal: &Palette, doc: &Document) -> Option<(usize, usize)> {
-        let matches = &self.matches;
-        if self.query.is_empty() || matches.is_empty() || self.visual.is_some() {
-            return None;
-        }
-        ui.add_space(6.0);
-        ui.separator();
-        let start = doc.selection().start;
-        let current = matches.partition_point(|m| m.0 < start);
-        let row_h = crate::widgets::RESULT_ROW;
-        let mut pick = None;
-        ui.spacing_mut().item_spacing.y = 0.0;
-        let tall = (matches.len() as f32 * row_h).min(crate::widgets::RESULTS);
-        egui::ScrollArea::vertical()
-            .id_salt("tror_find_doc_hits")
-            .min_scrolled_height(tall)
-            .max_height(tall)
-            .auto_shrink([false, true])
-            .show_rows(ui, row_h, matches.len(), |ui, rows| {
-                for index in rows {
-                    let (start, end) = matches[index];
-                    let line = doc.char_to_line(start.min(doc.len()));
-                    let text: String = doc
-                        
-                        .line(line)
-                        .chars()
-                        .take(300)
-                        .collect::<String>()
-                        .trim()
-                        .replace('\t', "  ");
-                    let (rect, response) = ui.allocate_exact_size(
-                        egui::vec2(ui.available_width(), row_h),
-                        Sense::click(),
-                    );
-                    let painter = ui.painter_at(rect);
-                    if index == current && doc.sel == (start, end) {
-                        painter.rect_filled(rect, 4.0, pal.surface);
-                    } else if response.hovered() {
-                        painter.rect_filled(rect, 4.0, pal.crust);
+    pub fn bar(&mut self, ui: &mut egui::Ui, pal: &Palette, selection: Option<(usize, usize)>) -> BarOut {
+        let mut out = BarOut::Keep;
+        let info = self.info(pal, selection);
+        let s = self;
+        let tiny = |ui: &mut egui::Ui, value: &mut bool, label: &str, hint: &str| -> bool {
+            let text = RichText::new(label).monospace().size(11.5).color(if *value { pal.accent } else { pal.faint });
+            let button = egui::Button::new(text).fill(if *value { pal.surface_hover } else { egui::Color32::TRANSPARENT });
+            let clicked = ui.add_sized(egui::vec2(24.0, 20.0), button).on_hover_text(hint).clicked();
+            if clicked {
+                *value = !*value;
+            }
+            clicked
+        };
+        let field = |ui: &mut egui::Ui, width: f32, add: &mut dyn FnMut(&mut egui::Ui)| {
+            egui::Frame::new()
+                .fill(pal.surface)
+                .corner_radius(6.0)
+                .inner_margin(egui::Margin { left: 8, right: 2, top: 3, bottom: 3 })
+                .show(ui, |ui| {
+                    ui.set_width(width - 11.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 1.0;
+                        add(ui);
+                    });
+                });
+        };
+        egui::Frame::new()
+            .fill(pal.mantle)
+            .inner_margin(egui::Margin::symmetric(6, 5))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 3.0;
+                    let (rect, toggle) = ui.allocate_exact_size(egui::vec2(20.0, 24.0), Sense::click());
+                    if toggle.hovered() {
+                        ui.painter().rect_filled(rect, 4.0, pal.surface);
                     }
-                    let font = egui::FontId::monospace(12.0);
-                    let placed = painter.text(
-                        rect.left_center() + egui::vec2(6.0, 0.0),
-                        egui::Align2::LEFT_CENTER,
-                        format!("{}", line + 1),
-                        font.clone(),
-                        pal.accent,
-                    );
-                    painter.text(
-                        egui::pos2(
-                            rect.left() + 60.0_f32.max(placed.width() + 16.0),
-                            rect.center().y,
-                        ),
-                        egui::Align2::LEFT_CENTER,
-                        text,
-                        font,
-                        pal.text,
-                    );
-                    if response.clicked() {
-                        pick = Some((start, end));
+                    crate::widgets::chevron(ui.painter(), rect.center(), s.replacing, pal.subtext);
+                    if toggle
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text(if s.replacing { tr!("Скрыть замену") } else { tr!("Показать замену (Ctrl+H)") })
+                        .clicked()
+                    {
+                        s.replacing = !s.replacing;
+                        s.replace_mode = s.replacing;
                     }
+                    let tools = 4.0 * 29.0 + 96.0;
+                    let width = (ui.available_width() - tools).clamp(140.0, 560.0);
+                    let mut changed = false;
+                    field(ui, width, &mut |ui| {
+                        let query = ui.add(
+                            TextEdit::singleline(&mut s.query)
+                                .frame(egui::Frame::NONE)
+                    .margin(egui::Margin::ZERO)
+                    .min_size(egui::vec2(0.0, 20.0))
+                    .align(egui::Align2::LEFT_CENTER)
+                                .hint_text(tr!("Найти"))
+                                .desired_width((ui.available_width() - 3.0 * 25.0 - 4.0).max(60.0)),
+                        );
+                        if std::mem::take(&mut s.focus_query) {
+                            query.request_focus();
+                        }
+                        if std::mem::take(&mut s.select_query) {
+                            crate::widgets::select_all(ui, query.id, &s.query);
+                        }
+                        changed |= query.changed();
+                        if query.lost_focus() && ui.input(|i| i.key_pressed(KeyCode::Enter)) {
+                            s.pending = Some(if ui.input(|i| i.modifiers.shift) { Pending::Prev } else { Pending::Next });
+                            query.request_focus();
+                        }
+                        changed |= tiny(ui, &mut s.case, "Aa", tr!("Учитывать регистр"));
+                        changed |= tiny(ui, &mut s.word, "ab", tr!("Слово целиком"));
+                        changed |= tiny(ui, &mut s.regex, ".*", tr!("Регулярное выражение"));
+                    });
+                    if changed {
+                        s.pending = Some(Pending::FromAnchor);
+                        s.last_replaced = None;
+                    }
+                    ui.add_sized(egui::vec2(88.0, 24.0), egui::Label::new(info.small()).truncate());
+                    if icon_button(ui, pal, Icon::Up).on_hover_text(tr!("Найти ранее (Shift+F3)")).clicked() {
+                        s.pending = Some(Pending::Prev);
+                    }
+                    if icon_button(ui, pal, Icon::Down).on_hover_text(tr!("Найти далее (F3)")).clicked() {
+                        s.pending = Some(Pending::Next);
+                    }
+                    if crate::widgets::icon_hint(ui, pal, Icon::Search, tr!("Искать во всех файлах (Ctrl+Shift+F)")).clicked() {
+                        out = BarOut::Files;
+                    }
+                    if icon_button(ui, pal, Icon::Close).on_hover_text(tr!("Закрыть (Esc)")).clicked() {
+                        out = BarOut::Close;
+                    }
+                });
+                if !s.replacing {
+                    return;
                 }
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    ui.add_space(23.0);
+                    let width = (ui.available_width() - 230.0).clamp(140.0, 560.0);
+                    let ready = !s.query.is_empty();
+                    let mut enter = false;
+                    field(ui, width, &mut |ui| {
+                        let hint = if s.regex { "$1, ${name}" } else { tr!("Заменить на") };
+                        let replace = ui.add(
+                            TextEdit::singleline(&mut s.replacement)
+                                .frame(egui::Frame::NONE)
+                    .margin(egui::Margin::ZERO)
+                    .min_size(egui::vec2(0.0, 20.0))
+                    .align(egui::Align2::LEFT_CENTER)
+                                .hint_text(hint)
+                                .desired_width(ui.available_width()),
+                        );
+                        if std::mem::take(&mut s.replace_mode) {
+                            replace.request_focus();
+                        }
+                        if replace.lost_focus() && ui.input(|i| i.key_pressed(KeyCode::Enter)) {
+                            enter = true;
+                            replace.request_focus();
+                        }
+                    });
+                    if (ui.add_enabled(ready, Button::new(tr!("Заменить"))).clicked() || enter) && ready {
+                        s.pending = Some(Pending::Replace);
+                    }
+                    if ui.add_enabled(ready, Button::new(tr!("Заменить все"))).clicked() {
+                        s.pending = Some(Pending::ReplaceAll);
+                    }
+                    let more = crate::widgets::dots_button(ui, pal).on_hover_text(tr!("Ещё"));
+                    egui::Popup::menu(&more)
+                        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                        .show(|ui| {
+                            ui.set_min_width(260.0);
+                            if ui
+                                .add_enabled(
+                                    ready && (!s.matches.is_empty() || s.visual.is_some_and(|v| v.1 > 0)),
+                                    Button::new(tr!("Удалить все совпадения")),
+                                )
+                                .on_hover_text(tr!(
+                                    "Удаляет все найденные совпадения. Если совпадение занимает строку целиком, \
+                                     строка удаляется вместе с переводом строки."
+                                ))
+                                .clicked()
+                            {
+                                s.pending = Some(Pending::DeleteAll);
+                                ui.close();
+                            }
+                            if ui
+                                .checkbox(&mut s.extended, tr!("Расширенный режим: \\n, \\t, \\xFF"))
+                                .on_hover_text(tr!("Расширенный режим: \\n, \\r, \\t, \\0, \\xFF, \\uFFFF"))
+                                .changed()
+                            {
+                                s.pending = Some(Pending::FromAnchor);
+                                s.last_replaced = None;
+                            }
+                        });
+                });
             });
-        pick
+        let line = ui.cursor().top();
+        ui.painter().hline(ui.max_rect().x_range(), line, egui::Stroke::new(1.0, pal.border));
+        out
     }
 
     pub fn pattern(&self) -> Result<Regex, String> {

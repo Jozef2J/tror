@@ -189,5 +189,3 @@ mod imp {
 
 pub(crate) use imp::adopt;
 pub(crate) use imp::{cursor, remember_main};
-
-pub(crate) const OWNED: bool = cfg!(windows);

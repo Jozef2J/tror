@@ -338,6 +338,29 @@ pub fn winscp_sessions() -> Vec<(String, Vec<(String, String)>)> {
     Vec::new()
 }
 
+pub fn merge(
+    drafts: &mut Vec<crate::remote::Profile>,
+    found: Vec<crate::remote::Profile>,
+) -> usize {
+    if drafts.len() == 1 && drafts[0].host.trim().is_empty() {
+        drafts.clear();
+    }
+    let mut added = 0;
+    for profile in found {
+        let same = drafts.iter().any(|d| {
+            d.host.eq_ignore_ascii_case(&profile.host)
+                && d.port == profile.port
+                && d.user == profile.user
+                && d.protocol == profile.protocol
+        });
+        if !same {
+            drafts.push(profile);
+            added += 1;
+        }
+    }
+    added
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
