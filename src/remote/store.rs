@@ -71,6 +71,7 @@ pub struct Tune {
     pub time_shift: i32,
     pub keepalive: u32,
     pub timeout: u32,
+    pub max_conn: u8,
     pub hide_dotfiles: bool,
     pub active_ftp: bool,
     pub list_all: bool,

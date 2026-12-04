@@ -130,6 +130,7 @@ pub struct Startup {
     pub panel_sizes: Vec<(Pane, bool, f32)>,
     pub projects: [Option<PathBuf>; 2],
     pub hosts: usize,
+    pub console_recent: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -155,6 +156,7 @@ pub struct Settings {
     pub project_date: bool,
     pub dictionaries: BTreeMap<String, String>,
     pub hosts: usize,
+    pub console_recent: Vec<String>,
     pub tab_colors: BTreeMap<String, u8>,
     pub edit: Edit,
     pub restore: bool,
@@ -223,6 +225,7 @@ impl Default for Settings {
             project_date: false,
             dictionaries: BTreeMap::new(),
             hosts: 1,
+            console_recent: Vec::new(),
             tab_colors: BTreeMap::new(),
             edit: Edit::default(),
             restore: true,
@@ -302,6 +305,7 @@ impl Settings {
             plugins_off: self.plugins_off.clone(),
             panel_sizes: self.panel_sizes.clone(),
             projects: [self.project.clone(), self.project2.clone()],
+            console_recent: self.console_recent.clone(),
             hosts: self.hosts.max(
                 self.detached
                     .iter()
@@ -330,6 +334,12 @@ impl Settings {
         let changed = *slot != tree;
         *slot = tree;
         changed
+    }
+
+    pub fn remember_console(&mut self, recent: &[String]) {
+        if self.console_recent != recent {
+            self.console_recent = recent.to_vec();
+        }
     }
 
     pub fn remember_project_columns(&mut self, size: bool, date: bool) {

@@ -439,6 +439,11 @@ impl<Tab> DockArea<'_, Tab> {
             tabs.len()
         };
 
+        let tab_style_width = {
+            let style = fade.unwrap_or_else(|| self.style.as_ref().unwrap());
+            style.tab.padding * 2.0 + Style::TAB_CLOSE_BUTTON_SIZE + style.tab.spacing
+        };
+        let title_cap = ((tabbar_outer_rect.width() - 12.0) / tabs_len.max(1) as f32 - tab_style_width).max(90.0);
         let mut roved = false;
         let mut dragged_slot: Option<(usize, Rect)> = None;
         let mut slots: Vec<(usize, Rect)> = Vec::new();
@@ -492,6 +497,7 @@ impl<Tab> DockArea<'_, Tab> {
                             show_close_button,
                             fade,
                             folded,
+                            title_cap,
                         )
                     })
                     .response;
@@ -523,6 +529,7 @@ impl<Tab> DockArea<'_, Tab> {
                     show_close_button,
                     fade,
                     folded,
+                    title_cap,
                 );
                 let title_id = response.id;
                 slots.push((tab_index.0, response.rect));
@@ -1284,9 +1291,10 @@ impl<Tab> DockArea<'_, Tab> {
         show_close_button: bool,
         fade: Option<&Style>,
         folded: bool,
+        title_cap: f32,
     ) -> (Response, Option<Response>) {
         let style = fade.unwrap_or_else(|| self.style.as_ref().unwrap());
-        let galley = label.into_galley(ui, None, f32::INFINITY, TextStyle::Button);
+        let galley = label.into_galley(ui, Some(egui::TextWrapMode::Truncate), title_cap, TextStyle::Button);
         let close_button_size = if show_close_button {
             Style::TAB_CLOSE_BUTTON_SIZE.min(style.tab_bar.height)
         } else {
@@ -1312,6 +1320,10 @@ impl<Tab> DockArea<'_, Tab> {
             Sense::click_and_drag()
         };
         let mut response = ui.interact(tab_rect, id, sense);
+        if galley.elided {
+            let full = galley.job.text.clone();
+            response = response.on_hover_text(full);
+        }
         {
             // Expose the tab to assistive technology: role `Tab`, named by its title.
             // AccessKit's `selected` is set directly, as `WidgetInfo::selected` maps to `toggled`.

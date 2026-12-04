@@ -1446,6 +1446,16 @@ fn advanced_tab(
                 "Как часто проверять простаивающее соединение, чтобы сервер его не закрыл"
             ));
             ui.end_row();
+            ui.label(tr!("Передач одновременно"));
+            let mut lanes = tune.max_conn.max(1);
+            if ui
+                .add(egui::DragValue::new(&mut lanes).range(1..=8))
+                .on_hover_text(tr!("Сколько файлов скачивать или загружать сразу; каждая передача сверх первой открывает своё соединение"))
+                .changed()
+            {
+                tune.max_conn = lanes;
+            }
+            ui.end_row();
             ui.label(tr!("Файлы"));
             let mut shown = !tune.hide_dotfiles;
             if ui

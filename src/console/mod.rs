@@ -2,6 +2,7 @@ pub mod terminal;
 pub mod telnet;
 pub mod mosh;
 pub mod local;
+mod echo;
 mod view;
 
 use std::path::PathBuf;
@@ -156,7 +157,7 @@ impl ConsolePanel {
         }
     }
 
-    pub fn new() -> Self {
+    pub fn new(recent: Vec<String>) -> Self {
         let path = eframe::storage_dir("Tror").map(|dir| dir.join("connections.json"));
         Self {
             store: Store::load(path),
@@ -169,7 +170,7 @@ impl ConsolePanel {
             tabs_scroll: None,
             tabs_overflow: false,
             cwd: None,
-            recent: Vec::new(),
+            recent,
             launch_query: String::new(),
             launch_focus: false,
             find: None,
@@ -177,6 +178,10 @@ impl ConsolePanel {
             find_keep: false,
             find_miss: false,
         }
+    }
+
+    pub fn recent(&self) -> &[String] {
+        &self.recent
     }
 
     pub fn focused(&self) -> bool {
@@ -777,6 +782,7 @@ impl ConsolePanel {
                 colors: &colors,
                 font,
                 cursor: session.connected,
+                predict: session.connected && session.profile.protocol == TermProtocol::Mosh,
                 active: show_labels && *index == self.active,
                 copy_select: prefs.copy_select,
                 confirm_paste: prefs.confirm_paste,

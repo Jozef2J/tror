@@ -386,6 +386,9 @@ pub fn follow(profile: &Profile, known: Option<String>, path: &str, wake: impl F
                     Ok(0) => std::thread::sleep(Duration::from_millis(50)),
                     Ok(n) => {
                         pending.extend_from_slice(&buf[..n]);
+                        if pending.len() > 1024 * 1024 {
+                            pending.push(b'\n');
+                        }
                         if let Some(end) = pending.iter().rposition(|b| *b == b'\n') {
                             let chunk: Vec<u8> = pending.drain(..=end).collect();
                             emit(SearchEvent::Hit { path: path.clone(), line: None, text: String::from_utf8_lossy(&chunk).into_owned() });

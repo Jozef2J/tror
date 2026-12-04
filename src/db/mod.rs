@@ -18,6 +18,7 @@ mod engine;
 mod grid;
 mod search;
 mod history;
+mod import;
 mod sql;
 mod structure;
 mod tabs;
@@ -26,6 +27,7 @@ pub use crate::remote::{DbKind, DbProfile};
 pub use engine::{MAX_ROWS, Source, TIMEOUT, Table};
 use engine::*;
 use history::History;
+use import::{Import, Job};
 use sql::*;
 
 enum Cmd {
@@ -33,7 +35,7 @@ enum Cmd {
     Databases,
     Tables(String),
     Batch(Vec<String>, String, Option<Source>),
-    Import(Vec<String>),
+    Import(Job),
     Search(Find),
     Structure(Source),
     Alter(Vec<String>, Source),
@@ -102,7 +104,8 @@ enum Event {
     Databases(Vec<String>),
     Tables(String, Vec<String>),
     Result(Table, Option<Source>, Vec<String>),
-    Imported(usize, u64),
+    Imported(usize, u64, Vec<String>),
+    Progress(usize, usize),
     Found(Hits, usize),
     Structure(Box<structure::Structure>),
     Error(String),
@@ -256,11 +259,13 @@ fn serve(profile: DbProfile, ssh: Ssh, cmds: Receiver<Cmd>, events: Sender<Event
             }
             Cmd::Databases => engine.databases().map(Event::Databases),
             Cmd::Tables(db) => engine.tables(&db).map(|tables| Event::Tables(db, tables)),
-            Cmd::Import(statements) => {
-                trace::client(format!("[DB] import, statements: {}", statements.len()));
-                engine.import(&statements).map(|affected| {
-                    trace::server(format!("[DB] committed, {affected} rows affected"));
-                    Event::Imported(statements.len(), affected)
+            Cmd::Import(job) => {
+                let mut tick = Instant::now();
+                import::run(&mut engine, job, &mut |done, total| {
+                    if tick.elapsed() > Duration::from_millis(250) || done == total {
+                        tick = Instant::now();
+                        send(Event::Progress(done, total));
+                    }
                 })
             }
             Cmd::Search(find) => {
@@ -392,7 +397,7 @@ pub struct DbPanel {
     scroll_x: f32,
     profile: String,
     history: Option<History>,
-    import: Option<(String, Vec<String>)>,
+    import: Option<Import>,
     searching: bool,
     mode: Mode,
     structure: structure::State,
@@ -597,11 +602,17 @@ impl DbPanel {
                     self.found = Some((found, total));
                     self.searching = false;
                 }
-                Event::Imported(count, affected) => {
+                Event::Progress(done, total) => {
+                    self.status = tf!("Идёт импорт: {done} из {total}", "Importing: {done} of {total}");
+                }
+                Event::Imported(count, affected, skipped) => {
                     self.status = tf!(
-                        "Импорт выполнен: запросов {count}, затронуто строк {affected}",
-                        "Import done: statements {count}, rows affected {affected}"
+                        "Импорт выполнен: записей {count}, затронуто строк {affected}",
+                        "Import done: records {count}, rows affected {affected}"
                     );
+                    if !skipped.is_empty() {
+                        self.status.push_str(&tf!("; пропущены столбцы: {}", "; columns skipped: {}", skipped.join(", ")));
+                    }
                     self.error = false;
                     self.send(Cmd::Databases);
                 }
@@ -845,13 +856,8 @@ impl DbPanel {
         if import_sql
             && let Some(path) = crate::system::picker::files().add_filter("SQL", &["sql", "txt"]).pick_file()
         {
-            match std::fs::read(&path) {
-                Ok(bytes) => {
-                    let text = String::from_utf8_lossy(&bytes);
-                    let statements = split_sql(&text);
-                    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    self.import = Some((name, statements));
-                }
+            match Import::sql(&path) {
+                Ok(import) => self.import = Some(import),
                 Err(e) => {
                     self.status = tf!("Не удалось прочитать {}: {e}", "Could not read {}: {e}", path.display());
                     self.error = true;
@@ -1082,14 +1088,8 @@ impl DbPanel {
                 DbKind::Sqlite => kind.quote(&table),
                 _ => format!("{}.{}", kind.quote(&schema), kind.quote(&table)),
             };
-            let built = std::fs::read(&path)
-                .map_err(|e| e.to_string())
-                .and_then(|bytes| csv_inserts(&parse_csv(&String::from_utf8_lossy(&bytes)), kind, &full));
-            match built {
-                Ok(statements) => {
-                    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    self.import = Some((format!("{name} → {table}"), statements));
-                }
+            match Import::csv(&path, &table, full) {
+                Ok(import) => self.import = Some(import),
                 Err(e) => {
                     self.status = tf!("CSV не импортирован: {e}", "CSV not imported: {e}");
                     self.error = true;
@@ -1622,9 +1622,10 @@ mod sql_tests {
         assert_eq!(rows.len(), 3);
         assert_eq!(rows[1], [Some("1".into()), Some("Иван; мл.".into()), None]);
         assert_eq!(rows[2], [Some("2".into()), Some(String::new()), Some("say \"hi\"".into())]);
-        let inserts = csv_inserts(&rows, DbKind::Sqlite, "\"t\"").unwrap();
-        assert_eq!(inserts[0], "INSERT INTO \"t\" (\"id\", \"name\", \"note\") VALUES ('1', 'Иван; мл.', NULL)");
-        assert!(csv_inserts(&parse_csv("a,b\n1\n"), DbKind::Sqlite, "t").is_err());
+        let header: Vec<String> = rows[0].iter().map(|c| c.clone().unwrap_or_default()).collect();
+        let (inserts, _) = import::csv_batches(&header, &header, &rows[1..], DbKind::Sqlite, "\"t\"").unwrap();
+        assert_eq!(inserts[0], "INSERT INTO \"t\" (\"id\", \"name\", \"note\") VALUES ('1', 'Иван; мл.', NULL), ('2', '', 'say \"hi\"')");
+        let mut statements: Vec<String> = rows[1..].iter().map(|r| format!("INSERT INTO t VALUES ({})", r.iter().map(|c| DbKind::Sqlite.literal(c.as_deref())).collect::<Vec<_>>().join(", "))).collect();
         let path = std::env::temp_dir().join(format!("tror-import-{}.db", std::process::id()));
         let _ = std::fs::remove_file(&path);
         let profile = DbProfile {
@@ -1634,12 +1635,11 @@ mod sql_tests {
         };
         let (mut engine, _) = open_engine(&profile, String::new(), 0).unwrap();
         engine
-            .import(&split_sql("CREATE TABLE t (id INTEGER, name TEXT, note TEXT);\n-- x\n"))
+            .import(&split_sql("CREATE TABLE t (id INTEGER, name TEXT, note TEXT);\n-- x\n"), &mut |_, _| {})
             .unwrap();
-        assert_eq!(engine.import(&inserts).unwrap(), 2);
-        let mut broken = inserts.clone();
-        broken.push("INSERT INTO nowhere VALUES (1)".into());
-        let error = engine.import(&broken).unwrap_err();
+        assert_eq!(engine.import(&statements, &mut |_, _| {}).unwrap(), 2);
+        statements.push("INSERT INTO nowhere VALUES (1)".into());
+        let error = engine.import(&statements, &mut |_, _| {}).unwrap_err();
         assert!(error.contains("3"), "{error}");
         let count = engine.query("SELECT COUNT(*), SUM(note IS NULL) FROM t").unwrap();
         assert_eq!(count.rows[0][0].as_deref(), Some("2"));

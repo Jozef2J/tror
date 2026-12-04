@@ -1094,3 +1094,22 @@ fn live_search_sftp_uses_server_commands() {
 fn live_search_ftp_walks_directories() {
     assert!(live_search(Protocol::Ftp, 2121).contains("обход каталогов"));
 }
+
+#[test]
+#[ignore]
+fn live_jump_host_reaches_the_target() {
+    let Some(data) = std::env::var_os("TROR_JUMP_DATA") else {
+        return;
+    };
+    unsafe { std::env::set_var("XDG_DATA_HOME", data) };
+    let store = Store::load(eframe::storage_dir("Tror").map(|dir| dir.join("connections.json")));
+    let profile = store.find::<Profile>("zjump").cloned().unwrap();
+    assert_eq!(profile.tune.jump, "local");
+    let known = store.known_host(&profile.address());
+    let (session, _) = ssh::open_session(&profile, known.as_deref(), &|_, _| true).unwrap();
+    let mut channel = session.channel_session().unwrap();
+    channel.exec("echo via-jump").unwrap();
+    let mut out = String::new();
+    std::io::Read::read_to_string(&mut channel, &mut out).unwrap();
+    assert_eq!(out.trim(), "via-jump");
+}

@@ -369,7 +369,7 @@ impl Engine {
         result.unwrap_or_default()
     }
 
-    pub(super) fn import(&mut self, statements: &[String]) -> Result<u64, String> {
+    pub(super) fn import(&mut self, statements: &[String], progress: &mut dyn FnMut(usize, usize)) -> Result<u64, String> {
         let begin = match self {
             Engine::My(_) => "START TRANSACTION",
             _ => "BEGIN",
@@ -378,7 +378,10 @@ impl Engine {
         let mut affected = 0;
         for (index, statement) in statements.iter().enumerate() {
             match self.query(statement) {
-                Ok(table) => affected += table.affected,
+                Ok(table) => {
+                    affected += table.affected;
+                    progress(index + 1, statements.len());
+                }
                 Err(e) => {
                     let _ = self.query("ROLLBACK");
                     let head: String = statement.chars().take(200).collect();

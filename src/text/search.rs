@@ -286,9 +286,10 @@ impl SearchState {
                 .corner_radius(6.0)
                 .inner_margin(egui::Margin { left: 8, right: 2, top: 3, bottom: 3 })
                 .show(ui, |ui| {
-                    ui.set_width(width - 11.0);
-                    ui.horizontal(|ui| {
+                    ui.set_width(width - 12.0);
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 1.0;
+                        ui.spacing_mut().button_padding = egui::vec2(3.0, 1.0);
                         add(ui);
                     });
                 });
@@ -310,18 +311,37 @@ impl SearchState {
                         s.replacing = !s.replacing;
                         s.replace_mode = s.replacing;
                     }
-                    let tools = 4.0 * 29.0 + 96.0;
-                    let width = (ui.available_width() - tools).clamp(140.0, 560.0);
                     let mut changed = false;
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if icon_button(ui, pal, Icon::Close).on_hover_text(tr!("Закрыть (Esc)")).clicked() {
+                        out = BarOut::Close;
+                    }
+                    if crate::widgets::icon_hint(ui, pal, Icon::Search, tr!("Искать в файлах (Ctrl+Shift+F)")).clicked() {
+                        out = BarOut::Files;
+                    }
+                    if icon_button(ui, pal, Icon::Down).on_hover_text(tr!("Найти далее (F3)")).clicked() {
+                        s.pending = Some(Pending::Next);
+                    }
+                    if icon_button(ui, pal, Icon::Up).on_hover_text(tr!("Найти ранее (Shift+F3)")).clicked() {
+                        s.pending = Some(Pending::Prev);
+                    }
+                    if !info.text().is_empty() {
+                        let shown = ui.fonts_mut(|f| f.layout_no_wrap(info.text().to_owned(), egui::FontId::proportional(11.5), pal.subtext).size().x);
+                        ui.add_sized(egui::vec2((shown + 6.0).min(110.0), 24.0), egui::Label::new(info.small()).truncate());
+                    }
+                    let width = (ui.available_width() - 2.0).min(560.0);
+                    let text_w = (width - 12.0 - 3.0 * 25.0 - 6.0).max(60.0);
+                    ui.allocate_ui_with_layout(egui::vec2(width, 28.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     field(ui, width, &mut |ui| {
                         let query = ui.add(
                             TextEdit::singleline(&mut s.query)
+                                .id_salt("tror_find_query")
                                 .frame(egui::Frame::NONE)
                     .margin(egui::Margin::ZERO)
                     .min_size(egui::vec2(0.0, 20.0))
                     .align(egui::Align2::LEFT_CENTER)
                                 .hint_text(tr!("Найти"))
-                                .desired_width((ui.available_width() - 3.0 * 25.0 - 4.0).max(60.0)),
+                                .desired_width(text_w),
                         );
                         if std::mem::take(&mut s.focus_query) {
                             query.request_focus();
@@ -338,22 +358,11 @@ impl SearchState {
                         changed |= tiny(ui, &mut s.word, "ab", tr!("Слово целиком"));
                         changed |= tiny(ui, &mut s.regex, ".*", tr!("Регулярное выражение"));
                     });
+                    });
+                    });
                     if changed {
                         s.pending = Some(Pending::FromAnchor);
                         s.last_replaced = None;
-                    }
-                    ui.add_sized(egui::vec2(88.0, 24.0), egui::Label::new(info.small()).truncate());
-                    if icon_button(ui, pal, Icon::Up).on_hover_text(tr!("Найти ранее (Shift+F3)")).clicked() {
-                        s.pending = Some(Pending::Prev);
-                    }
-                    if icon_button(ui, pal, Icon::Down).on_hover_text(tr!("Найти далее (F3)")).clicked() {
-                        s.pending = Some(Pending::Next);
-                    }
-                    if crate::widgets::icon_hint(ui, pal, Icon::Search, tr!("Искать в файлах (Ctrl+Shift+F)")).clicked() {
-                        out = BarOut::Files;
-                    }
-                    if icon_button(ui, pal, Icon::Close).on_hover_text(tr!("Закрыть (Esc)")).clicked() {
-                        out = BarOut::Close;
                     }
                 });
                 if !s.replacing {
@@ -370,6 +379,7 @@ impl SearchState {
                         let hint = if s.regex { "$1, ${name}" } else { tr!("Заменить на") };
                         let replace = ui.add(
                             TextEdit::singleline(&mut s.replacement)
+                                .id_salt("tror_find_replacement")
                                 .frame(egui::Frame::NONE)
                     .margin(egui::Margin::ZERO)
                     .min_size(egui::vec2(0.0, 20.0))

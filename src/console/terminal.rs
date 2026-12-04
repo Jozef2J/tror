@@ -229,6 +229,7 @@ pub struct Look<'a> {
     pub colors: &'a Colors,
     pub font: FontId,
     pub cursor: bool,
+    pub predict: bool,
     pub active: bool,
     pub copy_select: bool,
     pub confirm_paste: bool,
@@ -244,6 +245,7 @@ pub struct Screen {
     pub focused: bool,
     tail: Vec<u8>,
     held: Option<String>,
+    echo: super::echo::Echo,
 }
 
 impl Screen {
@@ -266,6 +268,7 @@ impl Screen {
             focused: false,
             tail: Vec::new(),
             held: None,
+            echo: super::echo::Echo::new(),
         }
     }
 
@@ -281,6 +284,7 @@ impl Screen {
     pub fn process(&mut self, bytes: &[u8]) -> Vec<u8> {
         let before = self.parser.screen().scrollback_len();
         let reply = self.feed(bytes);
+        self.echo.confirm(self.parser.screen());
         let grown = self.parser.screen().scrollback_len().saturating_sub(before) as i64;
         if grown > 0
             && let Some(((r0, c0), (r1, c1))) = self.select
@@ -559,6 +563,20 @@ impl Screen {
                 )
             });
             out = self.input(ui, look.confirm_paste);
+            if look.predict {
+                for bytes in &out {
+                    let cursor = self.parser.screen().cursor_position();
+                    self.echo.typed(bytes, cursor, cols);
+                }
+            }
+        }
+        let guess = if look.predict && self.parser.screen().scrollback() == 0 {
+            self.echo.pending(self.parser.screen())
+        } else {
+            None
+        };
+        if self.echo.waiting() {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
         }
         if let Some(text) = self.held.clone() {
             let lines = text.lines().count();
@@ -718,8 +736,15 @@ impl Screen {
                 painter.galley(origin + egui::vec2((char_w * 0.07).max(0.6), 0.0), galley, c.fg);
             }
         }
+        if let Some((row, col, text)) = &guess {
+            let at = egui::pos2(area.left() + *col as f32 * char_w, area.top() + *row as f32 * row_h);
+            let width = text.chars().count() as f32 * char_w;
+            painter.rect_filled(Rect::from_min_size(at, egui::vec2(width, row_h)), 0.0, c.bg);
+            painter.galley(at, ui.fonts_mut(|f| f.layout_job(egui::text::LayoutJob::single_section(text.clone(), format(c.fg.gamma_multiply(0.75), Color32::TRANSPARENT, true, false)))), c.fg);
+        }
         if look.cursor && !screen.hide_cursor() && screen.scrollback() == 0 {
             let (row, col) = screen.cursor_position();
+            let col = guess.as_ref().map_or(col, |(_, at, text)| at + text.chars().count() as u16);
             let cursor = Rect::from_min_size(
                 egui::pos2(
                     area.left() + col as f32 * char_w,

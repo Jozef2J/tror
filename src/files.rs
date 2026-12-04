@@ -827,17 +827,8 @@ impl ProjectPanel {
                         egui::pos2(rect.left() + indent + 28.0, rect.top()),
                         egui::pos2(right.max(rect.left() + indent + 28.0), rect.bottom()),
                     );
-                    ui.painter_at(clip).text(
-                        egui::pos2(clip.left(), rect.center().y),
-                        egui::Align2::LEFT_CENTER,
-                        &row.name,
-                        egui::FontId::proportional(13.0),
-                        if row.name.starts_with('.') && row.name != ".." {
-                            pal.subtext
-                        } else {
-                            pal.text
-                        },
-                    );
+                    let tint = if row.name.starts_with('.') && row.name != ".." { pal.subtext } else { pal.text };
+                    crate::widgets::row_name(ui, clip, &row.name, tint);
                     if response.clicked() {
                         let modifiers = ui.input(|i| i.modifiers);
                         let on_chevron = tree

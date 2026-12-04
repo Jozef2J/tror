@@ -343,7 +343,7 @@ pub fn remote_command(dir: &str, names: &[String], zip: bool) -> String {
         tr!("архив").into()
     };
     let ext = if zip { ".zip" } else { ".tar.gz" };
-    let list: Vec<String> = names.iter().map(|n| quote(n)).collect();
+    let list: Vec<String> = names.iter().map(|n| quote(&format!("./{n}"))).collect();
     let list = list.join(" ");
     let pack = if zip {
         format!(
@@ -353,7 +353,7 @@ pub fn remote_command(dir: &str, names: &[String], zip: bool) -> String {
         format!("tar -czf \"$f\" -- {list}")
     };
     format!(
-        "cd {} && n={} && f=\"$n{ext}\" && i=2 && while [ -e \"$f\" ]; do f=\"$n ($i){ext}\"; i=$((i+1)); done && {pack} && echo \"$f\"",
+        "cd {} && n={} && f=\"./$n{ext}\" && i=2 && while [ -e \"$f\" ]; do f=\"./$n ($i){ext}\"; i=$((i+1)); done && {pack} && echo \"$f\"",
         quote(dir),
         quote(&base)
     )
@@ -407,6 +407,11 @@ mod tests {
     fn remote_command_quotes_names() {
         let cmd = remote_command("/var/www", &["it's".into()], false);
         assert!(cmd.starts_with("cd '/var/www' && n='it'\\''s'"), "{cmd}");
-        assert!(cmd.contains("tar -czf \"$f\" -- 'it'\\''s'"), "{cmd}");
+        assert!(cmd.contains("tar -czf \"$f\" -- './it'\\''s'"), "{cmd}");
+        let zip = remote_command("/w", &["-TTx".into()], true);
+        assert!(
+            zip.contains("zip -rqy \"$f\" './-TTx'") && zip.contains("f=\"./$n.zip\""),
+            "{zip}"
+        );
     }
 }

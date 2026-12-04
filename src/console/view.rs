@@ -189,9 +189,10 @@ impl ConsolePanel {
                     tr!("Найдено")
                 },
             );
+            let room = (ui.max_rect().bottom() - ui.cursor().top() - 52.0).max(52.0);
             ScrollArea::vertical()
                 .id_salt("tror_console_launch")
-                .max_height(height)
+                .max_height(height.min(room))
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;

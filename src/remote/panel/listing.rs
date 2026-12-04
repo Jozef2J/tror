@@ -234,17 +234,8 @@ impl RemotePanel {
                         egui::pos2(rect.left() + indent + 28.0, rect.top()),
                         egui::pos2(right.max(rect.left() + indent + 28.0), rect.bottom()),
                     );
-                    let drawn = ui.painter_at(name_clip).text(
-                        egui::pos2(name_clip.left(), rect.center().y),
-                        egui::Align2::LEFT_CENTER,
-                        &name,
-                        egui::FontId::proportional(13.0),
-                        if name.starts_with('.') && name != ".." {
-                            pal.subtext
-                        } else {
-                            pal.text
-                        },
-                    );
+                    let tint = if name.starts_with('.') && name != ".." { pal.subtext } else { pal.text };
+                    let drawn = crate::widgets::row_name(ui, name_clip, &name, tint);
                     if self.open_files.contains(&path) && drawn.right() + 10.0 < name_clip.right() {
                         painter.circle_filled(
                             egui::pos2(drawn.right() + 7.0, rect.center().y),

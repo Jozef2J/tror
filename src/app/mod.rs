@@ -391,7 +391,7 @@ impl TrorApp {
             },
             zoom_acc: 0.0,
             log: Vec::new(),
-            console: ConsolePanel::new(),
+            console: ConsolePanel::new(start.console_recent),
             term_fonts: None,
             popups: Vec::new(),
             closed: Vec::new(),

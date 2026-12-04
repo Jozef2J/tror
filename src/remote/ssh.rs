@@ -119,15 +119,25 @@ fn hop(profile: &Profile, jump: &str) -> Result<TcpStream, String> {
     let local = listener.local_addr().map_err(|e| e.to_string())?;
     let (host, port) = (profile.host.trim().to_owned(), profile.port);
     trace::line(format!("[SSH] via {jump}: 127.0.0.1:{} -> {host}:{port}", local.port()), false);
+    let (mine, expected) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        if let Ok((stream, _)) = listener.accept() {
-            let stop = AtomicBool::new(false);
-            if let Err(e) = forward(&session, stream, &host, port, &stop) {
-                trace::line(format!("[SSH] jump host: {e}"), true);
+        let Ok(expected) = expected.recv() else {
+            return;
+        };
+        while let Ok((stream, peer)) = listener.accept() {
+            if peer == expected {
+                let stop = AtomicBool::new(false);
+                if let Err(e) = forward(&session, stream, &host, port, &stop) {
+                    trace::line(format!("[SSH] jump host: {e}"), true);
+                }
+                return;
             }
         }
     });
-    TcpStream::connect_timeout(&local, crate::remote::connect_timeout()).map_err(|e| tf!("нет соединения: {e}", "no connection: {e}"))
+    let stream = TcpStream::connect_timeout(&local, crate::remote::connect_timeout())
+        .map_err(|e| tf!("нет соединения: {e}", "no connection: {e}"))?;
+    let _ = mine.send(stream.local_addr().map_err(|e| e.to_string())?);
+    Ok(stream)
 }
 
 pub(super) fn fingerprint(session: &ssh2::Session) -> Option<String> {

@@ -619,6 +619,7 @@ impl TabViewer for TrorApp {
                     confirm_paste: app.settings.confirm_paste,
                 };
                 side.show(ui, |ui| app.console.ui(ui, &pal, dark, font_size, &prefs));
+                app.settings.remember_console(app.console.recent());
             }
             Pane::Log => app.log_pane(ui, &pal),
             Pane::ServerSearch => {

@@ -927,6 +927,15 @@ pub fn rows_width<'a>(
     view.max(indent + 28.0 + text + 12.0 + columns + 6.0)
 }
 
+pub fn row_name(ui: &Ui, clip: Rect, name: &str, color: Color32) -> Rect {
+    let mut job = egui::text::LayoutJob::simple_singleline(name.to_owned(), egui::FontId::proportional(13.0), color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width((clip.width() - 4.0).max(10.0));
+    let galley = ui.fonts_mut(|f| f.layout_job(job));
+    let drawn = Rect::from_min_size(egui::pos2(clip.left(), clip.center().y - galley.size().y / 2.0), galley.size());
+    ui.painter_at(clip).galley(drawn.min, galley, color);
+    drawn
+}
+
 pub fn column_cell(
     painter: &egui::Painter,
     row: Rect,
@@ -938,20 +947,24 @@ pub fn column_cell(
     if width <= 0.0 {
         return;
     }
-    if let Some(text) = text {
+    if let Some(mut text) = text {
+        let font = egui::FontId::proportional(11.5);
+        let wide = |t: &str| painter.layout_no_wrap(t.to_owned(), font.clone(), color).size().x;
+        if wide(&text) > width
+            && let Some((whole, rest)) = text.split_once('.')
+            && let Some((_, unit)) = rest.split_once(' ')
+        {
+            text = format!("{whole} {unit}");
+        }
         let clip = Rect::from_min_max(
             egui::pos2(*right - width, row.top()),
             egui::pos2(*right, row.bottom()),
         );
-        painter
-            .with_clip_rect(clip.intersect(painter.clip_rect()))
-            .text(
-                egui::pos2(*right, row.center().y),
-                egui::Align2::RIGHT_CENTER,
-                text,
-                egui::FontId::proportional(11.5),
-                color,
-            );
+        let mut job = egui::text::LayoutJob::simple_singleline(text, font, color);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(width);
+        let galley = painter.layout_job(job);
+        let at = egui::pos2(*right - galley.size().x, row.center().y - galley.size().y / 2.0);
+        painter.with_clip_rect(clip.intersect(painter.clip_rect())).galley(at, galley, color);
     }
     *right -= width + COLUMN_GAP;
 }

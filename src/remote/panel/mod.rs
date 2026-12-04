@@ -8,6 +8,7 @@ use crate::widgets::{dialog, dialog_button, size_label};
 use crate::remote::{self, Attrs, Cmd, Connection, Entry, Event, Profile, Protocol, Store};
 use crate::theme::Palette;
 mod deploy;
+mod lanes;
 mod dialogs;
 mod listing;
 mod search;
@@ -223,6 +224,9 @@ pub struct RemotePanel {
     queue: Vec<Cmd>,
     transfers: std::collections::VecDeque<Transfer>,
     running: Option<Transfer>,
+    lanes: Vec<lanes::Lane>,
+    lanes_refused: bool,
+    wake: Option<egui::Context>,
     failed: Vec<Transfer>,
     paused: bool,
     saver: Option<Saver>,
@@ -323,6 +327,9 @@ impl RemotePanel {
             queue: Vec::new(),
             transfers: Default::default(),
             running: None,
+            lanes: Vec::new(),
+            lanes_refused: false,
+            wake: None,
             failed: Vec::new(),
             paused: false,
             saver: None,
@@ -678,16 +685,23 @@ impl RemotePanel {
     }
 
     fn pump(&mut self) {
-        if self.running.is_some() || self.paused || !self.connected {
+        if self.paused || !self.connected {
             return;
         }
-        if let Some(transfer) = self.transfers.pop_front() {
+        if self.running.is_none()
+            && let Some(transfer) = self.transfers.pop_front()
+        {
             self.dispatch(transfer.cmd.clone(), transfer.label.clone());
             self.running = Some(transfer);
         }
+        self.fill_lanes();
     }
 
     fn settle(&mut self, path: &str, error: Option<String>) {
+        if self.settle_lane(path, error.clone()) {
+            self.pump();
+            return;
+        }
         let touch = matches!(self.running.as_ref().map(|t| &t.cmd), Some(Cmd::Touch { .. }));
         if self
             .running
@@ -758,6 +772,8 @@ impl RemotePanel {
 
     fn disconnect(&mut self) {
         self.conn = None;
+        self.lanes.clear();
+        self.lanes_refused = false;
         self.connected = false;
         self.queue.clear();
         self.transfers.clear();
@@ -782,9 +798,13 @@ impl RemotePanel {
             return;
         };
         let ctx = ctx.clone();
+        let wake = ctx.clone();
         self.conn = Some(remote::connect(profile, known, move || {
             ctx.request_repaint()
         }));
+        self.wake = Some(wake);
+        self.lanes.clear();
+        self.lanes_refused = false;
         self.connected = false;
         self.entries.clear();
         self.children.clear();
@@ -1119,10 +1139,11 @@ impl RemotePanel {
                 self.search_job = None;
             }
         }
-        let (events, dead) = match &self.conn {
+        let (mut events, dead) = match &self.conn {
             Some(conn) => Self::drain(conn),
             None => (Vec::new(), false),
         };
+        events.extend(self.lane_events());
         let profile = self
             .conn
             .as_ref()
@@ -1608,7 +1629,7 @@ impl RemotePanel {
 mod tests {
     use super::*;
 
-    fn wait(panel: &mut RemotePanel, done: impl Fn(&RemotePanel) -> bool) {
+    fn wait(panel: &mut RemotePanel, mut done: impl FnMut(&RemotePanel) -> bool) {
         let start = std::time::Instant::now();
         while !done(panel) {
             assert!(start.elapsed().as_secs() < 20, "timeout");
@@ -1669,6 +1690,48 @@ mod tests {
         wait(&mut panel, |p| p.transfers.is_empty() && p.running.is_none());
         assert!(panel.failed.is_empty());
         assert_eq!(std::fs::read_to_string(out.join("locked.txt")).unwrap(), "lll\n");
+        std::fs::remove_dir_all(out).ok();
+    }
+
+    #[test]
+    #[ignore]
+    fn live_parallel_transfers_use_extra_connections() {
+        let ctx = egui::Context::default();
+        let mut panel = RemotePanel::new(7);
+        panel.store = Store::default();
+        let mut profile = Profile {
+            name: "t".into(),
+            protocol: remote::Protocol::Sftp,
+            host: "127.0.0.1".into(),
+            port: 2222,
+            user: "sftpu".into(),
+            password: "pw".into(),
+            ..Profile::new("t".into())
+        };
+        profile.tune.max_conn = 3;
+        panel.store.profiles.push(profile);
+        panel.selected = 0;
+        panel.connect(&ctx);
+        wait(&mut panel, |p| p.connected && p.pending == 0);
+        let out = std::env::temp_dir().join(format!("tror-lanes-{}", std::process::id()));
+        std::fs::create_dir_all(&out).unwrap();
+        for i in 1..=6 {
+            let path = format!("/home/sftpu/www/q/p{i}.txt");
+            panel.save_to.insert(path.clone(), out.join(format!("p{i}.txt")));
+            panel.send(Cmd::Download(path), format!("p{i}"));
+        }
+        assert_eq!(panel.lanes.len(), 2);
+        let mut busy_lanes = 0;
+        wait(&mut panel, |p| {
+            busy_lanes = busy_lanes.max(p.lanes.iter().filter(|l| l.busy()).count());
+            p.transfers.is_empty() && p.running.is_none() && p.lanes.iter().all(|l| !l.busy())
+        });
+        assert!(busy_lanes > 0);
+        for i in 1..=6 {
+            let text = std::fs::read_to_string(out.join(format!("p{i}.txt"))).unwrap();
+            assert!(text.starts_with(&format!("p{i}\n")) && text.len() > 1_000_000);
+        }
+        assert!(panel.failed.is_empty());
         std::fs::remove_dir_all(out).ok();
     }
 

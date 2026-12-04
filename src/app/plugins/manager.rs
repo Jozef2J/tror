@@ -185,7 +185,8 @@ impl TrorApp {
                 });
             });
             ui.add_space(8.0);
-            ui.horizontal(|ui| crate::widgets::segmented(ui, pal, &mut manager.browse, &[(false, tr!("Установленные")), (true, tr!("Каталог"))], 260.0));
+            let half = ((ui.available_width() - 10.0) / 2.0).max(120.0);
+            ui.horizontal(|ui| crate::widgets::segmented(ui, pal, &mut manager.browse, &[(false, tr!("Установленные")), (true, tr!("Каталог"))], half));
             ui.add_space(8.0);
             if let Some(error) = &manager.error {
                 ui.label(RichText::new(error).color(pal.warn));

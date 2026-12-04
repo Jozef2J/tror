@@ -185,33 +185,6 @@ pub fn parse_csv(text: &str) -> Vec<Vec<Option<String>>> {
     rows
 }
 
-pub(super) fn csv_inserts(rows: &[Vec<Option<String>>], kind: DbKind, table: &str) -> Result<Vec<String>, String> {
-    let Some((header, body)) = rows.split_first() else {
-        return Err(tr!("файл пустой").into());
-    };
-    let columns: Vec<String> = header
-        .iter()
-        .map(|c| kind.quote(c.as_deref().unwrap_or_default().trim()))
-        .collect();
-    let columns = columns.join(", ");
-    body.iter()
-        .enumerate()
-        .map(|(index, row)| {
-            if row.len() != header.len() {
-                return Err(tf!(
-                    "строка {}: полей {}, а в заголовке {}",
-                    "line {}: {} fields, the header has {}",
-                    index + 2,
-                    row.len(),
-                    header.len()
-                ));
-            }
-            let values: Vec<String> = row.iter().map(|v| kind.literal(v.as_deref())).collect();
-            Ok(format!("INSERT INTO {table} ({columns}) VALUES ({})", values.join(", ")))
-        })
-        .collect()
-}
-
 pub(super) fn csv(table: &Table, separator: char) -> String {
     let field = |text: &str| {
         if text.contains([separator, '"', '\n', '\r']) {
