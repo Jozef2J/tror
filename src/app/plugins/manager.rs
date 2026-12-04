@@ -505,15 +505,17 @@ fn catalog_view(
                         }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             let busy = manager.downloading.as_ref().is_some_and(|(id, _)| *id == entry.id);
+                            let asking = manager.install.as_ref().is_some_and(|(_, m)| m.id == entry.id);
                             let label = match (&current, entry.revoked) {
                                 (_, true) => None,
                                 _ if busy => Some((tr!("Скачивание…"), false)),
+                                _ if asking => Some((tr!("Ждёт подтверждения"), false)),
                                 (None, _) => Some((tr!("Установить"), true)),
                                 (Some(v), _) if entry.newer_than(v) => Some((tr!("Обновить плагин"), true)),
                                 (Some(_), _) => Some((tr!("Установлен"), false)),
                             };
                             if let Some((label, active)) = label
-                                && ui.add_enabled(active && manager.downloading.is_none(), crate::widgets::secondary(label, pal)).clicked()
+                                && ui.add_enabled(active && manager.downloading.is_none() && manager.install.is_none(), crate::widgets::secondary(label, pal)).clicked()
                             {
                                 manager.downloading = Some((entry.id.clone(), entry.download()));
                             }

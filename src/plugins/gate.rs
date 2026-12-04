@@ -171,21 +171,94 @@ fn git(root: &Path, args: &[String]) -> Result<Value, String> {
         .ok()
         .filter(|p| !p.is_empty())
         .map_or_else(|| "git".to_owned(), |p| p.clone());
-    let mut command = Command::new(program);
-    command
-        .args(args)
-        .current_dir(root)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env_remove("GIT_EXTERNAL_DIFF")
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE");
-    run(command, Duration::from_secs(300)).map_err(|e| {
+    let attempt = |path: Option<&str>| {
+        let mut command = Command::new(&program);
+        command
+            .args(args)
+            .current_dir(root)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env_remove("GIT_EXTERNAL_DIFF")
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE");
+        if let Some(path) = path {
+            command.env("PATH", path);
+        }
+        run(command, Duration::from_secs(300))
+    };
+    let result = match attempt(None) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => match fresh_path() {
+            Some(path) => attempt(Some(&path)),
+            None => Err(e),
+        },
+        other => other,
+    };
+    result.map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             "git-not-found".to_owned()
         } else {
             e.to_string()
         }
     })
+}
+
+#[cfg(windows)]
+fn fresh_path() -> Option<String> {
+    use std::os::windows::process::CommandExt;
+    let read = |key: &str| {
+        Command::new("reg")
+            .args(["query", key, "/v", "Path"])
+            .creation_flags(0x0800_0000)
+            .output()
+            .ok()
+            .and_then(|o| registry_value(&String::from_utf8_lossy(&o.stdout)))
+    };
+    let parts: Vec<String> = [
+        r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment",
+        r"HKCU\Environment",
+    ]
+    .iter()
+    .filter_map(|key| read(key))
+    .collect();
+    (!parts.is_empty()).then(|| expand_vars(&parts.join(";"), |name| std::env::var(name).ok()))
+}
+
+#[cfg(not(windows))]
+fn fresh_path() -> Option<String> {
+    None
+}
+
+#[cfg(any(windows, test))]
+fn registry_value(text: &str) -> Option<String> {
+    text.lines().find_map(|line| {
+        let (_, rest) = line.split_once("REG_")?;
+        let (_, value) = rest.split_once(char::is_whitespace)?;
+        Some(value.trim().to_owned()).filter(|v| !v.is_empty())
+    })
+}
+
+#[cfg(any(windows, test))]
+fn expand_vars(text: &str, lookup: impl Fn(&str) -> Option<String>) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(start) = rest.find('%') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        match after
+            .find('%')
+            .and_then(|end| lookup(&after[..end]).map(|v| (end, v)))
+        {
+            Some((end, value)) => {
+                out.push_str(&value);
+                rest = &after[end + 1..];
+            }
+            None => {
+                out.push('%');
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 pub(crate) fn shell(root: Option<&Path>, line: &str) -> Result<Value, String> {
@@ -285,6 +358,23 @@ pub(super) fn matches(pattern: &str, domain: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fresh_path_reads_registry_and_expands_variables() {
+        let output = "\r\nHKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment\r\n    Path    REG_EXPAND_SZ    %SystemRoot%\\system32;C:\\Program Files\\Git\\cmd\r\n";
+        let value = registry_value(output).unwrap();
+        assert_eq!(value, r"%SystemRoot%\system32;C:\Program Files\Git\cmd");
+        let lookup = |name: &str| (name == "SystemRoot").then(|| r"C:\Windows".to_owned());
+        assert_eq!(
+            expand_vars(&value, lookup),
+            r"C:\Windows\system32;C:\Program Files\Git\cmd"
+        );
+        assert_eq!(
+            expand_vars("50% off %NOPE% x", |_| None),
+            "50% off %NOPE% x"
+        );
+        assert!(registry_value("ERROR: not found").is_none());
+    }
 
     fn args(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| s.to_string()).collect()

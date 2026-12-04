@@ -466,6 +466,7 @@ pub const EN: &[(&str, &str)] = &[
     ("Пробелов в отступе", "Spaces per indent"),
     ("Проверить обновления", "Check for updates"),
     ("Справка", "Help"),
+    ("Ждёт подтверждения", "Waiting for confirmation"),
     ("Передач одновременно", "Simultaneous transfers"),
     ("Сколько файлов скачивать или загружать сразу; каждая передача сверх первой открывает своё соединение", "How many files to download or upload at once; each transfer beyond the first opens its own connection"),
     ("В MySQL команды CREATE, ALTER и DROP применяются сразу и при ошибке не отменяются.", "In MySQL, CREATE, ALTER and DROP take effect at once and are not undone on an error."),
