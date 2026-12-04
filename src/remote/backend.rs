@@ -106,14 +106,28 @@ fn mlsd_entry(line: &str) -> Result<suppaftp::list::File, suppaftp::list::ParseE
     let facts = line.find("; ").map_or(line, |end| &line[..end]);
     let lower = facts.to_ascii_lowercase();
     let Some(start) = lower.find("type=os.unix=") else {
-        return suppaftp::list::ListParser::parse_mlsd(line);
+        return mlsd_parse(line);
     };
     let kind = &lower[start + "type=os.unix=".len()..];
     if !(kind.starts_with("symlink") || kind.starts_with("slink")) {
         return Err(suppaftp::list::ParseError::SyntaxError);
     }
     let end = line[start..].find(';').map_or(facts.len(), |i| start + i);
-    suppaftp::list::ListParser::parse_mlsd(&format!("{}type=link{}", &line[..start], &line[end..]))
+    mlsd_parse(&format!("{}type=link{}", &line[..start], &line[end..]))
+}
+
+fn mlsd_parse(line: &str) -> Result<suppaftp::list::File, suppaftp::list::ParseError> {
+    let facts = line.find("; ").map_or(line, |end| &line[..end]);
+    let Some(start) = facts.to_ascii_lowercase().find("unix.mode=") else {
+        return suppaftp::list::ListParser::parse_mlsd(line);
+    };
+    let value_at = start + "unix.mode=".len();
+    let value_end = facts[value_at..].find(';').map_or(facts.len(), |i| value_at + i);
+    let value = &facts[value_at..value_end];
+    if value.len() <= 4 || !value.bytes().all(|b| (b'0'..=b'7').contains(&b)) {
+        return suppaftp::list::ListParser::parse_mlsd(line);
+    }
+    suppaftp::list::ListParser::parse_mlsd(&format!("{}{}{}", &line[..value_at], &value[value.len() - 4..], &line[value_end..]))
 }
 
 fn listing_for(profile: &Profile) {
@@ -130,6 +144,7 @@ pub(super) fn connect_ftp(profile: &Profile) -> Result<(Backend, String), String
     let profile = &*crate::remote::ssh::with_password(profile)?;
     listing_for(profile);
     let control;
+    let mut local = None;
     let ftp = if profile.protocol == Protocol::FtpsImplicit {
         let address = profile
             .address()
@@ -156,6 +171,7 @@ pub(super) fn connect_ftp(profile: &Profile) -> Result<(Backend, String), String
     } else {
         let stream = tcp(profile)?;
         control = stream.peer_addr().map_err(|e| e.to_string())?;
+        local = stream.local_addr().ok();
         stream
             .set_read_timeout(Some(Duration::from_millis(crate::remote::ssh::io_timeout(profile) as u64)))
             .ok();
@@ -196,8 +212,20 @@ pub(super) fn connect_ftp(profile: &Profile) -> Result<(Backend, String), String
         profile.user.trim()
     };
     if profile.tune.active_ftp {
-        ftp = ftp.active_mode(crate::remote::connect_timeout());
-        trace::client("[FTP] active mode");
+        match local.filter(|own| hidden(own.ip()) && !hidden(control.ip())) {
+            Some(own) => trace::line(
+                tf!(
+                    "[FTP] активный режим не сработает: ваш адрес {} — внутренний, сервер не сможет к нему подключиться. Использую пассивный",
+                    "[FTP] active mode cannot work: your address {} is internal and the server cannot connect to it. Using passive mode",
+                    own.ip()
+                ),
+                true,
+            ),
+            None => {
+                ftp = ftp.active_mode(crate::remote::connect_timeout());
+                trace::client("[FTP] active mode");
+            }
+        }
     }
     let charset = profile.tune.encoding.trim();
     if !charset.is_empty() && !charset.eq_ignore_ascii_case("utf-8") {
@@ -795,6 +823,10 @@ mod tests {
         assert!(slink.is_symlink());
         assert!(mlsd_entry("type=OS.unix=chr-13/29; tty").is_err());
         assert_eq!(mlsd_entry("type=dir;modify=20201019151930; type=OS.unix=x").unwrap().name(), "type=OS.unix=x");
+        let setgid = mlsd_entry("modify=20261204135054;perm=flcdmpe;type=dir;unique=801U3F422;UNIX.group=1010;UNIX.groupname=1010;UNIX.mode=02770;UNIX.owner=33;UNIX.ownername=seooptim; mod-tmp").unwrap();
+        assert!(setgid.is_directory());
+        assert_eq!(setgid.name(), "mod-tmp");
+        assert!(mlsd_entry("type=file;UNIX.mode=0644; a").unwrap().is_file());
     }
 
     #[test]
