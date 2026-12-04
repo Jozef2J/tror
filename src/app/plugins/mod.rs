@@ -1,6 +1,7 @@
 use super::TrorApp;
 
 mod chat;
+mod forge;
 mod manager;
 mod peek;
 mod scm;

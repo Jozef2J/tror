@@ -68,7 +68,8 @@ impl Gate {
     }
 }
 
-const GIT_READ: [&str; 12] = [
+const GIT_READ: [&str; 13] = [
+    "version",
     "status",
     "diff",
     "log",
@@ -87,9 +88,34 @@ const GIT_WRITE: [&str; 12] = [
     "clone", "rm",
 ];
 
+pub(crate) struct Login {
+    pub url: String,
+    pub user: String,
+    pub token: String,
+}
+
+impl Login {
+    fn apply(&self, command: &mut Command) {
+        use base64::Engine;
+        let pair = format!("{}:{}", self.user, self.token);
+        let encoded = base64::engine::general_purpose::STANDARD.encode(pair);
+        let prefix = format!("{}/", self.url.trim_end_matches('/'));
+        command
+            .env("GIT_CONFIG_COUNT", "2")
+            .env("GIT_CONFIG_KEY_0", format!("http.{prefix}.extraheader"))
+            .env(
+                "GIT_CONFIG_VALUE_0",
+                format!("AUTHORIZATION: basic {encoded}"),
+            )
+            .env("GIT_CONFIG_KEY_1", "credential.helper")
+            .env("GIT_CONFIG_VALUE_1", "");
+    }
+}
+
 pub(crate) fn git_checked(
     root: &Path,
     args: &[String],
+    login: Option<&Login>,
     confirm: impl FnOnce(String) -> Result<(), String>,
 ) -> Result<Value, String> {
     if git_risky(args)? {
@@ -105,13 +131,116 @@ pub(crate) fn git_checked(
             .collect();
         confirm(format!("git {}", shown.join(" ")))?;
     }
-    git(root, args).map_err(|e| {
-        if e == "git-not-found" {
-            tr!("Git не установлен. Как установить: https://jozef2j.github.io/tror/ru/#git")
-                .to_owned()
+    git(root, args, login).map_err(missing_git)
+}
+
+fn missing_git(e: String) -> String {
+    if e == "git-not-found" {
+        tr!("Git не установлен. Как установить: https://jozef2j.github.io/tror/ru/#git").to_owned()
+    } else {
+        e
+    }
+}
+
+pub(crate) fn clone_target(parent: &Path, name: &str) -> Result<std::path::PathBuf, String> {
+    let fine = !name.is_empty()
+        && !name.starts_with(['.', '-'])
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+    if !fine {
+        return Err(tf!(
+            "недопустимое имя папки «{name}»",
+            "invalid folder name \"{name}\""
+        ));
+    }
+    Ok(parent.join(name))
+}
+
+pub(crate) fn clone_repo(
+    parent: &Path,
+    url: &str,
+    name: &str,
+    login: Option<&Login>,
+) -> Result<std::path::PathBuf, String> {
+    if !url.starts_with("https://") || url.contains(char::is_whitespace) || url[8..].contains('@') {
+        return Err(tr!("адрес репозитория должен начинаться с https:// и быть без пароля").into());
+    }
+    let target = clone_target(parent, name)?;
+    if target.join(".git").is_dir() {
+        return Ok(target);
+    }
+    if target
+        .read_dir()
+        .is_ok_and(|mut entries| entries.next().is_some())
+    {
+        return Err(tf!(
+            "папка {} уже существует и не пуста",
+            "folder {} already exists and is not empty",
+            target.display()
+        ));
+    }
+    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    let args: Vec<String> = ["clone", "--", url, name]
+        .iter()
+        .map(|a| (*a).to_owned())
+        .collect();
+    let out = git(parent, &args, login).map_err(missing_git)?;
+    if out["code"].as_i64() == Some(0) {
+        Ok(target)
+    } else {
+        let text = out["stderr"].as_str().unwrap_or_default().trim().to_owned();
+        Err(if text.is_empty() {
+            tr!("не удалось скачать репозиторий").to_owned()
         } else {
-            e
-        }
+            text
+        })
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn documents() -> std::path::PathBuf {
+    use std::os::windows::process::CommandExt;
+    let home = std::env::var("USERPROFILE").unwrap_or_default();
+    Command::new("reg")
+        .args([
+            "query",
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders",
+            "/v",
+            "Personal",
+        ])
+        .creation_flags(0x0800_0000)
+        .output()
+        .ok()
+        .and_then(|o| registry_value(&String::from_utf8_lossy(&o.stdout)))
+        .map(|v| expand_vars(&v, |name| std::env::var(name).ok()))
+        .map(std::path::PathBuf::from)
+        .filter(|p| p.is_dir())
+        .unwrap_or_else(|| Path::new(&home).join("Documents"))
+}
+
+#[cfg(not(windows))]
+pub(crate) fn documents() -> std::path::PathBuf {
+    let home = std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default());
+    let config = std::env::var("XDG_CONFIG_HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|_| home.join(".config"));
+    std::fs::read_to_string(config.join("user-dirs.dirs"))
+        .ok()
+        .and_then(|text| xdg_documents(&text, &home))
+        .filter(|p| p.is_dir())
+        .unwrap_or_else(|| home.join("Documents"))
+}
+
+#[cfg(any(not(windows), test))]
+fn xdg_documents(text: &str, home: &Path) -> Option<std::path::PathBuf> {
+    let line = text
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("XDG_DOCUMENTS_DIR="))?;
+    let value = line.trim().trim_matches('"');
+    Some(match value.strip_prefix("$HOME") {
+        Some(rest) => home.join(rest.trim_start_matches('/')),
+        None => std::path::PathBuf::from(value),
     })
 }
 
@@ -165,7 +294,7 @@ pub fn set_git(path: &str) {
     }
 }
 
-fn git(root: &Path, args: &[String]) -> Result<Value, String> {
+fn git(root: &Path, args: &[String], login: Option<&Login>) -> Result<Value, String> {
     let program = GIT
         .lock()
         .ok()
@@ -183,7 +312,10 @@ fn git(root: &Path, args: &[String]) -> Result<Value, String> {
         if let Some(path) = path {
             command.env("PATH", path);
         }
-        run(command, Duration::from_secs(300))
+        if let Some(login) = login {
+            login.apply(&mut command);
+        }
+        run(command, Duration::from_secs(600))
     };
     let result = match attempt(None) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => match fresh_path() {
@@ -374,6 +506,62 @@ mod tests {
             "50% off %NOPE% x"
         );
         assert!(registry_value("ERROR: not found").is_none());
+    }
+
+    #[test]
+    fn login_header_reaches_git_without_touching_config() {
+        let dir = std::env::temp_dir().join(format!("tror-login-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let login = Login {
+            url: "https://github.com/".into(),
+            user: "x-access-token".into(),
+            token: "secret123".into(),
+        };
+        let shown = git(
+            &dir,
+            &args(&["config", "--get", "http.https://github.com/.extraheader"]),
+            Some(&login),
+        )
+        .unwrap();
+        assert_eq!(
+            shown["stdout"].as_str().unwrap().trim(),
+            "AUTHORIZATION: basic eC1hY2Nlc3MtdG9rZW46c2VjcmV0MTIz"
+        );
+        let plain = git(
+            &dir,
+            &args(&["config", "--get", "http.https://github.com/.extraheader"]),
+            None,
+        )
+        .unwrap();
+        assert_eq!(plain["stdout"].as_str().unwrap().trim(), "");
+        assert!(git_risky(&args(&["version"])) == Ok(false));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn clone_checks_names_and_addresses() {
+        let parent = std::env::temp_dir().join(format!("tror-clone-{}", std::process::id()));
+        assert!(clone_target(&parent, "tror").is_ok());
+        for bad in ["", "..", ".git", "-x", "a/b", "a b", "a\\b"] {
+            assert!(clone_target(&parent, bad).is_err(), "{bad}");
+        }
+        assert!(clone_repo(&parent, "file:///etc", "x", None).is_err());
+        assert!(clone_repo(&parent, "https://user:pw@github.com/a/b", "x", None).is_err());
+        assert!(clone_repo(&parent, "--upload-pack=sh", "x", None).is_err());
+        assert!(!parent.exists());
+    }
+
+    #[test]
+    fn documents_folder_from_user_dirs() {
+        let home = Path::new("/home/jozef");
+        let text =
+            "# comment\nXDG_DESKTOP_DIR=\"$HOME/Desktop\"\nXDG_DOCUMENTS_DIR=\"$HOME/Документы\"\n";
+        assert_eq!(xdg_documents(text, home), Some(home.join("Документы")));
+        assert_eq!(
+            xdg_documents("XDG_DOCUMENTS_DIR=\"/data/docs\"", home),
+            Some(std::path::PathBuf::from("/data/docs"))
+        );
+        assert_eq!(xdg_documents("", home), None);
     }
 
     fn args(list: &[&str]) -> Vec<String> {

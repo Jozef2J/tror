@@ -343,6 +343,54 @@ pub mod host {
         parse(request("git", json!({ "args": args }))?)
     }
 
+    #[derive(Debug, Clone, Serialize)]
+    pub struct Login {
+        pub url: String,
+        pub user: String,
+        pub secret: String,
+    }
+
+    pub fn git_as(args: &[&str], login: &Login) -> Result<Output, String> {
+        parse(request("git", json!({ "args": args, "login": login }))?)
+    }
+
+    pub fn git_clone(
+        url: &str,
+        name: &str,
+        dir: &str,
+        login: Option<&Login>,
+    ) -> Result<String, String> {
+        let reply = request(
+            "git_clone",
+            json!({ "url": url, "name": name, "dir": dir, "login": login }),
+        )?;
+        Ok(reply["path"].as_str().unwrap_or_default().to_owned())
+    }
+
+    pub fn clone_dir() -> Result<String, String> {
+        request("clone_dir", json!({})).map(|v| v.as_str().unwrap_or_default().to_owned())
+    }
+
+    pub fn open_folder(path: &str) -> Result<(), String> {
+        request("open_folder", json!({ "path": path })).map(|_| ())
+    }
+
+    pub fn open_url(url: &str) -> Result<(), String> {
+        request("open_url", json!({ "url": url })).map(|_| ())
+    }
+
+    pub fn open_doc(uri: &str, name: &str, label: &str, text: &str) -> Result<(), String> {
+        request(
+            "open_doc",
+            json!({ "uri": uri, "name": name, "label": label, "text": text }),
+        )
+        .map(|_| ())
+    }
+
+    pub fn secret_clear(key: &str) -> Result<(), String> {
+        request("secret_clear", json!({ "key": key })).map(|_| ())
+    }
+
     pub fn exec(target: &str, command: &str) -> Result<Output, String> {
         parse(request(
             "exec",
@@ -539,6 +587,21 @@ pub mod ui {
 
     pub fn scm(mut spec: Value) -> Value {
         spec["type"] = json!("scm");
+        spec
+    }
+
+    pub fn connect(mut spec: Value) -> Value {
+        spec["type"] = json!("connect");
+        spec
+    }
+
+    pub fn repos(mut spec: Value) -> Value {
+        spec["type"] = json!("repos");
+        spec
+    }
+
+    pub fn remote(mut spec: Value) -> Value {
+        spec["type"] = json!("remote");
         spec
     }
 

@@ -288,14 +288,16 @@ impl TrorApp {
                                         ui.label(RichText::new(&m.name).strong());
                                         ui.label(RichText::new(format!("{} · {}", m.version, m.id)).small().color(pal.subtext));
                                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                            if ui.small_button(tr!("Удалить…")).clicked() {
+                                            ui.spacing_mut().item_spacing.x = 2.0;
+                                            if crate::widgets::icon_hint(ui, pal, Icon::Trash, tr!("Удалить…")).clicked() {
                                                 manager.remove = Some((folder.clone(), m.name.clone()));
                                             }
-                                            if ui.small_button(tr!("Папка")).clicked() {
+                                            if crate::widgets::icon_hint(ui, pal, Icon::Folder, tr!("Папка плагина")).clicked() {
                                                 open_dir = Some(folder.clone());
                                             }
                                             let shown = manager.log.as_deref() == Some(m.name.as_str());
-                                            if ui.small_button(if shown { tr!("Скрыть журнал") } else { tr!("Журнал") }).clicked() {
+                                            let hint = if shown { tr!("Скрыть журнал") } else { tr!("Журнал") };
+                                            if crate::widgets::icon_hint(ui, pal, Icon::History, hint).clicked() {
                                                 manager.log = if shown { None } else { Some(m.name.clone()) };
                                             }
                                         });

@@ -140,6 +140,85 @@ impl TrorApp {
         );
     }
 
+    fn plugin_open_folder(&mut self, plugin: usize, path: Option<std::path::PathBuf>) {
+        let Some(dir) = path.or_else(|| crate::system::picker::files().pick_folder()) else {
+            return;
+        };
+        self.project.set_root(dir.clone());
+        self.settings.show_attached(&mut self.dock, Pane::Project);
+        let target = self.active_target();
+        self.plugin_send(
+            plugin,
+            json!({"method": "event", "params": {"name": "folder", "path": dir.display().to_string()}}),
+            target,
+        );
+    }
+
+    fn plugin_open_doc(
+        &mut self,
+        plugin: usize,
+        uri: String,
+        name: String,
+        label: String,
+        text: String,
+    ) {
+        let Some(id) = self.plugins.worker(plugin).map(|w| w.id().to_owned()) else {
+            return;
+        };
+        if let Some(index) = self.docs.iter().position(|d| d.belongs_to(&id, &uri)) {
+            self.active = index;
+            self.focus_editor = true;
+            return;
+        }
+        let owner = crate::text::file::Owner {
+            plugin: id,
+            uri,
+            label,
+        };
+        let mut doc = Document::for_plugin(self.next_id, owner, &name, &text);
+        self.next_id += 1;
+        doc.set_syntax(self.syntaxes.detect(Some(Path::new(&name)), &text));
+        self.docs.push(doc);
+        self.active = self.docs.len() - 1;
+        self.focus_editor = true;
+    }
+
+    pub(in crate::app) fn plugin_doc_saved(&mut self, index: usize, now: f64) -> bool {
+        let Some(handoff) = self.docs.get(index).and_then(Document::handoff) else {
+            return false;
+        };
+        let owner = handoff.owner;
+        let Some(plugin) = self
+            .plugins
+            .workers()
+            .find(|(_, w)| w.id() == owner.plugin && w.broken().is_none())
+            .map(|(i, _)| i)
+        else {
+            self.notify(
+                tf!(
+                    "Не сохранено: плагин «{}» не загружен",
+                    "Not saved: plugin \"{}\" is not loaded",
+                    owner.plugin
+                ),
+                now,
+            );
+            return false;
+        };
+        let title = self.docs[index].title();
+        self.docs[index].mark_saved(handoff.version);
+        let message = json!({"method": "event", "params": {"name": "doc_saved", "uri": owner.uri, "text": handoff.text}});
+        self.plugin_send(plugin, message, Some(index));
+        self.notify(
+            tf!(
+                "{title}: правка ждёт отправки ({})",
+                "{title}: the change is waiting to be sent ({})",
+                owner.label
+            ),
+            now,
+        );
+        true
+    }
+
     pub(in crate::app) fn plugin_event(&mut self, event: &str, index: usize) {
         let Some(doc) = self.docs.get(index) else {
             return;
@@ -211,6 +290,24 @@ impl TrorApp {
                     | Effect::Panel(..)
                     | Effect::ShowPanel(..) => self.plugin_effect_ui(done.plugin, effect),
                     Effect::OpenFile(path) => self.queued.push(Action::OpenPath(path)),
+                    Effect::OpenFolder(path) => self.plugin_open_folder(done.plugin, path),
+                    Effect::OpenUrl(url) => {
+                        if let Err(e) = crate::text::preview::open_url(&url) {
+                            self.notify(
+                                tf!(
+                                    "Не удалось открыть ссылку: {e}",
+                                    "Could not open the link: {e}"
+                                ),
+                                now,
+                            );
+                        }
+                    }
+                    Effect::OpenDoc {
+                        uri,
+                        name,
+                        label,
+                        text,
+                    } => self.plugin_open_doc(done.plugin, uri, name, label, text),
                     Effect::Status(text, tip, icon) => {
                         self.plugin_status.retain(|(p, ..)| *p != done.plugin);
                         self.plugin_status.push((done.plugin, text, tip, icon));

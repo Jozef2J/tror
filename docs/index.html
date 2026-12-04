@@ -183,8 +183,9 @@ brew install trorpad           # Linux</code></pre>
 
     <section id="git">
       <h2>Installing Git</h2>
-      <p>The <b>Git</b> plugin (install it from <b>Plugins → Manage plugins… → Catalog</b>) adds a Git panel: changes, commits, branches, pull and push, marks of changed lines next to the line numbers, and pull or merge requests on GitHub and GitLab. For requests, add a token in <b>Plugins → Git → Settings…</b>; it is kept in the system password store.</p>
-      <p>Plugins that work with Git use the Git installed on your computer, with your usual settings and sign-in. If TrorPad says Git is not installed:</p>
+      <p>The <b>Git</b> plugin (install it from <b>Plugins → Manage plugins… → Catalog</b>) adds a Git panel: changes, commits, branches, pull and push, and marks of changed lines next to the line numbers.</p>
+      <p>To work with GitHub or GitLab, paste a <b>personal access token</b> into the Git panel — it also says where to create one and which permissions to give. The token is kept in the system password store, and the plugin never sees it. Then the panel lists all your repositories: <b>Open</b> downloads a copy to <b>Documents/TrorPad/repos</b> (you can change the folder in the plugin settings), and <b>Edit on GitHub</b> opens files straight from the site, with no copy and no Git on your computer. Saved files wait to be sent, and <b>Commit</b> sends them as one commit — by default to a new branch with a pull request. An open repository has <b>Changes</b>, <b>Requests</b>, <b>Issues</b> and <b>Builds</b> tabs. Pull and push use the same token.</p>
+      <p>A copy on disk needs Git installed on your computer. If TrorPad says Git is not installed:</p>
       <ul>
         <li><b>Windows:</b> run <code>winget install Git.Git</code> in a terminal, or download the installer from <a href="https://git-scm.com/download/win">git-scm.com</a>. Restart TrorPad afterwards.</li>
         <li><b>macOS:</b> run <code>xcode-select --install</code>, or <code>brew install git</code> if you use Homebrew.</li>

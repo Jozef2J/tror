@@ -761,7 +761,7 @@ impl DbPanel {
                         egui::Popup::menu(&chip)
                             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                             .show(|ui| {
-                                if let Some(a) = crate::widgets::profile_list(ui, list_id, &names, Some(self.selected), tr!("Добавить подключение…")) {
+                                if let Some(a) = crate::widgets::profile_list(ui, pal, list_id, &names, Some(self.selected), tr!("Добавить подключение…")) {
                                     action = Some(a);
                                     ui.close();
                                 }
@@ -773,7 +773,7 @@ impl DbPanel {
                                     }
                                 }
                             });
-                        if let Some(a) = crate::widgets::profile_context(ui, list_id, &chip, self.selected, &name) {
+                        if let Some(a) = crate::widgets::profile_context(ui, pal, list_id, &chip, self.selected, &name) {
                             action = Some(a);
                         }
                     }

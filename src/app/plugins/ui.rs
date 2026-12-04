@@ -447,6 +447,12 @@ impl TrorApp {
             super::chat::show(ui, pal, key, &panel.tree, &self.agent_feed, &mut out);
         } else if panel.tree["type"] == "scm" {
             super::scm::show(ui, pal, key, &panel.tree, &mut out);
+        } else if panel.tree["type"] == "connect" {
+            super::forge::connect(ui, pal, key, &panel.tree, &mut out);
+        } else if panel.tree["type"] == "repos" {
+            super::forge::repos(ui, pal, key, &panel.tree, &mut out);
+        } else if panel.tree["type"] == "remote" {
+            super::forge::remote(ui, pal, key, &panel.tree, &mut out);
         } else {
             ScrollArea::vertical()
             .id_salt(("tror_plugin_pane", key))
@@ -465,7 +471,19 @@ impl TrorApp {
         }
         let (plugin, name) = (panel.plugin, panel.panel.clone());
         let target = self.active_target();
-        for (id, value) in out {
+        for (mut id, mut value) in out {
+            if id == "secret" {
+                let key = value["key"].as_str().unwrap_or_default().to_owned();
+                let saved = match self.plugins.worker(plugin) {
+                    Some(worker) => worker.save_secret(&key, value["value"].as_str().unwrap_or_default()),
+                    None => Err(tr!("плагин не загружен").into()),
+                };
+                id = "connected".into();
+                value = match saved {
+                    Ok(()) => json!({"key": key, "ok": true}),
+                    Err(e) => json!({"key": key, "ok": false, "error": e}),
+                };
+            }
             let message = json!({"method": "event", "params": {"name": "panel", "panel": name, "id": id, "value": value}});
             self.plugin_send(plugin, message, target);
         }

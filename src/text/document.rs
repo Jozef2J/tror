@@ -242,6 +242,7 @@ pub struct Document {
     pub id: u64,
     pub path: Option<PathBuf>,
     pub remote: Option<(String, String)>,
+    pub(super) owner: Option<(String, String, String)>,
     pub missing: bool,
     pub missing_ack: bool,
     pub server_hash: Option<u64>,
@@ -305,6 +306,7 @@ impl Document {
             id,
             path: None,
             remote: None,
+            owner: None,
             missing: false,
             missing_ack: false,
             server_hash: None,
@@ -510,6 +512,7 @@ impl Document {
     }
 
     pub fn location(&self) -> Option<String> {
+        if let Some((_, uri, _)) = &self.owner { return Some(uri.clone()); }
         match (&self.remote, &self.path) {
             (Some((profile, path)), _) => Some(format!("{profile}: {path}")),
             (None, Some(path)) => Some(path.display().to_string()),

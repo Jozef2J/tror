@@ -622,6 +622,28 @@ pub(super) fn show(
                         });
                         return;
                     }
+                    if node["repo"].is_object() {
+                        super::forge::repo_header(ui, pal, &node["repo"], out);
+                        ui.add_space(4.0);
+                    }
+                    let tab = text(node, "tab");
+                    let tabs = list(node, "tabs");
+                    if !tabs.is_empty() {
+                        super::forge::tabs(ui, pal, &tabs, &tab, out);
+                        ui.add_space(8.0);
+                    }
+                    if !tabs.is_empty() && tab != "changes" {
+                        let notice = text(node, "notice");
+                        if !notice.is_empty() {
+                            ui.add(
+                                egui::Label::new(RichText::new(notice).small().color(pal.warn))
+                                    .wrap(),
+                            );
+                            ui.add_space(4.0);
+                        }
+                        super::forge::page(ui, pal, &node["page"], out);
+                        return;
+                    }
                     header(ui, pal, node, now, out);
                     let notice = text(node, "notice");
                     if !notice.is_empty() {

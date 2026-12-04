@@ -259,7 +259,7 @@ impl RemotePanel {
                             if selected { pal.accent } else { pal.subtext },
                         );
                         let show_connect = selected || ui.rect_contains_pointer(rect);
-                        let button_w = if show_connect { 28.0 } else { 0.0 };
+                        let button_w = if show_connect { 56.0 } else { 0.0 };
                         let text_right = rect.right() - 8.0 - button_w - if production { 14.0 } else { 0.0 };
                         let clip = Rect::from_min_max(
                             egui::pos2(rect.left() + 32.0, rect.top()),
@@ -295,9 +295,14 @@ impl RemotePanel {
                             );
                             let mut slot = ui.new_child(egui::UiBuilder::new().max_rect(at));
                             pressed = icon_hint(&mut slot, pal, Icon::Connect, tr!("Подключить")).clicked();
+                            let edit = at.translate(egui::vec2(-28.0, 0.0));
+                            let mut slot = ui.new_child(egui::UiBuilder::new().max_rect(edit));
+                            if icon_hint(&mut slot, pal, Icon::Pencil, tr!("Изменить профиль")).clicked() {
+                                action = Some(ProfileAction::Edit(index));
+                            }
                         }
                         let response = response.on_hover_text(tr!(
-                            "Двойной щелчок — подключиться. Правая кнопка — изменить, переименовать, удалить."
+                            "Двойной щелчок — подключиться. Правая кнопка — переименовать или удалить."
                         ));
                         if response.secondary_clicked() {
                             menu_row = Some(index);
@@ -305,11 +310,11 @@ impl RemotePanel {
                         }
                         if menu_row == Some(index)
                             && let Some(a) =
-                                crate::widgets::profile_context(ui, list_id, &response, index, name)
+                                crate::widgets::profile_context(ui, pal, list_id, &response, index, name)
                         {
                             action = Some(a);
                         }
-                        if response.clicked() {
+                        if response.clicked() && action.is_none() {
                             action = Some(ProfileAction::Select(index));
                         }
                         if response.double_clicked() || pressed {

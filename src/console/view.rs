@@ -205,7 +205,7 @@ impl ConsolePanel {
                             row.context_menu(|ui| {
                                 let id = egui::Id::unique("tror_term_profiles");
                                 if let Some(a) =
-                                    crate::widgets::profile_menu(ui, id, index, &entry.name)
+                                    crate::widgets::profile_menu(ui, pal, id, index, &entry.name)
                                 {
                                     action = Some(a);
                                 }

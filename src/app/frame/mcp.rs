@@ -868,7 +868,7 @@ fn call(name: &str, args: &Value, link: &Link, detail: &mut String) -> Result<St
                 .as_array()
                 .map(|a| a.iter().map(|v| v.as_str().unwrap_or_default().to_owned()).collect())
                 .unwrap_or_default();
-            crate::plugins::gate::git_checked(&root, &list, |title| {
+            crate::plugins::gate::git_checked(&root, &list, None, |title| {
                 confirm(link, "git", title, root.display().to_string(), &reason)
             })
             .map(|out| out.to_string())

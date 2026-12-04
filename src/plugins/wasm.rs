@@ -13,7 +13,7 @@ use wasmi::{
 const FUEL: u64 = 4_000_000_000;
 #[cfg(test)]
 const FUEL: u64 = 2_000_000;
-const API: u32 = 5;
+const API: u32 = 6;
 const MEMORY: usize = 512 << 20;
 #[cfg(test)]
 const FUEL_PROBE: u64 = 300_000_000;
@@ -144,6 +144,14 @@ pub enum Effect {
     Status(String, String, String),
     Peek(Value),
     OpenFile(PathBuf),
+    OpenFolder(Option<PathBuf>),
+    OpenUrl(String),
+    OpenDoc {
+        uri: String,
+        name: String,
+        label: String,
+        text: String,
+    },
 }
 
 fn hex_color(text: &str) -> Option<[u8; 3]> {
@@ -349,6 +357,44 @@ impl Host {
         }
     }
 
+    fn login(&mut self, spec: Option<&Value>) -> Result<Option<super::gate::Login>, String> {
+        let Some(spec) = spec.filter(|v| v.is_object()) else {
+            return Ok(None);
+        };
+        let field = |k: &str| {
+            spec.get(k)
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned()
+        };
+        let key = field("secret");
+        if !self
+            .manifest
+            .settings
+            .iter()
+            .any(|d| d.key == key && d.kind == "secret")
+        {
+            return Err(tf!(
+                "секрет «{key}» не описан в plugin.json",
+                "secret \"{key}\" is not described in plugin.json"
+            ));
+        }
+        let url = field("url");
+        if !url.starts_with("https://") {
+            return Err(tr!("адрес для входа должен начинаться с https://").into());
+        }
+        self.reach(&url)?;
+        let Some(token) = secret_get(&self.dir, &self.manifest.id, &key).filter(|t| !t.is_empty())
+        else {
+            return Ok(None);
+        };
+        let user = match field("user") {
+            user if user.is_empty() => "x-access-token".to_owned(),
+            user => user,
+        };
+        Ok(Some(super::gate::Login { url, user, token }))
+    }
+
     fn reveal(&self, text: &str) -> String {
         let mut out = String::new();
         let mut rest = text;
@@ -522,7 +568,14 @@ fn request(host: &mut Host, method: &str, params: &Value) -> Result<Value, Strin
     };
     if matches!(
         method,
-        "http" | "git" | "exec" | "remote_list" | "remote_read" | "remote_write" | "db_query"
+        "http"
+            | "git"
+            | "git_clone"
+            | "exec"
+            | "remote_list"
+            | "remote_read"
+            | "remote_write"
+            | "db_query"
     ) {
         host.flush();
     }
@@ -631,11 +684,6 @@ fn request(host: &mut Host, method: &str, params: &Value) -> Result<Value, Strin
         }
         "git" => {
             allowed(host, "git")?;
-            let root = host
-                .snap
-                .as_ref()
-                .and_then(|s| s.root.clone())
-                .ok_or(tr!("нет открытой папки проекта"))?;
             let args: Vec<String> = params
                 .get("args")
                 .and_then(Value::as_array)
@@ -645,9 +693,103 @@ fn request(host: &mut Host, method: &str, params: &Value) -> Result<Value, Strin
                         .collect()
                 })
                 .unwrap_or_default();
-            super::gate::git_checked(&root, &args, |title| {
+            let root = match host.snap.as_ref().and_then(|s| s.root.clone()) {
+                Some(root) => root,
+                None if args.len() == 1 && args[0] == "version" => std::env::temp_dir(),
+                None => return Err(tr!("нет открытой папки проекта").into()),
+            };
+            let login = host.login(params.get("login"))?;
+            if login.is_some()
+                && !matches!(
+                    args.first().map(String::as_str),
+                    Some("push" | "pull" | "fetch")
+                )
+            {
+                return Err(tr!("токен передаётся только командам push, pull и fetch").into());
+            }
+            super::gate::git_checked(&root, &args, login.as_ref(), |title| {
                 host.confirm("git", title, root.display().to_string(), s("reason"))
             })
+        }
+        "git_clone" => {
+            allowed(host, "git")?;
+            let login = host.login(params.get("login"))?;
+            let parent = match s("dir") {
+                dir if dir.trim().is_empty() => {
+                    super::gate::documents().join("TrorPad").join("repos")
+                }
+                dir => PathBuf::from(dir.trim()),
+            };
+            let target = super::gate::clone_target(&parent, &s("name"))?;
+            if !target.join(".git").is_dir() {
+                host.confirm(
+                    "git",
+                    format!("git clone {}", s("url")),
+                    target.display().to_string(),
+                    s("reason"),
+                )?;
+            }
+            let path = super::gate::clone_repo(&parent, &s("url"), &s("name"), login.as_ref())?;
+            Ok(json!({"path": path.display().to_string()}))
+        }
+        "clone_dir" => Ok(json!(
+            super::gate::documents()
+                .join("TrorPad")
+                .join("repos")
+                .display()
+                .to_string()
+        )),
+        "open_folder" => {
+            let path = s("path");
+            if path.is_empty() {
+                host.effects.push(Effect::OpenFolder(None));
+                return Ok(Value::Null);
+            }
+            let path = PathBuf::from(path);
+            if !path.is_dir() {
+                return Err(tf!(
+                    "папка {} не найдена",
+                    "folder {} not found",
+                    path.display()
+                ));
+            }
+            host.effects.push(Effect::OpenFolder(Some(path)));
+            Ok(Value::Null)
+        }
+        "open_url" => {
+            let url = s("url");
+            host.reach(&url)?;
+            host.effects.push(Effect::OpenUrl(url));
+            Ok(Value::Null)
+        }
+        "open_doc" => {
+            let uri = s("uri");
+            if !uri.contains("://") {
+                return Err(tr!("адрес документа должен содержать «://»").into());
+            }
+            host.effects.push(Effect::OpenDoc {
+                uri,
+                name: s("name"),
+                label: s("label"),
+                text: s("text"),
+            });
+            Ok(Value::Null)
+        }
+        "secret_clear" => {
+            let key = s("key");
+            if !host
+                .manifest
+                .settings
+                .iter()
+                .any(|d| d.key == key && d.kind == "secret")
+            {
+                return Err(tf!(
+                    "секрет «{key}» не описан в plugin.json",
+                    "secret \"{key}\" is not described in plugin.json"
+                ));
+            }
+            secret_set(&host.dir, &host.manifest.id, &key, None)?;
+            Ok(Value::Null)
         }
         "exec" => {
             allowed(host, "console")?;
@@ -1195,6 +1337,27 @@ impl Worker {
             values.insert(def.key.clone(), json!({"stored": stored}));
         }
         values
+    }
+
+    pub fn save_secret(&self, key: &str, value: &str) -> Result<(), String> {
+        if !self
+            .manifest
+            .settings
+            .iter()
+            .any(|d| d.key == key && d.kind == "secret")
+        {
+            return Err(tf!(
+                "секрет «{key}» не описан в plugin.json",
+                "secret \"{key}\" is not described in plugin.json"
+            ));
+        }
+        let value = value.trim();
+        secret_set(
+            &self.dir,
+            &self.manifest.id,
+            key,
+            (!value.is_empty()).then_some(value),
+        )
     }
 
     pub fn save_settings(&self, values: &serde_json::Map<String, Value>) -> Result<(), String> {

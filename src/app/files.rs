@@ -230,6 +230,9 @@ impl TrorApp {
             return false;
         };
         doc.tidy_for_save(self.settings.edit.trim_on_save, self.settings.edit.final_newline);
+        if doc.handoff().is_some() {
+            return self.plugin_doc_saved(index, now);
+        }
         if let Some((profile, path)) = doc.remote.clone() {
             let ctx = self.ctx.clone();
             let index = self

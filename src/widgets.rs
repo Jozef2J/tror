@@ -1231,6 +1231,7 @@ enum ProfileAsk {
 
 pub fn profile_list(
     ui: &mut Ui,
+    pal: &Palette,
     id: egui::Id,
     names: &[(String, String)],
     selected: Option<usize>,
@@ -1313,7 +1314,7 @@ pub fn profile_list(
             .show(ui.ctx(), |ui| {
                 egui::Frame::menu(ui.style()).show(ui, |ui| {
                     ui.set_min_width(170.0);
-                    if let Some(a) = profile_menu(ui, id, index, &name) {
+                    if let Some(a) = profile_menu(ui, pal, id, index, &name) {
                         action = Some(a);
                     }
                 });
@@ -1347,6 +1348,7 @@ pub fn profile_list(
 
 pub fn profile_context(
     ui: &mut Ui,
+    pal: &Palette,
     id: egui::Id,
     response: &egui::Response,
     index: usize,
@@ -1368,7 +1370,7 @@ pub fn profile_context(
         .show(ui.ctx(), |ui| {
             egui::Frame::menu(ui.style()).show(ui, |ui| {
                 ui.set_min_width(170.0);
-                action = profile_menu(ui, id, index, name);
+                action = profile_menu(ui, pal, id, index, name);
             });
         });
     let outside = ui.input(|i| i.pointer.any_pressed())
@@ -1382,18 +1384,46 @@ pub fn profile_context(
     action
 }
 
-pub fn profile_menu(ui: &mut Ui, id: egui::Id, index: usize, name: &str) -> Option<ProfileAction> {
+pub fn menu_item(ui: &mut Ui, pal: &Palette, icon: Icon, label: &str, danger: bool) -> bool {
+    let width = ui.available_width().max(150.0);
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 26.0), Sense::click());
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::MenuItem, true, label));
+    if response.hovered() {
+        ui.painter().rect_filled(rect, 5.0, pal.surface);
+    }
+    let (glyph, text) = if danger {
+        (DANGER, DANGER)
+    } else {
+        (pal.subtext, pal.text)
+    };
+    paint_glyph(ui.painter(), egui::pos2(rect.left() + 14.0, rect.center().y), icon, glyph);
+    ui.painter().text(
+        egui::pos2(rect.left() + 30.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        label,
+        egui::FontId::proportional(13.0),
+        text,
+    );
+    response.clicked()
+}
+
+pub fn profile_menu(ui: &mut Ui, pal: &Palette, id: egui::Id, index: usize, name: &str) -> Option<ProfileAction> {
     let mut action = None;
-    if ui.button(tr!("Редактировать…")).clicked() {
+    ui.spacing_mut().item_spacing.y = 2.0;
+    if menu_item(ui, pal, Icon::Pencil, tr!("Редактировать…"), false) {
         action = Some(ProfileAction::Edit(index));
         ui.close();
     }
-    if ui.button(tr!("Переименовать…")).clicked() {
+    if menu_item(ui, pal, Icon::Rename, tr!("Переименовать…"), false) {
         let ask = ProfileAsk::Rename(index, name.to_owned());
         ui.data_mut(|d| d.insert_temp(id.with("ask"), ask));
         ui.close();
     }
-    if ui.button(tr!("Удалить…")).clicked() {
+    let y = ui.cursor().top() + 2.0;
+    ui.add_space(5.0);
+    ui.painter().hline(ui.min_rect().x_range(), y, Stroke::new(1.0, pal.border));
+    if menu_item(ui, pal, Icon::Trash, tr!("Удалить…"), true) {
         ui.data_mut(|d| d.insert_temp(id.with("ask"), ProfileAsk::Delete(index)));
         ui.close();
     }
@@ -1558,6 +1588,10 @@ pub enum Icon {
     Connect,
     Desktop,
     Eraser,
+    Pencil,
+    Rename,
+    Trash,
+    Folder,
 }
 
 impl Icon {
@@ -1592,6 +1626,10 @@ impl Icon {
             Icon::Connect => tr!("Подключить"),
             Icon::Desktop => tr!("Этот компьютер"),
             Icon::Eraser => tr!("Очистить экран"),
+            Icon::Pencil => tr!("Изменить"),
+            Icon::Rename => tr!("Переименовать"),
+            Icon::Trash => tr!("Удалить"),
+            Icon::Folder => tr!("Открыть папку"),
         }
     }
 }
@@ -1638,7 +1676,7 @@ pub fn paint_glyph(painter: &egui::Painter, c: Pos2, icon: Icon, color: Color32)
                 line(c + v(-6.0, 6.0), c + v(6.0, 6.0));
             }
         }
-        Icon::FolderAdd => {
+        Icon::FolderAdd | Icon::Folder => {
             let outline = vec![
                 c + v(-6.5, -4.5),
                 c + v(-2.0, -4.5),
@@ -1649,8 +1687,10 @@ pub fn paint_glyph(painter: &egui::Painter, c: Pos2, icon: Icon, color: Color32)
                 c + v(-6.5, -4.5),
             ];
             painter.add(egui::Shape::line(outline, Stroke::new(1.2, color)));
-            line(c + v(-2.5, 1.0), c + v(2.5, 1.0));
-            line(c + v(0.0, -1.5), c + v(0.0, 3.5));
+            if icon == Icon::FolderAdd {
+                line(c + v(-2.5, 1.0), c + v(2.5, 1.0));
+                line(c + v(0.0, -1.5), c + v(0.0, 3.5));
+            }
         }
         Icon::Desktop => {
             let screen = Rect::from_center_size(c + v(0.0, -1.5), v(13.0, 9.0));
@@ -1670,6 +1710,31 @@ pub fn paint_glyph(painter: &egui::Painter, c: Pos2, icon: Icon, color: Color32)
             painter.add(egui::Shape::line(body, stroke));
             line(c + v(-3.5, -1.5), c + v(3.5, 5.5));
             line(c + v(1.5, 5.5), c + v(6.5, 5.5));
+        }
+        Icon::Pencil => {
+            line(c + v(-5.0, 5.0), c + v(-4.0, 1.5));
+            line(c + v(-5.0, 5.0), c + v(-1.5, 4.0));
+            line(c + v(-4.0, 1.5), c + v(3.0, -5.5));
+            line(c + v(-1.5, 4.0), c + v(5.5, -3.0));
+            line(c + v(3.0, -5.5), c + v(5.5, -3.0));
+            line(c + v(1.5, -4.0), c + v(4.0, -1.5));
+        }
+        Icon::Rename => {
+            let field = Rect::from_min_max(c + v(-6.5, -3.5), c + v(6.5, 3.5));
+            painter.rect_stroke(field, 1.5, Stroke::new(1.2, color), egui::StrokeKind::Inside);
+            line(c + v(-3.5, -1.0), c + v(1.0, -1.0));
+            line(c + v(-3.5, 1.2), c + v(-0.5, 1.2));
+            line(c + v(3.5, -6.0), c + v(3.5, 6.0));
+        }
+        Icon::Trash => {
+            line(c + v(-6.0, -3.5), c + v(6.0, -3.5));
+            line(c + v(-2.0, -3.5), c + v(-1.5, -6.0));
+            line(c + v(-1.5, -6.0), c + v(1.5, -6.0));
+            line(c + v(1.5, -6.0), c + v(2.0, -3.5));
+            let can = vec![c + v(-4.5, -3.5), c + v(-3.5, 6.0), c + v(3.5, 6.0), c + v(4.5, -3.5)];
+            painter.add(egui::Shape::line(can, stroke));
+            line(c + v(-1.2, -0.5), c + v(-1.0, 3.5));
+            line(c + v(1.2, -0.5), c + v(1.0, 3.5));
         }
         Icon::Connect => {
             line(c + v(-6.0, 0.0), c + v(2.5, 0.0));

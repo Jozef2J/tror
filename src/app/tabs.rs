@@ -573,6 +573,18 @@ impl TabViewer for TrorApp {
                 ..Default::default()
             },
         );
+        if !doc.tag().is_empty() {
+            job.append(
+                doc.tag(),
+                6.0,
+                egui::TextFormat {
+                    font_id: FontId::proportional(size - 2.0),
+                    color: pal.faint,
+                    valign: Align::Center,
+                    ..Default::default()
+                },
+            );
+        }
         job.into()
     }
 

@@ -4,7 +4,51 @@ use encoding_rs::Encoding;
 
 use crate::text::document::{Document, Eol, content_hash, decode, inflate};
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct Owner {
+    pub plugin: String,
+    pub uri: String,
+    pub label: String,
+}
+
+pub struct Handoff {
+    pub owner: Owner,
+    pub text: String,
+    pub version: u64,
+}
+
 impl Document {
+    pub fn for_plugin(id: u64, owner: Owner, name: &str, text: &str) -> Self {
+        let mut doc = Self::empty(id, 0);
+        doc.name = Some(name.to_owned());
+        doc.set_text(text);
+        doc.forget_history();
+        doc.mark_saved(doc.version);
+        doc.owner = Some((owner.plugin, owner.uri, owner.label));
+        doc
+    }
+
+    pub fn belongs_to(&self, plugin: &str, uri: &str) -> bool {
+        self.owner
+            .as_ref()
+            .is_some_and(|(p, u, _)| p == plugin && u == uri)
+    }
+
+    pub fn tag(&self) -> &str {
+        self.owner
+            .as_ref()
+            .map_or("", |(_, _, label)| label.as_str())
+    }
+
+    pub fn handoff(&self) -> Option<Handoff> {
+        let (plugin, uri, label) = self.owner.clone()?;
+        Some(Handoff {
+            owner: Owner { plugin, uri, label },
+            text: String::from(&self.rope),
+            version: self.version,
+        })
+    }
+
     pub fn reopen_as(&mut self, encoding: &'static Encoding) -> Result<(), String> {
         let path = self
             .path
