@@ -220,6 +220,10 @@ impl TrorApp {
                 );
                 return;
             };
+            let online = doc
+                .remote
+                .as_ref()
+                .map(|(profile, _)| self.remotes.iter().any(|r| r.connected_profile() == Some(profile.as_str())));
             let left = toast.unwrap_or_else(|| doc.location().unwrap_or_else(|| doc.title()));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
@@ -292,16 +296,29 @@ impl TrorApp {
                         });
                     });
 
-                ui.add_space(8.0);
+                self.settings.indent_menu(ui, pal);
+                ui.add_space(6.0);
                 let (line, col) = doc.cursor_line_col();
-                ui.label(small(tf!(
-                    "Стр {line}, Стлб {col}   ·   строк: {}   ·   {}",
-                    "Ln {line}, Col {col}   ·   lines: {}   ·   {}",
-                    doc.line_count(),
-                    size_label(doc.len_bytes())
-                )));
+                ui.label(small(tf!("строк: {}   ·   {}", "lines: {}   ·   {}", doc.line_count(), size_label(doc.len_bytes()))));
+                if ui
+                    .add(egui::Button::new(small(tf!("Стр {line}, Стлб {col}", "Ln {line}, Col {col}"))).frame_when_inactive(false))
+                    .on_hover_text(tr!("Перейти к строке (Ctrl+G)"))
+                    .clicked()
+                {
+                    self.goto = Some(String::new());
+                }
                 status_click = super::plugins::status_items(ui, pal, &self.plugin_status);
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    if let Some(online) = online {
+                        let (rect, dot) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+                        ui.painter().circle_filled(rect.center(), 3.5, if online { crate::widgets::ok_color(ui) } else { pal.faint });
+                        dot.on_hover_text(if online {
+                            tr!("Сервер подключён: сохранение сразу отправляет файл")
+                        } else {
+                            tr!("Сервер не подключён")
+                        });
+                        ui.add_space(2.0);
+                    }
                     ui.add(egui::Label::new(small(left)).truncate());
                 });
             });

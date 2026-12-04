@@ -306,6 +306,10 @@ impl FindFiles {
         }
     }
 
+    pub fn has_hits(&self) -> bool {
+        !self.hits.is_empty() || self.rx.is_some()
+    }
+
     pub fn query(&self) -> &str {
         &self.query
     }

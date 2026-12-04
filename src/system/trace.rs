@@ -7,6 +7,7 @@ pub enum Kind {
     Client,
     Server,
     Error,
+    Transfer,
 }
 
 static LINES: Mutex<Vec<(String, Kind)>> = Mutex::new(Vec::new());
@@ -99,6 +100,10 @@ pub fn recent() -> Vec<String> {
 
 pub fn line(text: impl Into<String>, error: bool) {
     push(text, if error { Kind::Error } else { Kind::Info });
+}
+
+pub fn transfer(text: impl Into<String>) {
+    push(text, Kind::Transfer);
 }
 
 pub fn client(text: impl Into<String>) {

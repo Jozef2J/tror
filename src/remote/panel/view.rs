@@ -931,3 +931,32 @@ mod tests {
         assert!(parse_quick("").is_none());
     }
 }
+
+pub type TransferLine = (String, Option<f32>, usize, usize);
+
+impl RemotePanel {
+    pub fn transfer_status(&self) -> Option<TransferLine> {
+        let waiting = self
+            .transfers
+            .iter()
+            .filter(|t| !matches!(t.cmd, Cmd::Touch { .. }))
+            .count();
+        if self.busy.is_none() && waiting == 0 && self.failed.is_empty() {
+            return None;
+        }
+        let name = self
+            .conn
+            .as_ref()
+            .map(|c| c.profile.clone())
+            .unwrap_or_default();
+        let text = match &self.busy {
+            Some(busy) => format!("{name} · {busy}"),
+            None => format!("{name} · {}", tr!("ожидание")),
+        };
+        let fraction = match self.progress {
+            Some((done, total)) if total > 0 => Some(done as f32 / total as f32),
+            _ => None,
+        };
+        Some((text, fraction, waiting, self.failed.len()))
+    }
+}

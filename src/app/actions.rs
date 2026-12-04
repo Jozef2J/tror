@@ -11,6 +11,7 @@ impl TrorApp {
             }
         });
         self.find.files = false;
+        self.find.focus = true;
         self.search.open(replace, picked);
     }
 
@@ -354,6 +355,7 @@ impl TrorApp {
                 });
                 self.search.close();
                 self.find.files = true;
+                self.find.focus = true;
                 self.find_files.show(seed);
             }
             Action::SearchServer(index) => {

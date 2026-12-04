@@ -739,6 +739,7 @@ fn serve(
         if sftp && !quiet {
             trace::client(describe(&cmd));
         }
+        let started = std::time::Instant::now();
         let mut result = if alive {
             watch.guard(|| execute(&mut backend, &cmd, &progress, &keep))
         } else {
@@ -787,10 +788,22 @@ fn serve(
                 if sftp && !quiet {
                     trace::server(format!("[SFTP] {summary}"));
                 }
+                match (&cmd, &event) {
+                    (Cmd::Download(path), Event::Downloaded { data, .. }) => trace::transfer(format!(
+                        "↓ {path} · {} · {:.1} s",
+                        crate::widgets::size_label(data.len()),
+                        started.elapsed().as_secs_f32()
+                    )),
+                    (Cmd::Upload { path, data, .. }, _) => trace::transfer(format!("↑ {path} · {} · {:.1} s", crate::widgets::size_label(data.len()), started.elapsed().as_secs_f32())),
+                    _ => {}
+                }
                 send(event);
             }
             Err(e) => {
                 log(format!("{tag} {e}"), true);
+                if let Cmd::Download(path) | Cmd::Upload { path, .. } = &cmd {
+                    trace::transfer(format!("✕ {path}: {e}"));
+                }
                 match &cmd {
                     Cmd::Download(path) | Cmd::Upload { path, .. } | Cmd::Touch { path, .. } => {
                         send(Event::Failed {

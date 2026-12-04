@@ -558,6 +558,30 @@ impl Settings {
         crate::remote::set_options(self.connect_timeout, self.reconnect, self.backups, &self.file_mode, &self.dir_mode);
     }
 
+    pub fn indent_menu(&mut self, ui: &mut Ui, pal: &Palette) {
+        let edit = &mut self.edit;
+        let label = if edit.spaces {
+            tf!("Пробелы: {}", "Spaces: {}", edit.indent)
+        } else {
+            tf!("Табы: {}", "Tabs: {}", edit.indent)
+        };
+        ui.menu_button(RichText::new(label).small().color(pal.subtext), |ui| {
+            ui.weak(tr!("Отступ"));
+            if ui.selectable_label(edit.spaces, tr!("Пробелами")).clicked() {
+                edit.spaces = true;
+            }
+            if ui.selectable_label(!edit.spaces, tr!("Табуляцией")).clicked() {
+                edit.spaces = false;
+            }
+            ui.separator();
+            for width in [2u8, 4, 8] {
+                if ui.selectable_label(edit.indent == width, tf!("Ширина {width}", "Width {width}")).clicked() {
+                    edit.indent = width;
+                }
+            }
+        });
+    }
+
     pub fn take_session(&mut self) -> Session {
         let restore = self.restore;
         let open = std::mem::take(&mut self.open)
@@ -665,6 +689,30 @@ fn marked(ui: &Ui, pal: &Palette, label: &str) -> egui::WidgetText {
         );
     }
     job.into()
+}
+
+fn grid_gate(ui: &mut Ui, pal: &Palette, labels: &[&str]) -> Vec<bool> {
+    let (show, heading) = FIND.with(|f| {
+        let mut find = f.borrow_mut();
+        if find.words.is_empty() {
+            return (vec![true; labels.len()], None);
+        }
+        let show: Vec<bool> = labels
+            .iter()
+            .map(|l| {
+                let text = l.to_lowercase();
+                find.words.iter().all(|w| text.contains(w.as_str()))
+            })
+            .collect();
+        let count = show.iter().filter(|s| **s).count();
+        find.hits += count;
+        let heading = if count > 0 { find.heading.take() } else { None };
+        (show, heading)
+    });
+    if let Some((text, hint)) = heading {
+        draw_heading(ui, pal, &text, &hint);
+    }
+    show
 }
 
 fn heading(ui: &mut Ui, pal: &Palette, text: &str, hint: &str) {
@@ -1475,7 +1523,7 @@ fn toggle_row(ui: &mut Ui, pal: &Palette, value: &mut bool, label: &str, hint: &
 
 
 fn font_row(ui: &mut Ui, pal: &Palette, label: &str, builtin: &str, font: &mut Option<PathBuf>) {
-    ui.label(label);
+    ui.label(marked(ui, pal, label));
     ui.horizontal(|ui| {
         let name = font
             .as_deref()
@@ -1561,11 +1609,13 @@ fn body(
 
     if section == 0 {
         heading(ui, pal, tr!("Тема"), "");
+        let show = grid_gate(ui, pal, &[tr!("Режим"), tr!("Готовые акценты"), tr!("Цвета по умолчанию")]);
         egui::Grid::new("tror_prefs_theme")
             .num_columns(2)
             .spacing([22.0, 10.0])
             .show(ui, |ui| {
-                ui.label(tr!("Режим"));
+                if show[0] {
+                ui.label(marked(ui, pal, tr!("Режим")));
                 ui.horizontal(|ui| {
                     for (value, label) in [(true, tr!("Тёмная")), (false, tr!("Светлая"))] {
                         let mut button = Button::new(label);
@@ -1578,7 +1628,9 @@ fn body(
                     }
                 });
                 ui.end_row();
-                ui.label(tr!("Готовые акценты"));
+                }
+                if show[1] {
+                ui.label(marked(ui, pal, tr!("Готовые акценты")));
                 ui.horizontal(|ui| {
                     for (i, (name, on_dark, on_light)) in theme::ACCENTS.iter().enumerate() {
                         let hex = if dark { *on_dark } else { *on_light };
@@ -1606,7 +1658,9 @@ fn body(
                     }
                 });
                 ui.end_row();
-                ui.label(tr!("Цвета по умолчанию"));
+                }
+                if show[2] {
+                ui.label(marked(ui, pal, tr!("Цвета по умолчанию")));
                 let base = Look {
                     dark: look.dark,
                     ..Look::default()
@@ -1636,6 +1690,7 @@ fn body(
                     look.log_light = base.log_light;
                 }
                 ui.end_row();
+                }
             });
 
         heading(
@@ -1653,12 +1708,17 @@ fn body(
         } else {
             &mut look.colors_light
         };
+        let labels: Vec<&str> = PARTS.iter().map(|(_, l)| tr!(*l)).collect();
+        let show = grid_gate(ui, pal, &labels);
         egui::Grid::new("tror_prefs_colors")
             .num_columns(2)
             .spacing([22.0, 7.0])
             .show(ui, |ui| {
                 for (index, (key, label)) in PARTS.iter().enumerate() {
-                    ui.label(tr!(*label));
+                    if !show[index] {
+                        continue;
+                    }
+                    ui.label(marked(ui, pal, tr!(*label)));
                     ui.horizontal(|ui| {
                         let c = *current.part(index);
                         let mut value = [c.r(), c.g(), c.b()];
@@ -1677,7 +1737,7 @@ fn body(
                     ui.end_row();
                 }
             });
-        if !colors.is_empty() && ui.button(tr!("Сбросить все цвета интерфейса")).clicked()
+        if !filtering() && !colors.is_empty() && ui.button(tr!("Сбросить все цвета интерфейса")).clicked()
         {
             colors.clear();
         }
@@ -1697,11 +1757,15 @@ fn body(
         } else {
             (&mut look.syntax_light, &mut look.code_light)
         };
+        let mut labels = vec![tr!("Цветовая схема")];
+        labels.extend(SYNTAX_PARTS.iter().map(|(_, l)| tr!(*l)));
+        let show = grid_gate(ui, pal, &labels);
         egui::Grid::new("tror_prefs_code")
             .num_columns(2)
             .spacing([22.0, 7.0])
             .show(ui, |ui| {
-                ui.label(tr!("Цветовая схема"));
+                if show[0] {
+                ui.label(marked(ui, pal, tr!("Цветовая схема")));
                 ui.horizontal(|ui| {
                     ComboBox::from_id_salt("tror_prefs_scheme")
                         .width(240.0)
@@ -1730,8 +1794,13 @@ fn body(
                     }
                 });
                 ui.end_row();
-                for (key, label) in SYNTAX_PARTS {
-                    ui.label(tr!(label));
+                }
+                for (index, (key, label)) in SYNTAX_PARTS.iter().enumerate() {
+                    if !show[index + 1] {
+                        continue;
+                    }
+                    let key = *key;
+                    ui.label(marked(ui, pal, tr!(*label)));
                     ui.horizontal(|ui| match code.get(key).copied() {
                         Some(mut value) => {
                             if crate::theme::color_field(ui, &format!("code:{key}"), &mut value) {
@@ -1763,67 +1832,60 @@ fn body(
             tr!("Шрифты и размеры"),
             tr!("Подойдёт любой файл TTF или OTF. Для кода лучше моноширинный шрифт."),
         );
+        let labels = [
+            tr!("Шрифт интерфейса"),
+            tr!("Шрифт кода"),
+            tr!("Размер текста интерфейса"),
+            tr!("Размер шрифта кода"),
+            tr!("Межстрочный интервал"),
+            tr!("Масштаб всего окна"),
+            tr!("Скругление углов"),
+        ];
+        let show = grid_gate(ui, pal, &labels);
         egui::Grid::new("tror_prefs_fonts")
             .num_columns(2)
             .spacing([22.0, 10.0])
             .show(ui, |ui| {
-                font_row(ui, pal, tr!("Шрифт интерфейса"), "Inter", &mut look.ui_font);
-                font_row(
-                    ui,
-                    pal,
-                    tr!("Шрифт кода"),
-                    "JetBrains Mono",
-                    &mut look.code_font,
-                );
-                ui.label(tr!("Размер текста интерфейса"));
-                crate::widgets::stepper(
-                    ui,
-                    pal,
-                    "ui_size",
-                    &mut look.ui_size,
-                    (11.0, 18.0),
-                    0.5,
-                    "px",
-                );
-                ui.end_row();
-                ui.label(tr!("Размер шрифта кода"));
-                crate::widgets::stepper(
-                    ui,
-                    pal,
-                    "font_size",
-                    &mut look.font_size,
-                    (9.0, 28.0),
-                    1.0,
-                    "px",
-                );
-                ui.end_row();
-                ui.label(tr!("Межстрочный интервал"));
-                crate::widgets::stepper(
-                    ui,
-                    pal,
-                    "line_spacing",
-                    &mut look.line_spacing,
-                    (1.1, 2.2),
-                    0.05,
-                    "",
-                );
-                ui.end_row();
-                ui.label(tr!("Масштаб всего окна"));
-                let mut zoom = ctx.zoom_factor();
-                if crate::widgets::stepper(ui, pal, "zoom", &mut zoom, (0.7, 2.0), 0.05, "") {
-                    ctx.set_zoom_factor(zoom);
+                if show[0] {
+                    font_row(ui, pal, labels[0], "Inter", &mut look.ui_font);
                 }
-                ui.end_row();
-                ui.label(tr!("Скругление углов"));
-                let mut radius = look.radius as f32;
-                if crate::widgets::stepper(ui, pal, "radius", &mut radius, (0.0, 14.0), 1.0, "px") {
-                    look.radius = radius as u8;
+                if show[1] {
+                    font_row(ui, pal, labels[1], "JetBrains Mono", &mut look.code_font);
                 }
-                ui.end_row();
+                let steps = [
+                    ("ui_size", &mut look.ui_size, (11.0, 18.0), 0.5, "px"),
+                    ("font_size", &mut look.font_size, (9.0, 28.0), 1.0, "px"),
+                    ("line_spacing", &mut look.line_spacing, (1.1, 2.2), 0.05, ""),
+                ];
+                for (index, (id, value, range, step, unit)) in steps.into_iter().enumerate() {
+                    if show[index + 2] {
+                        ui.label(marked(ui, pal, labels[index + 2]));
+                        crate::widgets::stepper(ui, pal, id, value, range, step, unit);
+                        ui.end_row();
+                    }
+                }
+                if show[5] {
+                    ui.label(marked(ui, pal, labels[5]));
+                    let mut zoom = ctx.zoom_factor();
+                    if crate::widgets::stepper(ui, pal, "zoom", &mut zoom, (0.7, 2.0), 0.05, "") {
+                        ctx.set_zoom_factor(zoom);
+                    }
+                    ui.end_row();
+                }
+                if show[6] {
+                    ui.label(marked(ui, pal, labels[6]));
+                    let mut radius = look.radius as f32;
+                    if crate::widgets::stepper(ui, pal, "radius", &mut radius, (0.0, 14.0), 1.0, "px") {
+                        look.radius = radius as u8;
+                    }
+                    ui.end_row();
+                }
             });
     }
     if section == 0 {
         heading(ui, pal, tr!("Оформление целиком"), "");
+        let shown = grid_gate(ui, pal, &[tr!("Экспорт в файл…"), tr!("Импорт из файла…"), tr!("Сбросить всё оформление")]);
+        if shown.contains(&true) {
         ui.horizontal(|ui| {
             if ui.add(Button::new(tr!("Экспорт в файл…"))).clicked()
                 && let Some(path) = crate::system::picker::files()
@@ -1879,67 +1941,8 @@ fn body(
             }
         });
     }
+    }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn colors_parse_from_hex_and_rgb() {
-        assert_eq!(crate::theme::parse_color("#8ea6ff"), Some([0x8e, 0xa6, 0xff]));
-        assert_eq!(crate::theme::parse_color("8EA6FF"), Some([0x8e, 0xa6, 0xff]));
-        assert_eq!(crate::theme::parse_color("#fa0"), Some([0xff, 0xaa, 0x00]));
-        assert_eq!(crate::theme::parse_color("rgb(12, 200,7)"), Some([12, 200, 7]));
-        assert_eq!(crate::theme::parse_color("RGB(1 2 3)"), Some([1, 2, 3]));
-        assert_eq!(crate::theme::parse_color("rgb(1,2)"), None);
-        assert_eq!(crate::theme::parse_color("rgb(1,2,300)"), None);
-        assert_eq!(crate::theme::parse_color("#12"), None);
-        assert_eq!(crate::theme::parse_color("#ggg"), None);
-        assert_eq!(crate::theme::parse_color("#ёёё"), None);
-    }
-
-    #[test]
-    fn overrides_change_palette_and_look_roundtrips() {
-        let mut look = Look::default();
-        let before = look.palette();
-        look.colors_dark.insert("base".into(), [1, 2, 3]);
-        look.colors_dark.insert("accent".into(), [9, 8, 7]);
-        look.colors_light.insert("base".into(), [200, 200, 200]);
-        let after = look.palette();
-        assert_eq!(after.base, Color32::from_rgb(1, 2, 3));
-        assert_eq!(after.accent, Color32::from_rgb(9, 8, 7));
-        assert_eq!(after.text, before.text);
-        look.dark = false;
-        assert_eq!(look.palette().base, Color32::from_rgb(200, 200, 200));
-        let text = serde_json::to_string(&look).unwrap();
-        assert!(serde_json::from_str::<Look>(&text).unwrap() == look);
-    }
-
-    #[test]
-    fn old_flat_settings_are_migrated() {
-        let old = r#"(dark:false,accent:3,font_size:17.0,line_spacing:1.8,wrap:true,remote_panel:true,terminal_panel:false,recent:["/tmp/r.css"],session:["/tmp/a.php","/tmp/b.js"],active:1)"#;
-        let mut settings: Settings = ron::from_str(old).unwrap();
-        settings.migrate();
-        assert!(!settings.look.dark && settings.wrap);
-        assert_eq!(settings.look.accent, 3);
-        assert_eq!(settings.look.font_size, 17.0);
-        assert_eq!(settings.look.line_spacing, 1.8);
-        assert_eq!(settings.recent, [PathBuf::from("/tmp/r.css")]);
-        assert_eq!(settings.open.len(), 2);
-        assert_eq!(settings.open[1], (2, PathBuf::from("/tmp/b.js")));
-
-        settings.look.dark = true;
-        settings.look.colors_dark.insert("base".into(), [1, 2, 3]);
-        settings.look.ui_font = Some(PathBuf::from("/fonts/My.ttf"));
-        let saved = ron::ser::to_string(&settings).unwrap();
-        let mut again: Settings = ron::from_str(&saved).unwrap();
-        again.migrate();
-        assert!(again.look == settings.look);
-        assert_eq!(again.open, settings.open);
-
-        let mut fresh = Settings::default();
-        fresh.migrate();
-        assert!(fresh.look == Look::default());
-    }
-}
+mod tests;

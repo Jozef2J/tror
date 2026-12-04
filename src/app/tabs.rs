@@ -230,50 +230,102 @@ impl TrorApp {
     }
 
     pub(super) fn log_pane(&mut self, ui: &mut Ui, pal: &Palette) {
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
+        use crate::system::trace::Kind;
+        let filter_id = egui::Id::unique("tror_log_filter");
+        let mut mode: u8 = ui.ctx().data(|d| d.get_temp(filter_id)).unwrap_or(0);
+        let errors = self.log.iter().filter(|(_, k)| matches!(k, Kind::Error)).count();
+        let transfers: Vec<_> = self.remotes.iter().filter_map(|r| r.transfer_status()).collect();
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
             ui.add_space(8.0);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.add_space(8.0);
+            ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+            let chips = [
+                (0u8, tr!("Всё").to_owned()),
+                (1, if errors > 0 { tf!("Ошибки · {errors}", "Errors · {errors}") } else { tr!("Ошибки").to_owned() }),
+                (2, if transfers.is_empty() { tr!("Передачи").to_owned() } else { tf!("Передачи · {}", "Transfers · {}", transfers.len()) }),
+                (3, tr!("Обмен с сервером").to_owned()),
+            ];
+            for (id, label) in chips {
+                if crate::widgets::chip(ui, pal, mode == id, None, &label).clicked() {
+                    mode = id;
+                }
+            }
+            let room = ui.available_width();
+            let buttons = |ui: &mut Ui, log: &mut Vec<(String, crate::system::trace::Kind)>| {
                 if ui.add(Button::new(tr!("Очистить"))).clicked() {
-                    self.log.clear();
+                    log.clear();
                 }
                 if ui.add(Button::new(tr!("Копировать всё"))).clicked() {
-                    let text: Vec<&str> = self.log.iter().map(|(t, _)| t.as_str()).collect();
+                    let text: Vec<&str> = log.iter().map(|(t, _)| t.as_str()).collect();
                     ui.ctx().copy_text(text.join("\n"));
                 }
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(tr!("Сырой обмен с сервером: команды и ответы FTP, этапы SSH/SFTP, запросы к базе"))
-                                .small()
-                                .color(pal.faint),
-                        )
-                        .truncate(),
-                    );
+            };
+            if room > 230.0 {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.add_space(8.0);
+                    buttons(ui, &mut self.log);
                 });
-            });
+            } else {
+                buttons(ui, &mut self.log);
+            }
         });
-        ui.add_space(2.0);
+        ui.ctx().data_mut(|d| d.insert_temp(filter_id, mode));
+        ui.add_space(4.0);
+        if mode == 2 && transfers.is_empty() && !self.log.iter().any(|(_, k)| matches!(k, Kind::Transfer)) {
+            ui.horizontal(|ui| {
+                ui.add_space(12.0);
+                ui.label(RichText::new(tr!("Передач пока не было. Здесь будут скачивания и загрузки всех хостов.")).small().color(pal.faint));
+            });
+        }
+        if mode != 1 && mode != 3 && !transfers.is_empty() {
+            for (text, fraction, waiting, failed) in &transfers {
+                ui.horizontal(|ui| {
+                    ui.add_space(12.0);
+                    ui.spinner();
+                    ui.label(RichText::new(text).small());
+                    if let Some(f) = fraction {
+                        ui.add(egui::ProgressBar::new(*f).desired_width(140.0).desired_height(6.0));
+                        ui.label(RichText::new(format!("{}%", (f * 100.0) as u32)).small().color(pal.subtext));
+                    }
+                    if *waiting > 0 {
+                        ui.label(RichText::new(tf!("ещё {waiting}", "{waiting} more")).small().color(pal.faint));
+                    }
+                    if *failed > 0 {
+                        ui.label(RichText::new(tf!("ошибок: {failed}", "failed: {failed}")).small().color(pal.warn));
+                    }
+                });
+            }
+            ui.add_space(4.0);
+        }
         let rect = ui.available_rect_before_wrap();
         ui.painter().rect_filled(rect, 0.0, pal.base);
         let font = FontId::monospace(12.5);
         let [server, client, error, info] = self.settings.log_colors();
         let mut job = egui::text::LayoutJob::default();
-        for (index, (text, kind)) in self.log.iter().enumerate() {
+        let wanted = |kind: &Kind| match mode {
+            1 => matches!(kind, Kind::Error),
+            2 => matches!(kind, Kind::Transfer),
+            3 => matches!(kind, Kind::Server | Kind::Client),
+            _ => true,
+        };
+        let mut first = true;
+        for (text, kind) in self.log.iter().filter(|(_, k)| wanted(k)) {
             let color = match kind {
-                crate::system::trace::Kind::Server => server,
-                crate::system::trace::Kind::Client => client,
-                crate::system::trace::Kind::Error => error,
-                crate::system::trace::Kind::Info => info,
+                Kind::Server => server,
+                Kind::Client => client,
+                Kind::Error => error,
+                Kind::Transfer if text.contains("  ✕ ") => error,
+                Kind::Transfer => pal.text,
+                Kind::Info => info,
             };
+            if !first {
+                job.append("\n", 0.0, egui::TextFormat::simple(font.clone(), color));
+            }
+            first = false;
             let (stamp, body) = text.split_at(text.find("  ").unwrap_or(0));
             job.append("  ", 0.0, egui::TextFormat::simple(font.clone(), pal.faint));
             job.append(stamp, 0.0, egui::TextFormat::simple(font.clone(), pal.faint));
             job.append(body, 0.0, egui::TextFormat::simple(font.clone(), color));
-            if index + 1 < self.log.len() {
-                job.append("\n", 0.0, egui::TextFormat::simple(font.clone(), color));
-            }
         }
         ScrollArea::both()
             .id_salt("tror_log")
@@ -709,109 +761,156 @@ impl TabViewer for TrorApp {
     }
 }
 
-pub(super) struct FindWindow {
-    pub scope: usize,
-    pub files: bool,
-    pub anchor: Option<egui::Rect>,
-    moved: bool,
-    height: f32,
-    rect: Option<egui::Rect>,
-}
-
-impl Default for FindWindow {
-    fn default() -> Self {
-        Self { scope: 0, files: false, anchor: None, moved: false, height: 460.0, rect: None }
-    }
-}
-
 const TABS_SCOPE: usize = usize::MAX;
+const FIND_TITLE: &str = "Поиск — TrorPad";
+const FADED: u8 = 70;
 
 impl TrorApp {
     pub(super) fn find_popup(&mut self, ctx: &egui::Context, pal: &Palette, actions: &mut Vec<Action>) {
         let anchor = self.find.anchor.take();
-        if !self.search.open && !self.find.files {
-            self.find.rect = None;
+        let id = egui::ViewportId::from_hash_of("tror_find_window");
+        let find = &mut self.find;
+        if !self.search.open && !find.files {
+            find.faded = None;
+            find.focused = false;
+            find.on_top = None;
+            find.owned = false;
+            find.content = 0.0;
             return;
         }
-        let screen = ctx.content_rect();
-        let area_rect = anchor.unwrap_or(screen);
-        let width: f32 = if self.find.files { 580.0 } else { 450.0 };
-        let width = width.min(screen.width() - 16.0);
-        let id = egui::Id::unique("tror_find_popup");
-        let mut area = egui::Area::new(id)
-            .order(egui::Order::Foreground)
-            .movable(true)
-            .pivot(egui::Align2::RIGHT_TOP)
-            .constrain_to(screen);
-        if !self.find.moved {
-            area = area.current_pos(area_rect.right_top() + egui::vec2(-12.0, 8.0));
+        let app_focused = ctx.input(|i| i.viewport().focused).unwrap_or(true) || find.focused;
+        if !owner::OWNED && find.on_top != Some(app_focused) {
+            find.on_top = Some(app_focused);
+            let level = if app_focused { egui::WindowLevel::AlwaysOnTop } else { egui::WindowLevel::Normal };
+            ctx.send_viewport_cmd_to(id, ViewportCommand::WindowLevel(level));
         }
-        let layer = egui::LayerId::new(egui::Order::Foreground, id);
-        let inside = ctx
-            .memory(|m| m.focused())
-            .and_then(|f| ctx.read_response(f))
-            .is_some_and(|r| r.layer_id == layer);
-        let hovered = self
-            .find
-            .rect
-            .zip(ctx.pointer_hover_pos())
-            .is_some_and(|(r, p)| r.contains(p));
-        let faded = !inside && !hovered;
-        let shown = area.show(ctx, |ui| {
-            if faded {
-                ui.set_opacity(0.8);
+        let width: f32 = if find.files { 600.0 } else { 540.0 };
+        let results = match find.scope {
+            0 | 1 | TABS_SCOPE => self.find_files.has_hits(),
+            n => self.remotes.get(n - 2).is_some_and(|r| r.has_hits()),
+        };
+        let find = &mut self.find;
+        let height = if find.files && results { find.height } else { find.content.max(48.0) };
+        let root = ctx.input(|i| i.viewport().inner_rect);
+        if !find.moved
+            && let Some(root) = root
+        {
+            let area = anchor.unwrap_or(egui::Rect::from_min_size(egui::Pos2::ZERO, root.size()));
+            let pos = root.min + area.right_top().to_vec2() + egui::vec2(-width - 12.0, 8.0);
+            if find.placed.is_none_or(|p| (p - pos).length() > 1.0) {
+                if find.placed.is_some() {
+                    ctx.send_viewport_cmd_to(id, ViewportCommand::OuterPosition(pos));
+                }
+                find.placed = Some(pos);
             }
-            egui::Frame::new()
-                .fill(pal.mantle)
-                .stroke(egui::Stroke::new(1.0, pal.border))
-                .corner_radius(10.0)
-                .shadow(egui::epaint::Shadow { offset: [0, 4], blur: 16, spread: 0, color: egui::Color32::from_black_alpha(60) })
-                .inner_margin(egui::Margin { left: 6, right: 6, top: 6, bottom: if self.find.files { 12 } else { 6 } })
+        }
+        let mut builder = egui::ViewportBuilder::default()
+            .with_title(tr!(FIND_TITLE))
+            .with_decorations(false)
+            .with_resizable(false)
+            .with_taskbar(false)
+            .with_transparent(!owner::NATIVE_ALPHA)
+            .with_inner_size([width, height])
+            .with_window_level(if owner::OWNED { egui::WindowLevel::Normal } else { egui::WindowLevel::AlwaysOnTop });
+        if let Some(pos) = find.placed {
+            builder = builder.with_position(pos);
+        }
+        let pal = *pal;
+        ctx.show_viewport_immediate(id, builder, |ui, _class| {
+            let ctx = ui.ctx().clone();
+            let focused = ctx.input(|i| i.viewport().focused).unwrap_or(false);
+            self.find.focused = focused;
+            if !self.find.owned {
+                self.find.owned = owner::adopt(tr!(FIND_TITLE));
+            }
+            if std::mem::take(&mut self.find.focus) {
+                self.find.tries = 30;
+            }
+            if self.find.tries > 0 {
+                if focused {
+                    self.find.tries = 0;
+                } else {
+                    self.find.tries -= 1;
+                    ctx.send_viewport_cmd(ViewportCommand::Focus);
+                    ctx.request_repaint_after(std::time::Duration::from_millis(30));
+                }
+            }
+            let faded = !focused;
+            if self.find.faded != Some(faded) && owner::set_alpha(tr!(FIND_TITLE), if faded { FADED } else { 255 }) {
+                self.find.faded = Some(faded);
+            }
+            self.shortcuts(&ctx, actions);
+            let fill = if faded && !owner::NATIVE_ALPHA { pal.mantle.gamma_multiply(FADED as f32 / 255.0) } else { pal.mantle };
+            CentralPanel::default()
+                .frame(
+                    Frame::new()
+                        .fill(fill)
+                        .stroke(Stroke::new(1.0, pal.border))
+                        .inner_margin(Margin { left: 8, right: 8, top: 8, bottom: if self.find.files { 12 } else { 8 } }),
+                )
                 .show(ui, |ui| {
-                    ui.set_width(width - 14.0);
-                    if self.find.files {
-                        let limit = (screen.height() - 60.0).max(240.0);
-                        self.find.height = self.find.height.clamp(240.0, limit);
-                        ui.set_max_height(self.find.height);
-                        self.files_search(ui, pal, actions);
-                    } else {
-                        let range = self.docs.get(self.active).map(|d| d.selection());
-                        match self.search.bar(ui, pal, range.map(|r| (r.start, r.end))) {
-                            crate::text::search::BarOut::Keep => {}
-                            crate::text::search::BarOut::Close => actions.push(Action::CloseSearch),
-                            crate::text::search::BarOut::Files => actions.push(Action::FindFiles),
+                    if faded && !owner::NATIVE_ALPHA {
+                        ui.set_opacity(0.45);
+                    }
+                    let drag = ui.interact(ui.max_rect(), ui.scope_id().with("tror_find_drag"), Sense::click_and_drag());
+                    if drag.drag_started() {
+                        ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+                        self.find.moved = true;
+                    }
+                    if drag.double_clicked() {
+                        self.find.moved = false;
+                        self.find.placed = Some(egui::pos2(f32::MAX, f32::MAX));
+                    }
+                    let content = ui
+                        .scope(|ui| {
+                            if self.find.files {
+                                self.files_search(ui, &pal, actions);
+                            } else {
+                                let range = self.docs.get(self.active).map(|d| d.selection());
+                                match self.search.bar(ui, &pal, range.map(|r| (r.start, r.end))) {
+                                    crate::text::search::BarOut::Keep => {}
+                                    crate::text::search::BarOut::Close => actions.push(Action::CloseSearch),
+                                    crate::text::search::BarOut::Files => actions.push(Action::FindFiles),
+                                }
+                            }
+                        })
+                        .response
+                        .rect;
+                    if !self.find.files || !results {
+                        let used = (content.height() + if self.find.files { 20.0 } else { 16.0 }).round();
+                        if (used - self.find.content).abs() > 0.5 {
+                            self.find.content = used;
+                            ctx.request_repaint_of(egui::ViewportId::ROOT);
+                        }
+                    }
+                    if self.find.files && results {
+                        let rect = ui.max_rect();
+                        let grip = egui::Rect::from_center_size(egui::pos2(rect.center().x, rect.bottom() + 6.0), egui::vec2(rect.width(), 10.0));
+                        let handle = ui.interact(grip, ui.scope_id().with("tror_find_grip"), Sense::drag());
+                        let color = if handle.hovered() || handle.dragged() { pal.subtext } else { pal.border };
+                        ui.painter().with_clip_rect(ctx.content_rect()).line_segment(
+                            [egui::pos2(grip.center().x - 20.0, grip.center().y), egui::pos2(grip.center().x + 20.0, grip.center().y)],
+                            Stroke::new(3.0, color),
+                        );
+                        if handle.hovered() || handle.dragged() {
+                            ctx.set_cursor_icon(egui::CursorIcon::ResizeVertical);
+                        }
+                        if handle.dragged() {
+                            let next = (self.find.height + handle.drag_delta().y).clamp(240.0, 1400.0);
+                            if (next - self.find.height).abs() > 0.5 {
+                                self.find.height = next;
+                                ctx.send_viewport_cmd(ViewportCommand::InnerSize(egui::vec2(600.0, next)));
+                            }
                         }
                     }
                 });
+            if ctx.input(|i| i.viewport().close_requested()) {
+                actions.push(Action::CloseSearch);
+            }
+            if ctx.input(|i| !i.events.is_empty()) {
+                ctx.request_repaint_of(egui::ViewportId::ROOT);
+            }
         });
-        let rect = shown.response.rect;
-        self.find.rect = Some(rect);
-        if shown.response.drag_started() {
-            self.find.moved = true;
-        }
-        if shown.response.double_clicked() {
-            self.find.moved = false;
-        }
-        if self.find.files {
-            let grip = egui::Rect::from_center_size(egui::pos2(rect.center().x, rect.bottom() - 3.0), egui::vec2(rect.width() - 40.0, 8.0));
-            let handle = ctx.layer_painter(layer);
-            let drag = egui::Area::new(id.with("grip"))
-                .order(egui::Order::Foreground)
-                .fixed_pos(grip.min)
-                .show(ctx, |ui| ui.allocate_response(grip.size(), Sense::drag()))
-                .inner;
-            let color = if drag.hovered() || drag.dragged() { pal.subtext } else { pal.border };
-            handle.line_segment(
-                [egui::pos2(grip.center().x - 20.0, grip.center().y), egui::pos2(grip.center().x + 20.0, grip.center().y)],
-                egui::Stroke::new(3.0, color),
-            );
-            if drag.hovered() || drag.dragged() {
-                ctx.set_cursor_icon(egui::CursorIcon::ResizeVertical);
-            }
-            if drag.dragged() {
-                self.find.height += drag.drag_delta().y;
-            }
-        }
     }
 
     pub(super) fn find_mode(&mut self, files: bool) {

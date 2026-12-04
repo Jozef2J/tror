@@ -64,6 +64,10 @@ impl RemotePanel {
         Some(remote::search(profile, known, params, wake))
     }
 
+    pub fn has_hits(&self) -> bool {
+        !self.hits.is_empty() || self.search_job.is_some()
+    }
+
     pub fn seed_search(&mut self, text: &str) {
         if self.search_query.is_empty() && self.search_job.is_none() {
             self.search_query = text.to_owned();

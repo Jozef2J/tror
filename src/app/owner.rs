@@ -189,3 +189,74 @@ mod imp {
 
 pub(crate) use imp::adopt;
 pub(crate) use imp::{cursor, remember_main};
+
+pub(crate) const OWNED: bool = cfg!(windows);
+
+pub(crate) const NATIVE_ALPHA: bool = cfg!(any(windows, target_os = "macos"));
+
+#[cfg(windows)]
+pub(crate) fn set_alpha(title: &str, alpha: u8) -> bool {
+    use windows_sys::Win32::Foundation::{HWND, LPARAM};
+    use windows_sys::Win32::System::Threading::GetCurrentProcessId;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GWL_EXSTYLE, GetWindowLongPtrW, GetWindowTextW, GetWindowThreadProcessId,
+        LWA_ALPHA, SetLayeredWindowAttributes, SetWindowLongPtrW, WS_EX_LAYERED,
+    };
+    struct Search {
+        title: Vec<u16>,
+        pid: u32,
+        found: HWND,
+    }
+    unsafe extern "system" fn each(hwnd: HWND, data: LPARAM) -> i32 {
+        let search = unsafe { &mut *(data as *mut Search) };
+        let mut pid = 0;
+        unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+        if pid != search.pid {
+            return 1;
+        }
+        let mut buf = [0u16; 128];
+        let len = unsafe { GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32) };
+        if len > 0 && buf[..len as usize] == search.title[..] {
+            search.found = hwnd;
+            return 0;
+        }
+        1
+    }
+    let mut search = Search {
+        title: title.encode_utf16().collect(),
+        pid: unsafe { GetCurrentProcessId() },
+        found: std::ptr::null_mut(),
+    };
+    unsafe { EnumWindows(Some(each), &mut search as *mut Search as LPARAM) };
+    if search.found.is_null() {
+        return false;
+    }
+    unsafe {
+        let style = GetWindowLongPtrW(search.found, GWL_EXSTYLE);
+        SetWindowLongPtrW(search.found, GWL_EXSTYLE, style | WS_EX_LAYERED as isize);
+        SetLayeredWindowAttributes(search.found, 0, alpha, LWA_ALPHA) != 0
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn set_alpha(title: &str, alpha: u8) -> bool {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::NSApplication;
+    let Some(mtm) = MainThreadMarker::new() else {
+        return false;
+    };
+    let app = NSApplication::sharedApplication(mtm);
+    let mut found = false;
+    for window in app.windows().iter() {
+        if window.title().to_string() == title {
+            window.setAlphaValue(alpha as f64 / 255.0);
+            found = true;
+        }
+    }
+    found
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+pub(crate) fn set_alpha(_title: &str, _alpha: u8) -> bool {
+    true
+}

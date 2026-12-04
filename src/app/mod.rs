@@ -306,7 +306,7 @@ pub struct TrorApp {
     update: Updater,
     macros: editor::Macro,
     macro_dialog: Option<MacroDialog>,
-    find: tabs::FindWindow,
+    find: FindWindow,
     floats: Floats,
     manager: Option<plugins::Manager>,
     plugin_active: Option<u64>,
@@ -589,5 +589,41 @@ impl TrorApp {
             || self.console.modal_open()
             || self.project.modal_open()
             || self.db.modal_open()
+    }
+}
+
+struct FindWindow {
+    pub scope: usize,
+    pub files: bool,
+    pub anchor: Option<egui::Rect>,
+    pub focus: bool,
+    moved: bool,
+    height: f32,
+    content: f32,
+    placed: Option<egui::Pos2>,
+    faded: Option<bool>,
+    focused: bool,
+    on_top: Option<bool>,
+    owned: bool,
+    tries: u8,
+}
+
+impl Default for FindWindow {
+    fn default() -> Self {
+        Self {
+            scope: 0,
+            files: false,
+            anchor: None,
+            focus: false,
+            moved: false,
+            height: 460.0,
+            content: 0.0,
+            placed: None,
+            faded: None,
+            focused: false,
+            on_top: None,
+            owned: false,
+            tries: 0,
+        }
     }
 }

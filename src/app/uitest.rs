@@ -456,8 +456,9 @@ fn ui_log_selection_survives_wheel_scroll() {
         .map(|i| (format!("10:00:00  line {i:03}"), crate::system::trace::Kind::Info))
         .collect();
     harness.run_steps(3);
-    let top = harness.get_by_label_contains("Сырой обмен").rect();
-    let start = egui::pos2(top.left() + 40.0, top.bottom() + 60.0);
+    let top = harness.get_by_label_contains("Обмен с сервером").rect();
+    let left = harness.get_by_label_contains("line 399").rect().left();
+    let start = egui::pos2(left + 40.0, top.bottom() + 60.0);
     let pointer = |harness: &mut Harness<'_, TrorApp>, pos: egui::Pos2, pressed: Option<bool>| {
         harness.event(egui::Event::PointerMoved(pos));
         if let Some(pressed) = pressed {
