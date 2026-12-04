@@ -102,6 +102,20 @@ thread_local! {
     static LISTING: std::cell::Cell<Listing> = const { std::cell::Cell::new(Listing { hide_dotfiles: false, shift: 0, list_all: false, mlsd: None }) };
 }
 
+fn mlsd_entry(line: &str) -> Result<suppaftp::list::File, suppaftp::list::ParseError> {
+    let facts = line.find("; ").map_or(line, |end| &line[..end]);
+    let lower = facts.to_ascii_lowercase();
+    let Some(start) = lower.find("type=os.unix=") else {
+        return suppaftp::list::ListParser::parse_mlsd(line);
+    };
+    let kind = &lower[start + "type=os.unix=".len()..];
+    if !(kind.starts_with("symlink") || kind.starts_with("slink")) {
+        return Err(suppaftp::list::ParseError::SyntaxError);
+    }
+    let end = line[start..].find(';').map_or(facts.len(), |i| start + i);
+    suppaftp::list::ListParser::parse_mlsd(&format!("{}type=link{}", &line[..start], &line[end..]))
+}
+
 fn listing_for(profile: &Profile) {
     let ftp = profile.protocol != Protocol::Sftp;
     LISTING.set(Listing {
@@ -282,13 +296,12 @@ impl Backend {
                                 trace::client("[FTP] MLSD");
                             }
                             opts.mlsd = Some(true);
-                            files = Some(
-                                lines
-                                    .iter()
-                                    .filter_map(|l| suppaftp::list::ListParser::parse_mlsd(l).ok())
-                                    .filter(|f| f.name() != "." && f.name() != "..")
-                                    .collect::<Vec<_>>(),
-                            );
+                            let parsed: Result<Vec<_>, &String> =
+                                lines.iter().map(|l| mlsd_entry(l).map_err(|_| l)).collect();
+                            match parsed {
+                                Ok(parsed) => files = Some(parsed),
+                                Err(line) => trace::line(format!("[FTP] MLSD line not understood, using LIST: {line}"), false),
+                            }
                         }
                         Err(suppaftp::FtpError::UnexpectedResponse(r)) if opts.mlsd.is_none() && matches!(r.status.code(), 500..=504) => {
                             trace::client("[FTP] MLSD not supported, using LIST");
@@ -308,13 +321,23 @@ impl Backend {
                             None => ftp.list(Some(path)).map_err(|e| e.to_string())?,
                         }
                             .iter()
-                            .filter_map(|line| line.parse::<suppaftp::list::File>().ok())
+                            .filter_map(|line| {
+                                let file = line.parse::<suppaftp::list::File>().ok();
+                                if file.is_none() && !line.starts_with("total ") {
+                                    trace::line(format!("[FTP] LIST line not understood: {line}"), false);
+                                }
+                                file
+                            })
                             .collect()
                     }
                 };
-                files.into_iter().map(|f| Entry {
+                let link_dirs: Vec<bool> = files
+                    .iter()
+                    .map(|f| f.is_symlink() && ftp.cwd(crate::remote::join(path, f.name())).is_ok())
+                    .collect();
+                files.into_iter().zip(link_dirs).map(|(f, link_dir)| Entry {
                     name: f.name().to_owned(),
-                    is_dir: f.is_directory(),
+                    is_dir: f.is_directory() || link_dir,
                     link: f.is_symlink(),
                     size: f.size() as u64,
                     mtime: f
@@ -760,5 +783,40 @@ mod tests {
         active.tune.no_mlsd = true;
         assert_eq!(names(&active), all);
         assert!(!names(&ftp(2122)).contains(&"Привет.txt".to_owned()));
+    }
+
+    #[test]
+    fn mlsd_symlinks_are_kept() {
+        let link = mlsd_entry("modify=20261204131003;perm=adfrw;size=16;type=OS.unix=symlink;UNIX.mode=0777; shop").unwrap();
+        assert_eq!(link.name(), "shop");
+        assert!(link.is_symlink());
+        let slink = mlsd_entry("type=OS.unix=slink:/var/www/site;size=10; site; v2").unwrap();
+        assert_eq!(slink.name(), "site; v2");
+        assert!(slink.is_symlink());
+        assert!(mlsd_entry("type=OS.unix=chr-13/29; tty").is_err());
+        assert_eq!(mlsd_entry("type=dir;modify=20201019151930; type=OS.unix=x").unwrap().name(), "type=OS.unix=x");
+    }
+
+    #[test]
+    #[ignore]
+    fn live_proftpd_shows_symlinked_folders() {
+        let port = std::env::var("TROR_PROFTPD_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(2123);
+        let profile = Profile {
+            user: "sftpu".into(),
+            password: "pw".into(),
+            ..ftp(port)
+        };
+        let (mut backend, _) = connect_ftp(&profile).unwrap();
+        let entries = backend.list("/ftpsite/www").unwrap();
+        let shop = entries.iter().find(|e| e.name == "shop2").unwrap();
+        assert!(shop.link && shop.is_dir);
+        assert!(entries.iter().any(|e| e.name == "test-data" && e.is_dir && !e.link));
+        assert!(backend.list("/ftpsite/www/shop2").unwrap().iter().any(|e| e.name == "index.php"));
+        let mut old = profile.clone();
+        old.tune.no_mlsd = true;
+        let (mut backend, _) = connect_ftp(&old).unwrap();
+        let entries = backend.list("/ftpsite/www").unwrap();
+        assert!(entries.iter().any(|e| e.name == "shop2" && e.is_dir));
+        assert!(entries.iter().any(|e| e.name == "link.php" && !e.is_dir));
     }
 }
