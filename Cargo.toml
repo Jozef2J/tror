@@ -46,6 +46,7 @@ sha1 = "0.11"
 argon2 = { version = "0.6", default-features = false, features = ["alloc"] }
 portable-pty = "0.9"
 trash = "5"
+tror-ui = { path = "crates/tror-ui" }
 
 [profile.release]
 opt-level = 3
