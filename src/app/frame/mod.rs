@@ -14,6 +14,10 @@ impl eframe::App for TrorApp {
         }
     }
 
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.poll_instance(ctx);
+    }
+
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         crate::system::picker::adopt(frame);
         let started = std::time::Instant::now();
@@ -21,7 +25,6 @@ impl eframe::App for TrorApp {
         self.apply_look(&ctx);
         let pal = self.palette();
         let mut actions = Vec::new();
-        self.poll_instance(&ctx);
         let scale = ctx.input(|i| i.viewport().native_pixels_per_point.unwrap_or(0.0));
         if scale != self.scale {
             if self.scale > 0.0 {
