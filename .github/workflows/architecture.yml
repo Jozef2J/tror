@@ -3,9 +3,9 @@ name: architecture
 on:
   push:
     branches: [main]
-    paths: ["src/**", "sdk/**", "Cargo.toml", "Cargo.lock", ".deslop-please.allow", ".github/workflows/architecture.yml"]
+    paths: ["src/**", "crates/**", "sdk/**", "Cargo.toml", "Cargo.lock", ".deslop-please.allow", ".github/workflows/architecture.yml"]
   pull_request:
-    paths: ["src/**", "sdk/**", "Cargo.toml", "Cargo.lock", ".deslop-please.allow"]
+    paths: ["src/**", "crates/**", "sdk/**", "Cargo.toml", "Cargo.lock", ".deslop-please.allow"]
   workflow_dispatch:
 
 permissions:

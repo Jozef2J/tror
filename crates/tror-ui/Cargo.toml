@@ -1,0 +1,12 @@
+[package]
+name = "tror-ui"
+version = "0.1.0"
+description = "Theme and language shared by the programs of the Tror ecosystem"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+egui = "0.37"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Globalization"] }

@@ -5314,6 +5314,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "tror-ui"
+version = "0.1.0"
+dependencies = [
+ "egui",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "trorpad"
 version = "0.50.3"
 dependencies = [
@@ -5361,6 +5369,7 @@ dependencies = [
  "suppaftp",
  "syntect",
  "trash",
+ "tror-ui",
  "two-face",
  "ureq",
  "vt100",
