@@ -444,6 +444,24 @@ pub(super) fn connect(ui: &mut Ui, pal: &Palette, key: u64, node: &Value, out: &
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.spacing_mut().item_spacing.y = 10.0;
+                    if node["back"].as_bool().unwrap_or(false) {
+                        let hint = text(node, "back_hint");
+                        let pressed = ui
+                            .horizontal(|ui| {
+                                let pressed = back(ui, pal, &hint);
+                                let label = ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&hint).size(12.0).color(pal.subtext),
+                                    )
+                                    .sense(Sense::click()),
+                                );
+                                pressed || label.clicked()
+                            })
+                            .inner;
+                        if pressed {
+                            out.push(("back".into(), Value::Null));
+                        }
+                    }
                     crate::widgets::title(ui, pal, text(node, "title"));
                     let forges = list(node, "forges");
                     let current = node["forge"].as_u64().unwrap_or(0) as usize;
@@ -1254,10 +1272,17 @@ mod tests {
             "help": [{"text": "1. Откройте ", "link": "страницу", "url": "https://github.com", "after": "."},
                      {"rights": [["Contents", "чтение и запись", true], ["Metadata", "чтение", false]]}],
             "local_title": "Уже есть копия?", "local_button": "Открыть папку с репозиторием",
-            "footer": "Git на компьютере: найден"
+            "footer": "Git на компьютере: найден", "back": true, "back_hint": "К списку репозиториев"
         });
         let mut harness = render(300.0, spec, connect);
         harness.get_by_label("Contents");
+        harness
+            .get_all_by_label("К списку репозиториев")
+            .last()
+            .unwrap()
+            .click();
+        harness.run_steps(2);
+        assert!(harness.state().iter().any(|(id, _)| id == "back"));
         harness.get_by_label("GitLab").click();
         harness.run_steps(2);
         assert!(

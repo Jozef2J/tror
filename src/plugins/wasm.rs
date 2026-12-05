@@ -13,7 +13,7 @@ use wasmi::{
 const FUEL: u64 = 4_000_000_000;
 #[cfg(test)]
 const FUEL: u64 = 2_000_000;
-const API: u32 = 6;
+const API: u32 = 7;
 const MEMORY: usize = 512 << 20;
 #[cfg(test)]
 const FUEL_PROBE: u64 = 300_000_000;
@@ -368,12 +368,7 @@ impl Host {
                 .to_owned()
         };
         let key = field("secret");
-        if !self
-            .manifest
-            .settings
-            .iter()
-            .any(|d| d.key == key && d.kind == "secret")
-        {
+        if !secret_key(&self.manifest, &key) {
             return Err(tf!(
                 "секрет «{key}» не описан в plugin.json",
                 "secret \"{key}\" is not described in plugin.json"
@@ -406,12 +401,7 @@ impl Host {
                 return out;
             };
             let key = &after[..end];
-            if self
-                .manifest
-                .settings
-                .iter()
-                .any(|d| d.key == key && d.kind == "secret")
-            {
+            if secret_key(&self.manifest, key) {
                 out.push_str(&secret_get(&self.dir, &self.manifest.id, key).unwrap_or_default());
             } else {
                 out.push_str(&rest[start..start + 8 + end + 1]);
@@ -438,6 +428,20 @@ pub fn forget_grant(dir: &Path, domain: &str) {
     {
         let _ = std::fs::write(path, text);
     }
+}
+
+fn secret_key(manifest: &Manifest, key: &str) -> bool {
+    let (base, name) = key.split_once(':').unwrap_or((key, "x"));
+    let named = !name.is_empty()
+        && name.len() <= 40
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+    named
+        && manifest
+            .settings
+            .iter()
+            .any(|d| d.key == base && d.kind == "secret")
 }
 
 fn secret_account(id: &str, key: &str) -> String {
@@ -642,17 +646,9 @@ fn request(host: &mut Host, method: &str, params: &Value) -> Result<Value, Strin
             host.effects.push(Effect::Peek(params.clone()));
             Ok(Value::Null)
         }
-        "setting"
-            if host
-                .manifest
-                .settings
-                .iter()
-                .any(|d| d.key == s("key") && d.kind == "secret") =>
-        {
-            Ok(json!(
-                secret_get(&host.dir, &host.manifest.id, &s("key")).is_some_and(|v| !v.is_empty())
-            ))
-        }
+        "setting" if secret_key(&host.manifest, &s("key")) => Ok(json!(
+            secret_get(&host.dir, &host.manifest.id, &s("key")).is_some_and(|v| !v.is_empty())
+        )),
         "setting" => settings_of(&host.dir, &host.manifest)
             .get(&s("key"))
             .cloned()
@@ -777,12 +773,7 @@ fn request(host: &mut Host, method: &str, params: &Value) -> Result<Value, Strin
         }
         "secret_clear" => {
             let key = s("key");
-            if !host
-                .manifest
-                .settings
-                .iter()
-                .any(|d| d.key == key && d.kind == "secret")
-            {
+            if !secret_key(&host.manifest, &key) {
                 return Err(tf!(
                     "секрет «{key}» не описан в plugin.json",
                     "secret \"{key}\" is not described in plugin.json"
@@ -1340,12 +1331,7 @@ impl Worker {
     }
 
     pub fn save_secret(&self, key: &str, value: &str) -> Result<(), String> {
-        if !self
-            .manifest
-            .settings
-            .iter()
-            .any(|d| d.key == key && d.kind == "secret")
-        {
+        if !secret_key(&self.manifest, key) {
             return Err(tf!(
                 "секрет «{key}» не описан в plugin.json",
                 "secret \"{key}\" is not described in plugin.json"
@@ -1436,6 +1422,39 @@ pub(super) fn load_enabled(dir: &Path, off: &[String]) -> (Vec<Loaded>, Vec<Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn named_secret_slots_follow_declared_secrets() {
+        let manifest: Manifest = serde_json::from_value(json!({
+            "id": "git", "name": "Git", "version": "1.0.0",
+            "settings": [
+                {"key": "github_token", "title": "Token", "type": "secret"},
+                {"key": "gutter", "title": "Marks", "type": "bool"}
+            ]
+        }))
+        .unwrap();
+        for good in [
+            "github_token",
+            "github_token:Jozef2J",
+            "github_token:work.org_2-x",
+        ] {
+            assert!(secret_key(&manifest, good), "{good}");
+        }
+        for bad in [
+            "github_token:",
+            "github_token:a b",
+            "github_token:a/b",
+            "gutter",
+            "gutter:x",
+            "other:x",
+        ] {
+            assert!(!secret_key(&manifest, bad), "{bad}");
+        }
+        assert!(!secret_key(
+            &manifest,
+            &format!("github_token:{}", "a".repeat(41))
+        ));
+    }
 
     const ECHO: &str = r#"
 (module

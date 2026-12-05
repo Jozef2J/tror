@@ -300,6 +300,26 @@ impl TrorApp {
                                             if crate::widgets::icon_hint(ui, pal, Icon::History, hint).clicked() {
                                                 manager.log = if shown { None } else { Some(m.name.clone()) };
                                             }
+                                            let newer = match &manager.catalog {
+                                                Some(Ok(list)) => list.iter().find(|e| e.id == m.id && !e.revoked && e.newer_than(&m.version)),
+                                                _ => None,
+                                            };
+                                            if let Some(entry) = newer {
+                                                ui.add_space(6.0);
+                                                let busy = manager.downloading.as_ref().is_some_and(|(id, _)| *id == m.id);
+                                                let asking = manager.install.as_ref().is_some_and(|(_, w)| w.id == m.id);
+                                                let label = if busy {
+                                                    tr!("Скачивание…").to_owned()
+                                                } else if asking {
+                                                    tr!("Ждёт подтверждения").to_owned()
+                                                } else {
+                                                    tf!("Обновить до {}", "Update to {}", entry.version)
+                                                };
+                                                let free = manager.downloading.is_none() && manager.install.is_none();
+                                                if ui.add_enabled(free, crate::widgets::primary(&label, pal)).clicked() {
+                                                    manager.downloading = Some((entry.id.clone(), entry.download()));
+                                                }
+                                            }
                                         });
                                     });
                                     let status = match (enabled, worker) {
