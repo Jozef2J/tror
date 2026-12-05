@@ -466,6 +466,7 @@ pub const EN: &[(&str, &str)] = &[
     ("Пробелов в отступе", "Spaces per indent"),
     ("Проверить обновления", "Check for updates"),
     ("Справка", "Help"),
+    ("Инструкция", "Guide"),
     ("токен передаётся только командам push, pull и fetch", "the token is passed only to push, pull and fetch"),
     ("Папка плагина", "Plugin folder"),
     ("Изменить", "Edit"),

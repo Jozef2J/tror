@@ -24,6 +24,8 @@ pub struct Entry {
     #[serde(default)]
     author: String,
     #[serde(default)]
+    homepage: String,
+    #[serde(default)]
     pub reviewed: bool,
     #[serde(default)]
     pub revoked: bool,
@@ -53,6 +55,16 @@ impl Entry {
         } else {
             &self.description_ru
         }
+    }
+
+    pub fn open_guide(&self) {
+        if self.homepage.starts_with("https://") {
+            let _ = crate::text::preview::open_url(&self.homepage);
+        }
+    }
+
+    pub fn has_guide(&self) -> bool {
+        self.homepage.starts_with("https://")
     }
 
     pub fn newer_than(&self, installed: &str) -> bool {

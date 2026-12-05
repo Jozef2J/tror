@@ -341,6 +341,12 @@ impl TrorApp {
                                     if !m.domains.is_empty() {
                                         ui.label(RichText::new(tf!("Адреса из описания: {}", "Declared addresses: {}", m.domains.join(", "))).small().color(pal.subtext));
                                     }
+                                    if let Some(Ok(list)) = &manager.catalog
+                                        && let Some(entry) = list.iter().find(|e| e.id == m.id && e.has_guide())
+                                        && ui.link(RichText::new(tr!("Инструкция")).small().color(pal.accent)).clicked()
+                                    {
+                                        entry.open_guide();
+                                    }
                                     let grants = crate::plugins::wasm::grants(folder);
                                     if !grants.is_empty() {
                                         ui.horizontal_wrapped(|ui| {
@@ -548,6 +554,9 @@ fn catalog_view(
                     }
                     if !entry.description().is_empty() {
                         ui.label(RichText::new(entry.description()).color(pal.subtext));
+                    }
+                    if entry.has_guide() && ui.link(RichText::new(tr!("Инструкция")).small().color(pal.accent)).clicked() {
+                        entry.open_guide();
                     }
                     if !entry.permissions().is_empty() {
                         let names: Vec<&str> = entry.permissions().iter().map(|p| permission(p)).collect();
