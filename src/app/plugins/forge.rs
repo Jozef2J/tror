@@ -119,7 +119,13 @@ fn menu_button(ui: &mut Ui, pal: &Palette, items: &[Value], out: &mut Out) {
         .show(|ui| {
             ui.set_min_width(200.0);
             for item in items {
-                if ui.button(text(item, "label")).clicked() {
+                let danger = item["danger"].as_bool().unwrap_or(false);
+                if item["separator"].as_bool().unwrap_or(false) {
+                    ui.separator();
+                }
+                let label = RichText::new(text(item, "label"));
+                let label = if danger { label.color(DANGER) } else { label };
+                if ui.button(label).clicked() {
                     out.push(("menu".into(), json!({"id": text(item, "id")})));
                 }
             }
@@ -463,6 +469,23 @@ pub(super) fn connect(ui: &mut Ui, pal: &Palette, key: u64, node: &Value, out: &
                         }
                     }
                     crate::widgets::title(ui, pal, text(node, "title"));
+                    let saved = list(node, "saved");
+                    if !saved.is_empty() {
+                        ui.label(
+                            RichText::new(text(node, "saved_title"))
+                                .size(12.0)
+                                .color(pal.subtext),
+                        );
+                        for item in &saved {
+                            saved_row(ui, pal, node, item, out);
+                        }
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(text(node, "new_title"))
+                                .size(12.0)
+                                .color(pal.subtext),
+                        );
+                    }
                     let forges = list(node, "forges");
                     let current = node["forge"].as_u64().unwrap_or(0) as usize;
                     if forges.len() > 1 {
@@ -575,6 +598,43 @@ pub(super) fn connect(ui: &mut Ui, pal: &Palette, key: u64, node: &Value, out: &
                         wrapped(ui, &footer, 11.5, pal.faint);
                     }
                 });
+        });
+}
+
+fn saved_row(ui: &mut Ui, pal: &Palette, node: &Value, item: &Value, out: &mut Out) {
+    let id = text(item, "id");
+    egui::Frame::new()
+        .stroke(Stroke::new(1.0, pal.border))
+        .corner_radius(8.0)
+        .inner_margin(egui::Margin::symmetric(10, 6))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                let label = text(node, "saved_button");
+                let button_w = ui
+                    .painter()
+                    .layout_no_wrap(label.clone(), FontId::proportional(13.0), pal.text)
+                    .size()
+                    .x
+                    + 60.0;
+                let room = (ui.available_width() - button_w).max(40.0);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    line(ui, &text(item, "label"), 13.0, pal.text, room);
+                    line(ui, &text(item, "note"), 11.5, pal.subtext, room);
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    if crate::widgets::icon_hint(ui, pal, Icon::Trash, &text(node, "remove_hint"))
+                        .clicked()
+                    {
+                        out.push(("saved_remove".into(), json!({"id": id})));
+                    }
+                    if button(ui, pal, &label, false) {
+                        out.push(("saved_connect".into(), json!({"id": id})));
+                    }
+                });
+            });
         });
 }
 
@@ -1272,7 +1332,10 @@ mod tests {
             "help": [{"text": "1. Откройте ", "link": "страницу", "url": "https://github.com", "after": "."},
                      {"rights": [["Contents", "чтение и запись", true], ["Metadata", "чтение", false]]}],
             "local_title": "Уже есть копия?", "local_button": "Открыть папку с репозиторием",
-            "footer": "Git на компьютере: найден", "back": true, "back_hint": "К списку репозиториев"
+            "footer": "Git на компьютере: найден", "back": true, "back_hint": "К списку репозиториев",
+            "saved_title": "Сохранённые подключения", "new_title": "Или новый токен",
+            "saved_button": "Войти", "remove_hint": "Удалить токен",
+            "saved": [{"id": "github_token:2", "label": "Jozef2J", "note": "GitHub"}]
         });
         let mut harness = render(300.0, spec, connect);
         harness.get_by_label("Contents");
@@ -1283,6 +1346,22 @@ mod tests {
             .click();
         harness.run_steps(2);
         assert!(harness.state().iter().any(|(id, _)| id == "back"));
+        harness.get_by_label("Войти").click();
+        harness.run_steps(2);
+        assert!(
+            harness
+                .state()
+                .iter()
+                .any(|(id, v)| id == "saved_connect" && v["id"] == "github_token:2")
+        );
+        harness.get_by_label("Удалить токен").click();
+        harness.run_steps(2);
+        assert!(
+            harness
+                .state()
+                .iter()
+                .any(|(id, v)| id == "saved_remove" && v["id"] == "github_token:2")
+        );
         harness.get_by_label("GitLab").click();
         harness.run_steps(2);
         assert!(

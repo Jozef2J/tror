@@ -1541,13 +1541,14 @@ pub fn dialog_button(ui: &mut Ui, pal: &Palette, text: &str, primary: bool) -> b
 
 pub fn window_header(ui: &mut Ui, pal: &Palette, title: &str, closable: bool) -> bool {
     let mut close = false;
-    ui.horizontal(|ui| {
-        self::title(ui, pal, title);
+    let width = ui.available_width();
+    ui.allocate_ui_with_layout(egui::vec2(width, 0.0), Layout::right_to_left(Align::Min), |ui| {
         if closable {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                close = icon_button(ui, pal, Icon::Close).clicked();
-            });
+            close = icon_button(ui, pal, Icon::Close).clicked();
         }
+        ui.with_layout(Layout::left_to_right(Align::Min), |ui| {
+            ui.add(egui::Label::new(RichText::new(title).size(TITLE).color(pal.text)).wrap());
+        });
     });
     ui.add_space(4.0);
     close
