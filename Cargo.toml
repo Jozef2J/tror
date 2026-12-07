@@ -13,7 +13,7 @@ keyring-core = "1.0.1"
 base64 = "0.23.1"
 chardetng = "1.0.0"
 chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
-eframe = { version = "0.37", default-features = false, features = ["clipboard", "default_fonts", "glow", "persistence", "wayland", "x11"] }
+eframe = { version = "0.38", default-features = false, features = ["clipboard", "default_fonts", "glow", "persistence", "wayland", "x11"] }
 egui_stack = { version = "0.25.8", features = ["serde"] }
 encoding_rs = "0.8.44"
 flate2 = "1.1.11"
