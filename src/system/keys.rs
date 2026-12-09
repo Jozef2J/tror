@@ -106,7 +106,7 @@ pub fn keys_section(ui: &mut Ui, pal: &Palette, keys: KeysEdit, note: &mut Optio
         });
 }
 
-pub const COMMANDS: [(&str, &str, &str, bool); 49] = [
+pub const COMMANDS: [(&str, &str, &str, bool); 50] = [
     ("new", "Новый файл", "Ctrl+N", true),
     ("open", "Открыть файл", "Ctrl+O", true),
     ("open_folder", "Открыть папку", "Ctrl+Shift+O", true),
@@ -157,6 +157,7 @@ pub const COMMANDS: [(&str, &str, &str, bool); 49] = [
     ("log", "Журнал", "", false),
     ("server_search", "Поиск на сервере", "", false),
     ("db", "База данных", "", false),
+    ("make", "Makefile", "", false),
     ("compare", "Сравнить файлы", "", false),
     ("compare_server", "Сравнить с версией на сервере", "", false),
     ("preview", "Предпросмотр в браузере", "F12", false),

@@ -43,6 +43,7 @@
       <li><a href="#servers">Servers</a></li>
       <li><a href="#console">Console</a></li>
       <li><a href="#databases">Databases</a></li>
+      <li><a href="#makefile">Makefile</a></li>
       <li><a href="#editor">Editor</a></li>
       <li><a href="#keys">Keyboard shortcuts</a></li>
       <li><a href="#plugins">Plugins</a></li>
@@ -138,6 +139,17 @@ brew install trorpad           # Linux</code></pre>
         <img src="img/structure-en.png" width="1280" height="780" loading="lazy" alt="Structure tab of the goods table: columns with types, NULL and defaults">
         <figcaption>The Structure tab. The key marks the primary key.</figcaption>
       </figure>
+    </section>
+
+    <section id="makefile">
+      <h2>Makefile</h2>
+      <p>Open <b>Connections → Makefile</b> to see the targets of the Makefile in the project folder as a list. Press ▶ to run a target; the output appears below the list, and ■ stops it.</p>
+      <ul>
+        <li>A comment after the target, <code>build: ## Build the release binary</code>, becomes its description. A line <code>##@ Release</code> starts a group.</li>
+        <li>Each target shows when it last ran: how long it took, or the exit code if it failed.</li>
+        <li>The search field filters by name and description; the refresh button re-reads the Makefile.</li>
+        <li>One target runs at a time. Stopping ends <code>make</code> itself; programs it already started may keep running.</li>
+      </ul>
     </section>
 
     <section id="editor">

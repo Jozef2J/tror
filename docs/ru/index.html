@@ -43,6 +43,7 @@
       <li><a href="#servers">Серверы</a></li>
       <li><a href="#console">Консоль</a></li>
       <li><a href="#databases">Базы данных</a></li>
+      <li><a href="#makefile">Makefile</a></li>
       <li><a href="#editor">Редактор</a></li>
       <li><a href="#keys">Горячие клавиши</a></li>
       <li><a href="#plugins">Плагины</a></li>
@@ -138,6 +139,17 @@ brew install trorpad           # Linux</code></pre>
         <img src="../img/structure-ru.png" width="1280" height="780" loading="lazy" alt="Вкладка «Структура» таблицы goods: столбцы с типами, NULL и значениями по умолчанию">
         <figcaption>Вкладка «Структура». Ключом отмечен первичный ключ.</figcaption>
       </figure>
+    </section>
+
+    <section id="makefile">
+      <h2>Makefile</h2>
+      <p>Откройте <b>Подключения → Makefile</b>, и цели Makefile из папки проекта появятся списком. Кнопка ▶ запускает цель, вывод виден под списком, ■ останавливает запуск.</p>
+      <ul>
+        <li>Комментарий после цели, <code>build: ## Сборка release-бинарника</code>, становится её описанием. Строка <code>##@ Релиз</code> начинает группу.</li>
+        <li>У каждой цели видно последний запуск: сколько он шёл или код ошибки.</li>
+        <li>Поле поиска фильтрует по имени и описанию, кнопка обновления перечитывает Makefile.</li>
+        <li>Одновременно идёт одна цель. Остановка завершает сам <code>make</code>; программы, которые он уже запустил, могут продолжить работу.</li>
+      </ul>
     </section>
 
     <section id="editor">

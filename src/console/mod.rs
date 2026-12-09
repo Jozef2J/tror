@@ -2,6 +2,7 @@ pub mod terminal;
 pub mod telnet;
 pub mod mosh;
 pub mod local;
+pub mod make;
 mod echo;
 mod view;
 

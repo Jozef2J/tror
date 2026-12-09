@@ -154,7 +154,7 @@ impl SearchState {
     pub fn open(&mut self, replace: bool, selected: Option<String>) {
         self.open = true;
         self.replace_mode = replace;
-        self.replacing |= replace;
+        self.replacing = replace;
         self.focus_query = true;
         self.select_query = true;
         self.last_replaced = None;
@@ -741,6 +741,19 @@ mod tests {
         s.update(&d, None);
         assert!(s.error.is_some());
         assert!(s.matches.is_empty());
+    }
+
+    #[test]
+    fn find_after_replace_opens_collapsed() {
+        let mut s = SearchState::default();
+        s.open(true, None);
+        assert!(s.replacing);
+        s.close();
+        s.open(false, None);
+        assert!(!s.replacing);
+        assert!(!s.replace_mode);
+        s.open(true, None);
+        assert!(s.replacing);
     }
 
     #[test]

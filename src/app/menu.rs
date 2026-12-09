@@ -383,6 +383,7 @@ impl TrorApp {
                 for (pane, show, hide, shortcut) in [
                     (Pane::Console, tr!("Консоль (SSH, Telnet, Mosh)"), tr!("Скрыть консоль"), "console"),
                     (Pane::Db, tr!("База данных"), tr!("Скрыть базу данных"), "db"),
+                    (Pane::Make, tr!("Makefile"), tr!("Скрыть Makefile"), "make"),
                 ] {
                     let label = if self.pane_open(pane) { hide } else { show };
                     if item(ui, label, &key(shortcut), true) {

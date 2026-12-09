@@ -662,6 +662,10 @@ impl TabViewer for TrorApp {
                 app.db.configure(app.settings.db_warn, &app.settings.null_text);
                 app.db.ui(ui, &pal, font_size)
             }
+            Pane::Make => {
+                let root = app.project.root().map(std::path::Path::to_path_buf);
+                side.show(ui, |ui| app.make.ui(ui, &pal, root.as_deref()));
+            }
             Pane::Preview => {}
             Pane::Plugin(key) => app.plugin_pane(ui, key, &pal),
         };

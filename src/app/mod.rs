@@ -280,6 +280,7 @@ pub struct TrorApp {
     dock: DockState<Pane>,
     diff: DiffPanel,
     db: DbPanel,
+    make: crate::console::make::MakePanel,
     preview: Preview,
     plugins: crate::plugins::Plugins,
     console_shown: bool,
@@ -402,6 +403,7 @@ impl TrorApp {
             dock,
             diff: DiffPanel::default(),
             db: DbPanel::new(),
+            make: Default::default(),
             preview: Preview::default(),
             plugins: crate::plugins::Plugins::new(
                 eframe::storage_dir("Tror").map(|dir| dir.join("plugins")),
@@ -561,6 +563,7 @@ impl TrorApp {
             "log" => Action::Toggle(Pane::Log),
             "server_search" => Action::FindFiles,
             "db" => Action::Toggle(Pane::Db),
+            "make" => Action::Toggle(Pane::Make),
             "compare" => Action::Compare,
             "help" => Action::Help(false),
             "compare_server" => Action::CompareServer,

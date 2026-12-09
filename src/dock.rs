@@ -17,6 +17,7 @@ pub enum Pane {
     Settings,
     Diff,
     Db,
+    Make,
     Preview,
     Project,
     HostsN(u8),
@@ -82,6 +83,7 @@ impl Pane {
             Pane::ServerSearch => (240.0, 100.0),
             Pane::FindFiles => (220.0, 160.0),
             Pane::Db => (300.0, 160.0),
+            Pane::Make => (240.0, 160.0),
             Pane::Settings | Pane::Diff => (320.0, 160.0),
             Pane::Preview => (200.0, 120.0),
             Pane::Plugin(_) => (180.0, 100.0),
@@ -112,6 +114,7 @@ impl Pane {
             Pane::Settings => tr!("Настройки"),
             Pane::Diff => tr!("Сравнение"),
             Pane::Db => tr!("База данных"),
+            Pane::Make => tr!("Makefile"),
             Pane::Preview => tr!("Предпросмотр"),
         }
     }
