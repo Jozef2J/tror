@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.9.0.schema.json
 
 PackageIdentifier: Jozef2J.TrorPad
-PackageVersion: 0.55.0
+PackageVersion: 0.55.1
 InstallerType: inno
 Scope: machine
 UpgradeBehavior: install
@@ -9,7 +9,7 @@ ProductCode: '{8F3B6C1E-5C0A-4E4B-9A55-7A6B1C0D2E11}_is1'
 ReleaseDate: 2026-12-09
 Installers:
 - Architecture: x64
-  InstallerUrl: https://github.com/Jozef2J/tror/releases/download/v0.55.0/trorpad-setup.exe
-  InstallerSha256: 80CD2A9FE0B90774AA140A0B6F2EAF28228CC3AE812BDCCF9C105FFA952B8FC8
+  InstallerUrl: https://github.com/Jozef2J/tror/releases/download/v0.55.1/trorpad-setup.exe
+  InstallerSha256: 430B97DA49644D12EC04CFCBFE6C2B9DD08424303ABF5A6F5B50806FCD387EAC
 ManifestType: installer
 ManifestVersion: 1.9.0
