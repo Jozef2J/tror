@@ -9,6 +9,7 @@ pub struct SearchParams {
     pub word: bool,
     pub regex: bool,
     pub files_only: bool,
+    pub mask: String,
 }
 
 pub fn ere_escape(text: &str) -> String {
@@ -67,6 +68,13 @@ pub fn search_command(params: &SearchParams) -> String {
     } else {
         format!("\\( {} \\) -prune -o ", prunes.join(" -o "))
     };
+    let masks: Vec<String> = params.mask.split([',', ';', ' ']).filter(|m| !m.is_empty()).map(|m| {
+        let glob = if m.starts_with('.') { format!("*{m}") } else { m.to_owned() };
+        format!("-iname {}", quote(&glob))
+    }).collect();
+    let filter = if masks.is_empty() { String::new() } else {
+        format!("-type f \\( {} \\) ", masks.join(" -o "))
+    };
     let root = quote(&params.root);
     let check = "command -v find >/dev/null 2>&1 && command -v grep >/dev/null 2>&1 || exit 97; ";
     if params.content {
@@ -79,7 +87,7 @@ pub fn search_command(params: &SearchParams) -> String {
         }
         flags.push_str(if params.regex { " -E" } else { " -F" });
         format!(
-            "{check}find -H {root} {prune}-type f -size -{}k -print0 2>/dev/null | xargs -0 grep {flags} -e {} -- 2>/dev/null | head -n {MAX_HITS}",
+            "{check}find -H {root} {prune}{filter}-type f -size -{}k -print0 2>/dev/null | xargs -0 grep {flags} -e {} -- 2>/dev/null | head -n {MAX_HITS}",
             MAX_GREP_FILE / 1024,
             quote(&params.query)
         )
@@ -98,7 +106,7 @@ pub fn search_command(params: &SearchParams) -> String {
             ("tolower($NF)", re.to_lowercase())
         };
         format!(
-            "{check}find -H {root} {prune}{}-print 2>/dev/null | RE={} awk -F/ '{name} ~ ENVIRON[\"RE\"]' | head -n {MAX_HITS}",
+            "{check}find -H {root} {prune}{filter}{}-print 2>/dev/null | RE={} awk -F/ '{name} ~ ENVIRON[\"RE\"]' | head -n {MAX_HITS}",
             if params.files_only { "-type f " } else { "" },
             quote(&re)
         )
@@ -112,7 +120,7 @@ pub fn search_command(params: &SearchParams) -> String {
         }
         let test = if params.case { "-name" } else { "-iname" };
         format!(
-            "{check}find -H {root} {prune}{test} {} -print 2>/dev/null | head -n {MAX_HITS}",
+            "{check}find -H {root} {prune}{filter}{test} {} -print 2>/dev/null | head -n {MAX_HITS}",
             quote(&format!("*{glob}*"))
         )
     }
@@ -241,6 +249,7 @@ pub(super) fn search_walk(
             return 0;
         }
     };
+    let masks: Vec<String> = params.mask.split([',', ';', ' ']).filter(|m| !m.is_empty()).map(str::to_owned).collect();
     let mut stack = vec![params.root.clone()];
     let mut hits = 0;
     let mut dirs = 0;
@@ -264,6 +273,9 @@ pub(super) fn search_walk(
             }
             if entry.is_dir && !entry.link {
                 stack.push(path.clone());
+            }
+            if !masks.is_empty() && (entry.is_dir || !super::findfiles::wanted(&entry.name, &masks)) {
+                continue;
             }
             if !params.content {
                 if re.is_match(&entry.name) && !(params.files_only && entry.is_dir) {

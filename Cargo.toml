@@ -1,6 +1,6 @@
 [package]
 name = "trorpad"
-version = "0.55.1"
+version = "0.55.2"
 description = "TrorPad — a fast, compact code editor with SFTP/FTP, SSH console and database tools"
 edition = "2024"
 license = "MIT OR Apache-2.0"
@@ -83,3 +83,4 @@ ron = "0.12.3"
 
 [patch.crates-io]
 egui_stack = { path = "vendor/egui_stack" }
+mysql = { path = "vendor/mysql" }

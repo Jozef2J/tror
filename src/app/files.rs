@@ -226,6 +226,14 @@ impl TrorApp {
     }
 
     pub(super) fn save(&mut self, index: usize, now: f64) -> bool {
+        self.save_inner(index, now, false)
+    }
+
+    pub(super) fn save_for_close(&mut self, index: usize, now: f64) -> bool {
+        self.save_inner(index, now, true)
+    }
+
+    fn save_inner(&mut self, index: usize, now: f64, close: bool) -> bool {
         let Some(doc) = self.docs.get_mut(index) else {
             return false;
         };
@@ -245,8 +253,18 @@ impl TrorApp {
             let expect = doc.begin_upload(&data);
             let result = panel.upload(&ctx, &profile, &path, data, (doc.id, doc.version), expect);
             match result {
-                Ok(text) => self.notify(text, now),
-                Err(e) => self.notify(tf!("Не сохранено: {e}", "Not saved: {e}"), now),
+                Ok(text) => {
+                    if close {
+                        self.close_after_upload.insert(doc.id, doc.version);
+                    } else {
+                        self.close_after_upload.remove(&doc.id);
+                    }
+                    self.notify(text, now);
+                }
+                Err(e) => {
+                    self.close_after_upload.remove(&doc.id);
+                    self.notify(tf!("Не сохранено: {e}", "Not saved: {e}"), now);
+                }
             }
             return false;
         }
@@ -328,6 +346,7 @@ impl TrorApp {
             return;
         }
         let doc = self.docs.remove(index);
+        self.close_after_upload.remove(&doc.id);
         if let Some(path) = doc.path.clone() {
             let (marks, folds) = doc.view_state();
             self.settings.remember_view(path, marks, folds);

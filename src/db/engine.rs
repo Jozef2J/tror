@@ -131,6 +131,15 @@ pub(super) fn lite_cell(value: rusqlite::types::ValueRef<'_>) -> Option<String> 
 
 pub(super) fn explain(error: mysql::Error) -> String {
     match error {
+        mysql::Error::MySqlError(e) if e.code == 1045 => tf!(
+            "ERROR 1045 ({}): {}. Проверьте разрешённый IP клиента, имя пользователя, пароль и требования TLS на сервере.",
+            "ERROR 1045 ({}): {}. Check the allowed client IP, username, password and server TLS requirements.",
+            e.state, e.message
+        ),
+        mysql::Error::DriverError(mysql::DriverError::UnknownAuthPlugin(name)) if name == "sha256_password" => tf!(
+            "Для SHA-256 авторизации требуется защищённое TLS-подключение. Включите TLS в настройках подключения.",
+            "SHA-256 authentication requires a secure TLS connection. Enable TLS in the connection settings."
+        ),
         mysql::Error::MySqlError(e) => format!("ERROR {} ({}): {}", e.code, e.state, e.message),
         other => other.to_string(),
     }

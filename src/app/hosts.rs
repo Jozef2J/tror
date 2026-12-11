@@ -129,12 +129,17 @@ impl TrorApp {
                     }
                 }
                 PanelEvent::Toast(text) => self.notify(text, now),
+                PanelEvent::LocalChanged => {
+                    self.project.reload();
+                    self.project2.reload();
+                }
                 PanelEvent::Conflict {
                     profile,
                     doc,
                     path,
                     server,
                 } => {
+                    self.close_after_upload.remove(&doc.0);
                     self.conflict = Some(Conflict {
                         profile,
                         doc: doc.0,
@@ -189,8 +194,11 @@ impl TrorApp {
                     }
                 }
                 PanelEvent::Uploaded { doc, path } => {
-                    if let Some(d) = self.docs.iter_mut().find(|d| d.id == doc.0) {
-                        d.finish_upload(doc.1);
+                    if let Some(i) = self.docs.iter().position(|d| d.id == doc.0) {
+                        self.docs[i].finish_upload(doc.1);
+                        if self.close_after_upload.remove(&doc.0) == Some(doc.1) && !self.docs[i].dirty() {
+                            self.remove_doc(i);
+                        }
                     }
                     self.notify(
                         tf!(

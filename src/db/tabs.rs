@@ -30,6 +30,8 @@ impl DbPanel {
     ) {
         let mut connect = None;
         let mut add = false;
+        let mut edit = None;
+        let list_id = egui::Id::unique("tror_db_profile");
         egui::Frame::new()
             .inner_margin(egui::Margin::symmetric(24, 20))
             .show(ui, |ui| {
@@ -68,7 +70,10 @@ impl DbPanel {
                     .color(pal.subtext),
                 );
                 ui.add_space(8.0);
-                for (index, (name, kind)) in names.iter().enumerate() {
+                let mut order: Vec<usize> = (0..names.len()).collect();
+                order.sort_by_cached_key(|&i| names[i].0.to_lowercase());
+                for index in order {
+                    let (name, kind) = &names[index];
                     let (rect, response) = ui.allocate_exact_size(
                         egui::vec2(ui.available_width().min(420.0), 32.0),
                         Sense::click(),
@@ -107,6 +112,11 @@ impl DbPanel {
                     if response.clicked() {
                         connect = Some(index);
                     }
+                    response.context_menu(|ui| {
+                        if let Some(crate::widgets::ProfileAction::Edit(i)) = crate::widgets::profile_menu(ui, pal, list_id, index, name) {
+                            edit = Some(i);
+                        }
+                    });
                 }
                 ui.add_space(6.0);
                 let link = ui
@@ -124,6 +134,10 @@ impl DbPanel {
         if let Some(index) = connect {
             self.selected = index;
             self.connect(ctx);
+        }
+        if let Some(index) = edit {
+            self.selected = index;
+            self.open_editor(false);
         }
         if add {
             self.open_editor(true);

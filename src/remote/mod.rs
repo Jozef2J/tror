@@ -185,6 +185,7 @@ pub enum Event {
         server: Vec<u8>,
     },
     Changed(String),
+    FolderCreated(String),
     Moved {
         from: String,
         to: String,
@@ -377,7 +378,7 @@ fn execute(
             if let Some(mode) = new_mode(true) {
                 let _ = backend.chmod_one(path, mode);
             }
-            (Event::Changed(parent(path)), "ok".into())
+            (Event::FolderCreated(path.clone()), "ok".into())
         }
         Cmd::Rename(from, to) => {
             backend.rename(from, to)?;

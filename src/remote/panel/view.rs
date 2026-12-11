@@ -81,6 +81,7 @@ impl RemotePanel {
     }
 
     pub fn connect_named(&mut self, ctx: &egui::Context, name: &str) {
+        self.reload_store();
         if let Some(index) = self.store.iter::<Profile>().position(|p| p.name == name) {
             self.profile_action(ctx, ProfileAction::Select(index), true);
         }
@@ -417,7 +418,8 @@ impl RemotePanel {
             egui::Popup::menu(&chip)
                 .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                 .show(|ui| {
-                    ui.set_min_width(rect.width().max(200.0));
+                    ui.set_width(rect.width().max(200.0));
+                    ui.set_max_width(rect.width().max(200.0));
                     ui.label(
                         RichText::new(tr!("Переключиться на"))
                             .small()
@@ -436,7 +438,7 @@ impl RemotePanel {
                         let field = ui.add(
                             TextEdit::singleline(&mut find)
                                 .hint_text(tr!("Поиск"))
-                                .desired_width(f32::INFINITY),
+                                .desired_width((rect.width().max(200.0) - 16.0).max(80.0)),
                         );
                         if !field.has_focus() && find.is_empty() {
                             field.request_focus();

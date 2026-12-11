@@ -3,9 +3,9 @@ name: build
 on:
   push:
     branches: [main]
-    paths-ignore: ['**.md']
+    paths-ignore: ['**.md', 'docs/**', 'Casks/**', 'Formula/**', 'bucket/**', 'packaging/winget/**']
   pull_request:
-    paths-ignore: ['**.md']
+    paths-ignore: ['**.md', 'docs/**', 'Casks/**', 'Formula/**', 'bucket/**', 'packaging/winget/**']
 
 permissions:
   contents: read
@@ -15,7 +15,45 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  cleanup-cache:
+    continue-on-error: true
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Remove stale Actions caches
+        run: |
+          set -euo pipefail
+          cutoff=$(date -u -d '3 days ago' +%Y-%m-%dT%H:%M:%SZ)
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/caches?per_page=100" \
+            --jq '.actions_caches[]' > "$RUNNER_TEMP/cache-list.jsonl"
+          jq -r --arg cutoff "$cutoff" 'select(.last_accessed_at < $cutoff) | .id' \
+            "$RUNNER_TEMP/cache-list.jsonl" > "$RUNNER_TEMP/stale-cache-ids"
+          while read -r id; do
+            gh api --method DELETE "repos/$GITHUB_REPOSITORY/actions/caches/$id" || echo "::warning::Could not delete cache $id"
+          done < "$RUNNER_TEMP/stale-cache-ids"
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      publish: ${{ steps.release.outputs.publish }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          if [ "${{ github.event_name }}" = push ] && ! gh release view "v$VERSION" >/dev/null 2>&1; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          fi
   build:
+    needs: plan
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -32,6 +70,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo test --locked
       - if: runner.os == 'Linux'
         name: Interface tests
@@ -57,15 +97,15 @@ jobs:
         run: |
           set -o pipefail
           target/release/trorpad --bench | tee -a "$GITHUB_STEP_SUMMARY"
-      - if: runner.os == 'Linux'
+      - if: runner.os == 'Linux' && needs.plan.outputs.publish == 'true'
         run: tar -czf trorpad-linux-x86_64.tar.gz -C target/release trorpad
-      - if: runner.os == 'Linux'
+      - if: runner.os == 'Linux' && needs.plan.outputs.publish == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          retention-days: 14
+          retention-days: 2
           name: ${{ matrix.artifact }}
           path: trorpad-linux-x86_64.tar.gz
-      - if: runner.os == 'Windows' && env.HAS_CERT == 'true'
+      - if: runner.os == 'Windows' && needs.plan.outputs.publish == 'true' && env.HAS_CERT == 'true'
         shell: pwsh
         env:
           WINDOWS_PFX_BASE64: ${{ secrets.WINDOWS_PFX_BASE64 }}
@@ -84,7 +124,7 @@ jobs:
           & $iscc packaging\tror.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Copy-Item target\release\trorpad.exe trorpad.exe
-      - if: runner.os == 'Windows' && env.HAS_CERT == 'true'
+      - if: runner.os == 'Windows' && needs.plan.outputs.publish == 'true' && env.HAS_CERT == 'true'
         shell: pwsh
         env:
           WINDOWS_PFX_BASE64: ${{ secrets.WINDOWS_PFX_BASE64 }}
@@ -92,16 +132,17 @@ jobs:
         run: |
           & $env:SIGNTOOL sign /f "$env:RUNNER_TEMP\sign.pfx" /p "$env:WINDOWS_PFX_PASSWORD" /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 trorpad-setup.exe
           Remove-Item "$env:RUNNER_TEMP\sign.pfx"
-      - if: runner.os == 'Windows'
+      - if: runner.os == 'Windows' && needs.plan.outputs.publish == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          retention-days: 14
+          retention-days: 2
           name: ${{ matrix.artifact }}
           path: |
             trorpad.exe
             trorpad-setup.exe
 
   plugin:
+    needs: plan
     timeout-minutes: 15
     runs-on: ubuntu-latest
     steps:
@@ -112,23 +153,26 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: sdk
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo test --locked --manifest-path sdk/Cargo.toml
       - run: cargo build --locked --release --manifest-path sdk/Cargo.toml --target wasm32-unknown-unknown -p text-tools
-      - run: |
+      - if: needs.plan.outputs.publish == 'true'
+        run: |
           mkdir -p pack/text-tools
           cp sdk/target/wasm32-unknown-unknown/release/text_tools.wasm pack/text-tools/plugin.wasm
           cp sdk/examples/text-tools/plugin.json pack/text-tools/
           (cd pack && zip -r ../trorpad-plugin-text-tools.zip text-tools)
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - if: needs.plan.outputs.publish == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          retention-days: 14
+          retention-days: 2
           name: trorpad-plugin-text-tools
           path: trorpad-plugin-text-tools.zip
 
   release:
     timeout-minutes: 10
-    needs: [build, plugin]
-    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    needs: [plan, build, plugin]
+    if: ${{ success() && needs.plan.outputs.publish == 'true' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write

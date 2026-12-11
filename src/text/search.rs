@@ -267,6 +267,10 @@ impl SearchState {
         }
     }
 
+    pub fn bar_height(&self) -> f32 {
+        if self.replacing { 84.0 } else { 48.0 }
+    }
+
     pub fn bar(&mut self, ui: &mut egui::Ui, pal: &Palette, selection: Option<(usize, usize)>) -> BarOut {
         let mut out = BarOut::Keep;
         let info = self.info(pal, selection);
@@ -302,7 +306,13 @@ impl SearchState {
                     if toggle.hovered() {
                         ui.painter().rect_filled(rect, 4.0, pal.surface);
                     }
-                    crate::widgets::chevron(ui.painter(), rect.center(), s.replacing, pal.subtext);
+                    let c = rect.center();
+                    let points = if s.replacing {
+                        [c + egui::vec2(-4.0, -2.0), c + egui::vec2(0.0, 2.0), c + egui::vec2(4.0, -2.0)]
+                    } else {
+                        [c + egui::vec2(-2.0, -4.0), c + egui::vec2(2.0, 0.0), c + egui::vec2(-2.0, 4.0)]
+                    };
+                    ui.painter().add(egui::Shape::line(points.to_vec(), egui::Stroke::new(1.5, pal.subtext)));
                     if toggle
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
                         .on_hover_text(if s.replacing { tr!("Скрыть замену") } else { tr!("Показать замену (Ctrl+H)") })
@@ -310,6 +320,7 @@ impl SearchState {
                     {
                         s.replacing = !s.replacing;
                         s.replace_mode = s.replacing;
+                        ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
                     }
                     let mut changed = false;
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

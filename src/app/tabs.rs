@@ -807,7 +807,7 @@ impl TrorApp {
             n => self.remotes.get(n - 2).is_some_and(|r| r.has_hits()),
         };
         let find = &mut self.find;
-        let height = if find.files && results { find.height } else { find.content.max(48.0) };
+        let height = if !find.files { self.search.bar_height() } else if results { find.height } else { find.content.max(48.0) };
         let root = ctx.input(|i| i.viewport().inner_rect);
         if !find.moved
             && let Some(root) = root
@@ -893,7 +893,7 @@ impl TrorApp {
                         })
                         .response
                         .rect;
-                    if !self.find.files || !results {
+                    if self.find.files && !results {
                         let used = (content.height() + if self.find.files { 20.0 } else { 16.0 }).round();
                         if (used - self.find.content).abs() > 0.5 {
                             self.find.content = used;

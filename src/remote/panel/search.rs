@@ -27,6 +27,7 @@ impl RemotePanel {
                 .map(|e| e.trim().to_owned())
                 .collect(),
             files_only: false,
+            mask: self.search_mask.clone(),
         };
         let ctx = ctx.clone();
         let job = remote::search(profile, known, params, move || ctx.request_repaint());
@@ -60,6 +61,7 @@ impl RemotePanel {
             word: false,
             regex: true,
             files_only: true,
+            mask: String::new(),
         };
         Some(remote::search(profile, known, params, wake))
     }
@@ -145,6 +147,9 @@ impl RemotePanel {
             if here {
                 self.search_root = self.cwd.clone();
             }
+        });
+        boxed(ui, width, &mut |ui| {
+            ui.add(line(&mut self.search_mask, tf!("Типы: .php, .css", "Types: .php, .css")).desired_width(ui.available_width()));
         });
         boxed(ui, width, &mut |ui| {
             ui.add(line(&mut self.search_excludes, tr!("Не искать в: bitrix/cache, node_modules").into()).desired_width(ui.available_width()))

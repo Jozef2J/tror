@@ -42,6 +42,7 @@ pub enum PanelEvent {
         names: Vec<String>,
     },
     Toast(String),
+    LocalChanged,
     Tree(bool),
     FindFiles,
     Send {
@@ -269,6 +270,7 @@ pub struct RemotePanel {
     drop_dirs: Vec<(Rect, String)>,
     external_hover: Option<String>,
     search_query: String,
+    search_mask: String,
     search_root: String,
     search_content: bool,
     search_case: bool,
@@ -281,6 +283,7 @@ pub struct RemotePanel {
     root: String,
     search_status: String,
     open_at: HashMap<String, usize>,
+    new_files: HashSet<String>,
 }
 
 const DEFAULT_EXCLUDES: &str = "bitrix/cache, bitrix/managed_cache, bitrix/stack_cache, bitrix/backup, upload/resize_cache, node_modules, .git";
@@ -305,6 +308,7 @@ impl RemotePanel {
             progress: None,
             store_seen: Store::generation(),
             search_query: String::new(),
+            search_mask: String::new(),
             search_root: String::new(),
             search_content: true,
             search_case: false,
@@ -320,6 +324,7 @@ impl RemotePanel {
             root: String::new(),
             search_status: String::new(),
             open_at: HashMap::new(),
+            new_files: HashSet::new(),
             store,
             selected: 0,
             conn: None,
@@ -776,6 +781,7 @@ impl RemotePanel {
         self.lanes_refused = false;
         self.connected = false;
         self.queue.clear();
+        self.new_files.clear();
         self.transfers.clear();
         self.running = None;
         self.failed.clear();
@@ -1105,7 +1111,7 @@ impl RemotePanel {
         );
     }
 
-    pub fn poll(&mut self) -> Vec<PanelEvent> {
+    fn reload_store(&mut self) {
         if self.store_seen != Store::generation() {
             self.store_seen = Store::generation();
             self.store = Store::load(self.store.path().map(|p| p.to_path_buf()));
@@ -1113,6 +1119,10 @@ impl RemotePanel {
                 .selected
                 .min(self.store.count::<Profile>().saturating_sub(1));
         }
+    }
+
+    pub fn poll(&mut self) -> Vec<PanelEvent> {
+        self.reload_store();
         let mut out = std::mem::take(&mut self.notes);
         self.poll_saver(&mut out);
         if let Some(job) = &self.search_job {
@@ -1246,6 +1256,9 @@ impl RemotePanel {
                     match self.save_to.remove(&path) {
                         Some(local) if in_batch => {
                             let result = crate::text::document::write_safely(&local, &data);
+                            if result.is_ok() {
+                                out.push(PanelEvent::LocalChanged);
+                            }
                             if result.is_ok()
                                 && let Some(mtime) = self.sync_times.remove(&local)
                             {
@@ -1269,6 +1282,7 @@ impl RemotePanel {
                         Some(local) => {
                             let (text, error) = match crate::text::document::write_safely(&local, &data) {
                                 Ok(()) => {
+                                    out.push(PanelEvent::LocalChanged);
                                     if let Some(mtime) = self.sync_times.remove(&local) {
                                         crate::remote::sync::set_mtime(&local, mtime);
                                     }
@@ -1304,13 +1318,16 @@ impl RemotePanel {
                     self.finished();
                     self.settle(&path, None);
                     let dir = remote::parent(&path);
+                    if self.new_files.remove(&path) {
+                        out.push(PanelEvent::Open { profile: profile.clone(), path: path.clone(), data: Vec::new(), line: None });
+                    }
                     if doc.is_none()
                         && let Some(batch) = &mut self.batch
                         && let Some(size) = batch.sizes.remove(&path)
                     {
                         batch.done += 1;
                         batch.bytes += size;
-                        if self.pending == 0 || dir != self.cwd {
+                        if !batch.sizes.keys().any(|p| remote::parent(p) == dir) {
                             self.refresh_dir(&dir);
                         }
                         continue;
@@ -1321,9 +1338,7 @@ impl RemotePanel {
                             remote::file_name(&path)
                         ))),
                     }
-                    if self.pending == 0 || dir != self.cwd {
-                        self.refresh_dir(&dir);
-                    }
+                    self.refresh_dir(&dir);
                 }
                 Event::Progress { done, total } => self.progress = Some((done, total)),
                 Event::NoTimes(path) => {
@@ -1443,6 +1458,17 @@ impl RemotePanel {
                         self.list(self.cwd.clone());
                     }
                 }
+                Event::FolderCreated(path) => {
+                    self.finished();
+                    let dir = remote::parent(&path);
+                    if self.tree {
+                        self.expanded.insert(path.clone());
+                        self.refresh_dir(&dir);
+                        self.load(path);
+                    } else {
+                        self.list(path);
+                    }
+                }
                 Event::Changed(dir) => {
                     self.finished();
                     self.settle(&dir, None);
@@ -1473,6 +1499,7 @@ impl RemotePanel {
                     out.push(PanelEvent::Toast(tf!("Ошибка сервера: {e}", "Server error: {e}")));
                 }
                 Event::Failed { path, error } => {
+                    self.new_files.remove(&path);
                     self.finished();
                     self.push_log(tf!("Не удалось: {path}: {error}", "Failed: {path}: {error}"), true);
                     if let Some(batch) = &mut self.batch

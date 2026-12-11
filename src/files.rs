@@ -1320,7 +1320,14 @@ impl ProjectPanel {
                     self.invalidate(&dir);
                     self.expanded.insert(dir.clone());
                     std::fs::create_dir(dir.join(&name))
-                        .map(|()| tf!("Создана папка {name}", "Folder {name} created"))
+                        .map(|()| {
+                            if self.tree {
+                                self.expanded.insert(dir.join(&name));
+                            } else {
+                                self.cwd = dir.join(&name);
+                            }
+                            tf!("Создана папка {name}", "Folder {name} created")
+                        })
                         .map_err(|e| e.to_string())
                 }),
                 Some(Prompt::Rename(from, name)) => valid(&name).map(|name| {

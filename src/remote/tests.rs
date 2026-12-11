@@ -282,7 +282,7 @@ fn exercise(protocol: Protocol, port: u16) {
 
     let dir = join(&www, &format!("dir-{}", protocol.label()));
     conn.tx.send(Cmd::Mkdir(dir.clone())).unwrap();
-    assert!(matches!(next(), Event::Changed(p) if p == www));
+    assert!(matches!(next(), Event::FolderCreated(p) if p == dir));
     let moved = join(&dir, "moved.txt");
     conn.tx.send(Cmd::Rename(file, moved.clone())).unwrap();
     assert!(matches!(next(), Event::Moved { to, .. } if to == moved));
@@ -913,6 +913,7 @@ fn names_params() -> SearchParams {
         word: false,
         regex: false,
         files_only: false,
+        mask: String::new(),
     }
 }
 
@@ -955,6 +956,7 @@ fn search_command_and_grep_parsing() {
         word: false,
         regex: false,
         files_only: false,
+        mask: String::new(),
     };
     let cmd = search_command(&params);
     assert!(cmd.contains("find -H '/var/www/site' \\( -path '*/bitrix/cache' -o -name 'node_modules' \\) -prune -o -type f"));
@@ -966,6 +968,12 @@ fn search_command_and_grep_parsing() {
         ..params
     });
     assert!(names.contains("find -H '/var/www/site' -iname '*a\\*b*' -print"));
+    let filtered = search_command(&SearchParams {
+        mask: ".php, *.css".into(),
+        content: true,
+        ..names_params()
+    });
+    assert!(filtered.contains("-iname '*.php' -o -iname '*.css'"));
     let strict = search_command(&SearchParams {
         content: true,
         query: "x".into(),
@@ -1042,6 +1050,7 @@ fn live_search(protocol: Protocol, port: u16) -> String {
         word: false,
         regex: false,
         files_only: false,
+        mask: String::new(),
     };
     let (hits, note) = collect(search(&profile, known.clone(), text(Vec::new()), || {}));
     let mut found: Vec<_> = hits.iter().map(|h| (h.0.as_str(), h.1)).collect();
@@ -1075,6 +1084,7 @@ fn live_search(protocol: Protocol, port: u16) -> String {
             word: false,
             regex: false,
             files_only: false,
+        mask: String::new(),
         },
         || {},
     ));

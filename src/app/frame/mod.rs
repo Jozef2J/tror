@@ -411,11 +411,11 @@ impl eframe::App for TrorApp {
         }
         self.refresh_tab_orders();
         let mut dock = std::mem::replace(&mut self.dock, DockState::new(Vec::new()));
-        dock::keep_sizes(&mut dock, &mut self.sizes, false);
         let style = dock::style(&pal, ui.style(), self.settings.look.radius);
         self.console_shown = false;
         self.settings_shown = false;
         CentralPanel::no_frame().show(ui, |ui| {
+            dock::prepare_sizes(&mut dock, &mut self.sizes, ui.available_rect_before_wrap());
             DockArea::new(&mut dock)
                 .painter(&dock::TAB_PAINTER)
                 .style(style)
@@ -444,7 +444,8 @@ impl eframe::App for TrorApp {
             .collect();
         dock::pins_first(&mut dock, &pinned);
         let pressed = ctx.input(|i| i.pointer.any_down());
-        dock::keep_sizes(&mut dock, &mut self.sizes, pressed);
+        let resizing = pressed && matches!(ctx.output(|o| o.cursor_icon), egui::CursorIcon::ResizeHorizontal | egui::CursorIcon::ResizeVertical);
+        dock::keep_sizes(&mut dock, &mut self.sizes, resizing);
         if std::mem::take(&mut self.sizes.changed) {
             self.settings.remember_sizes(&self.sizes);
         }

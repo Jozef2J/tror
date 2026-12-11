@@ -735,7 +735,8 @@ impl DbPanel {
                             .layout_no_wrap(format!("{name}{place}"), FontId::proportional(13.0), pal.text)
                             .size()
                             .x;
-                        let (rect, chip) = ui.allocate_exact_size(egui::vec2(text_width + 46.0, 26.0), Sense::click());
+                        let width = (text_width + 46.0).min((ui.available_width() - 112.0).max(50.0));
+                        let (rect, chip) = ui.allocate_exact_size(egui::vec2(width, 26.0), Sense::click());
                         let chip = chip.on_hover_cursor(egui::CursorIcon::PointingHand);
                         ui.painter().rect_filled(rect, 6.0, if chip.hovered() { pal.surface_hover } else { pal.surface });
                         let (dot, pulse) = if self.version.is_some() {
@@ -753,7 +754,7 @@ impl DbPanel {
                         job.append(&name, 0.0, egui::TextFormat::simple(FontId::proportional(13.0), pal.text));
                         job.append(&place, 0.0, egui::TextFormat::simple(FontId::proportional(13.0), pal.faint));
                         let galley = ui.painter().layout_job(job);
-                        ui.painter().galley(egui::pos2(rect.left() + 22.0, rect.center().y - galley.size().y / 2.0), galley, pal.text);
+                        ui.painter_at(egui::Rect::from_min_max(egui::pos2(rect.left() + 22.0, rect.top()), egui::pos2(rect.right() - 20.0, rect.bottom()))).galley(egui::pos2(rect.left() + 22.0, rect.center().y - galley.size().y / 2.0), galley, pal.text);
                         crate::widgets::paint_glyph(ui.painter(), egui::pos2(rect.right() - 11.0, rect.center().y), crate::widgets::Icon::Down, pal.faint);
                         if pulse {
                             ui.ctx().request_repaint();
@@ -830,8 +831,8 @@ impl DbPanel {
                 self.connect(&ctx);
             }
             Some(crate::widgets::ProfileAction::Edit(i)) => {
-                self.selected = i;
-                self.open_editor(false);
+                let name = self.store.get::<DbProfile>(i).map(|p| p.name.clone());
+                remote::ask_editor(remote::Section::Databases, name, false);
             }
             Some(crate::widgets::ProfileAction::Rename(i, name)) => {
                 let _ = self.store.rename::<DbProfile>(i, name);
@@ -1424,6 +1425,96 @@ mod tests {
         );
         assert_eq!(source_of("SELECT id FROM t", "x"), None);
         assert_eq!(source_of("SELECT * FROM a JOIN b ON 1", "x"), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn mysql_sha256_password_only_over_tls() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::time::Duration;
+
+        fn packet(stream: &mut impl Write, seq: u8, data: &[u8]) {
+            let len = data.len() as u32;
+            let mut header = len.to_le_bytes();
+            header[3] = seq;
+            stream.write_all(&header).unwrap();
+            stream.write_all(data).unwrap();
+            stream.flush().unwrap();
+        }
+
+        fn receive(stream: &mut impl Read) -> Vec<u8> {
+            let mut header = [0; 4];
+            stream.read_exact(&mut header).unwrap();
+            header[3] = 0;
+            let mut data = vec![0; u32::from_le_bytes(header) as usize];
+            stream.read_exact(&mut data).unwrap();
+            data
+        }
+
+        let dir = std::env::temp_dir().join(format!("tror-db-tls-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cert = dir.join("cert.pem");
+        let key = dir.join("key.pem");
+        assert!(std::process::Command::new("openssl")
+            .args(["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost,IP:127.0.0.1", "-keyout"])
+            .arg(&key).arg("-out").arg(&cert)
+            .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
+            .status().unwrap().success());
+        let identity = native_tls::Identity::from_pkcs8(
+            &std::fs::read(&cert).unwrap(), &std::fs::read(&key).unwrap()
+        ).unwrap();
+        let acceptor = native_tls::TlsAcceptor::new(identity).unwrap();
+        for (tls, switch) in [(false, false), (true, false), (true, true)] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let acceptor = acceptor.clone();
+            let server = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                stream.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
+                let mut handshake = b"\x0a8.0.35\0\x01\0\0\0abcdefgh\0".to_vec();
+                handshake.extend_from_slice(&[0x05, 0x8a, 45, 2, 0, 8, 0, 21]);
+                handshake.extend_from_slice(&[0; 10]);
+                handshake.extend_from_slice(b"ijklmnopqrst\0");
+                handshake.extend_from_slice(if switch { b"mysql_native_password\0".as_slice() } else { b"sha256_password\0".as_slice() });
+                packet(&mut stream, 0, &handshake);
+                if !tls {
+                    let mut bytes = Vec::new();
+                    stream.read_to_end(&mut bytes).unwrap();
+                    assert!(bytes.is_empty() || bytes == [1, 0, 0, 1, 1] || bytes == [1, 0, 0, 0, 1], "{bytes:?}");
+                    return;
+                }
+                let ssl_request = receive(&mut stream);
+                assert_eq!(ssl_request.len(), 32);
+                let mut stream = acceptor.accept(stream).unwrap();
+                let response = receive(&mut stream);
+                if switch {
+                    packet(&mut stream, 3, b"\xfesha256_password\0abcdefghijklmnopqrst\0");
+                    assert_eq!(receive(&mut stream), b"test-password\0");
+                    packet(&mut stream, 5, &[0, 0, 0, 2, 0, 0, 0]);
+                } else {
+                    assert!(response.windows(14).any(|w| w == b"test-password\0"));
+                    packet(&mut stream, 3, &[0, 0, 0, 2, 0, 0, 0]);
+                }
+                let _ = receive(&mut stream);
+            });
+            let opts = mysql::OptsBuilder::new()
+                .ip_or_hostname(Some("127.0.0.1")).tcp_port(port).user(Some("test"))
+                .pass(Some("test-password")).prefer_socket(false)
+                .max_allowed_packet(Some(1024 * 1024))
+                .tcp_connect_timeout(Some(Duration::from_secs(5)))
+                .read_timeout(Some(Duration::from_secs(5)))
+                .ssl_opts(tls.then(|| mysql::SslOpts::default().with_root_cert_path(Some(cert.clone()))));
+            let connection = mysql::Conn::new(opts);
+            if tls {
+                drop(connection.unwrap());
+            } else {
+                assert!(matches!(&connection, Err(mysql::Error::DriverError(mysql::DriverError::UnknownAuthPlugin(name))) if name == "sha256_password"), "{:?}", connection.err());
+            }
+            server.join().unwrap();
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

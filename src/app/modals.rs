@@ -549,6 +549,12 @@ impl TrorApp {
                     choice = Some(2);
                 }
             });
+            if matches!(confirm, Confirm::Tab(_)) && !self.close_queue.is_empty() {
+                ui.horizontal(|ui| {
+                    if dialog_button(ui, &pal, &tf!("Сохранить все", "Save all"), false) { choice = Some(3); }
+                    if dialog_button(ui, &pal, &tf!("Не сохранять все", "Discard all"), false) { choice = Some(4); }
+                });
+            }
         });
         if modal.should_close() && choice.is_none() {
             choice = Some(2);
@@ -558,9 +564,21 @@ impl TrorApp {
         };
         self.confirm = None;
         match (confirm, choice) {
+            (Confirm::Tab(id), 3 | 4) => {
+                let mut ids = std::mem::take(&mut self.close_queue);
+                ids.push_front(id);
+                for id in ids {
+                    if let Some(i) = self.docs.iter().position(|d| d.id == id)
+                        && (choice == 4 || !self.docs[i].dirty() || self.save_for_close(i, now))
+                    {
+                        self.remove_doc(i);
+                    }
+                }
+            }
+            (Confirm::Tab(_), 2) => self.close_queue.clear(),
             (Confirm::Tab(id), 0 | 1) => {
                 if let Some(i) = self.docs.iter().position(|d| d.id == id)
-                    && (choice == 1 || self.save(i, now))
+                    && (choice == 1 || self.save_for_close(i, now))
                 {
                     self.remove_doc(i);
                 }

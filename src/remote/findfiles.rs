@@ -143,9 +143,9 @@ pub struct FindFiles {
     collapsed: std::collections::HashSet<PathBuf>,
 }
 
-fn wanted(name: &str, masks: &[String]) -> bool {
+pub(super) fn wanted(name: &str, masks: &[String]) -> bool {
     masks.is_empty()
-        || masks.iter().any(|mask| match mask.strip_prefix("*.") {
+        || masks.iter().any(|mask| match mask.strip_prefix("*.").or_else(|| mask.strip_prefix('.')) {
             Some(ext) => name
                 .rsplit_once('.')
                 .is_some_and(|(_, e)| e.eq_ignore_ascii_case(ext)),
@@ -383,7 +383,11 @@ impl FindFiles {
             }
         };
         self.searched = self.query.clone();
+        let masks: Vec<String> = self.mask.split([',', ';', ' ']).filter(|m| !m.is_empty()).map(str::to_owned).collect();
         for doc in docs {
+            if !wanted(&doc.title(), &masks) {
+                continue;
+            }
             let path = doc
                 .path
                 .clone()
@@ -671,7 +675,7 @@ impl FindFiles {
             };
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
-                let mask_w = (width * 0.3).clamp(110.0, 170.0);
+                let mask_w = (width * 0.4).clamp(120.0, 220.0).min(width * 0.5);
                 sized(ui, width - mask_w - 8.0, &mut |ui| {
                     let hint = project
                         .map(|p| p.display().to_string())
@@ -698,10 +702,10 @@ impl FindFiles {
                             .margin(egui::Margin::ZERO)
                             .min_size(egui::vec2(0.0, 20.0))
                             .align(egui::Align2::LEFT_CENTER)
-                            .hint_text(tr!("*.php, *.js"))
+                            .hint_text(tf!("Типы: .php, .css", "Types: .php, .css"))
                             .desired_width(ui.available_width()),
                     )
-                    .on_hover_text(tr!("Файлы: пусто — все, или маски через запятую"));
+                    .on_hover_text(tf!("Типы файлов: .php, .css или маски через запятую; пусто — все", "File types: .php, .css or comma-separated masks; empty means all"));
                 });
             });
             if pick {
@@ -713,6 +717,10 @@ impl FindFiles {
                     self.dir = dir.display().to_string();
                 }
             }
+        } else {
+            ui.add(egui::TextEdit::singleline(&mut self.mask)
+                .hint_text(tf!("Типы: .php, .css", "Types: .php, .css"))
+                .desired_width(width));
         }
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
@@ -978,6 +986,8 @@ mod tests {
         let all = files(&dir, "", &stop, false);
         assert_eq!(all.len(), 4);
         assert_eq!(files(&dir, "*.js", &stop, false).len(), 1);
+        assert_eq!(files(&dir, ".php", &stop, false).len(), 2);
+        assert_eq!(files(&dir, ".PHP; .js", &stop, false).len(), 3);
 
         let re = pattern("$price", false, true, false).unwrap();
         let mut hits = Vec::new();

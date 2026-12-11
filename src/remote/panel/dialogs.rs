@@ -383,9 +383,11 @@ impl RemotePanel {
                         if self.tree {
                             self.expanded.insert(dir.clone());
                         }
+                        let path = remote::join(&dir, &name);
+                        self.new_files.insert(path.clone());
                         self.send(
                             Cmd::Upload {
-                                path: remote::join(&dir, &name),
+                                path,
                                 data: Vec::new(),
                                 doc: None,
                                 expect: None,

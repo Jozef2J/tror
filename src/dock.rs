@@ -379,6 +379,18 @@ pub struct Sizes {
     pub changed: bool,
 }
 
+pub fn prepare_sizes(dock: &mut DockState<Pane>, sizes: &mut Sizes, rect: egui::Rect) {
+    let tree = dock.main_surface_mut();
+    let root = NodeIndex::root();
+    if let Some(old) = tree[root].rect()
+        && old.is_finite() && old.width() > 1.0 && old.height() > 1.0
+        && (old.size() - rect.size()).length() > 0.5
+    {
+        tree[root].set_rect(rect);
+    }
+    keep_sizes(dock, sizes, false);
+}
+
 pub fn keep_sizes(dock: &mut DockState<Pane>, sizes: &mut Sizes, dragging: bool) {
     let tree = dock.main_surface_mut();
     let linears: Vec<NodeIndex> = (0..tree.len())
@@ -892,6 +904,22 @@ mod tests {
         layout(dock.main_surface_mut(), NodeIndex::root(), area);
         assert!((width(&dock, Pane::Db) - db).abs() < 1.0, "{db} -> {}", width(&dock, Pane::Db));
         assert!((width(&dock, Pane::Project) - project).abs() < 1.0);
+    }
+
+    #[test]
+    fn resize_keeps_side_width_before_rendering() {
+        let mut dock = new();
+        sync(&mut dock, &[1]);
+        show(&mut dock, Pane::Project, &Vec::new());
+        let mut sizes = Sizes::default();
+        frame(&mut dock, &mut sizes, false);
+        let original = width(&dock, Pane::Project);
+        for span in [1250.0, 1450.0, 1100.0, 1200.0] {
+            let area = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(span, 800.0));
+            prepare_sizes(&mut dock, &mut sizes, area);
+            layout(dock.main_surface_mut(), NodeIndex::root(), area);
+            assert!((width(&dock, Pane::Project) - original).abs() < 1.0);
+        }
     }
 
     fn zones(dock: &DockState<Pane>) -> Vec<Vec<Pane>> {
