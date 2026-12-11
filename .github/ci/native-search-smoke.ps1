@@ -42,7 +42,16 @@ $sample = Join-Path $env:RUNNER_TEMP 'tror-native-search.txt'
 Set-Content $sample 'price price cost'
 $stderr = Join-Path $out 'stderr.txt'
 $env:RUST_BACKTRACE = '1'
-$proc = Start-Process -RedirectStandardError $stderr -FilePath (Join-Path $PWD 'target/release/trorpad.exe') -ArgumentList ('"' + $sample + '"') -PassThru
+$mesa = Join-Path $env:RUNNER_TEMP 'mesa.7z'
+$stage = Join-Path $env:RUNNER_TEMP 'native-search-renderer'
+Invoke-WebRequest -Uri 'https://github.com/pal1000/mesa-dist-win/releases/download/26.3.1/mesa3d-26.3.1-release-msvc.7z' -OutFile $mesa
+if ((Get-FileHash $mesa -Algorithm SHA256).Hash -ne '64e84cf13d67dd354640bf443ed0445e6a83afd06a5729f0750b3744d633b3f1') { throw 'Mesa checksum mismatch' }
+& 7z x $mesa "-o$stage" 'x64/*' -y | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'Mesa extraction failed' }
+$testExe = Join-Path $stage 'x64/trorpad.exe'
+Copy-Item (Join-Path $PWD 'target/release/trorpad.exe') $testExe
+$env:GALLIUM_DRIVER = 'llvmpipe'
+$proc = Start-Process -RedirectStandardError $stderr -FilePath $testExe -ArgumentList ('"' + $sample + '"') -PassThru
 function Wait-Window([bool]$search) {
     for ($i = 0; $i -lt 80; $i++) {
         $hwnd = [NativeSearchSmoke]::Find($proc.Id, $search)
