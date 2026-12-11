@@ -1577,6 +1577,7 @@ pub enum Icon {
     More,
     Search,
     Table,
+    Database,
     Eye,
     EyeOff,
     Swap,
@@ -1615,6 +1616,7 @@ impl Icon {
             Icon::More => tr!("Ещё"),
             Icon::Search => tr!("Поиск"),
             Icon::Table => tr!("Таблица"),
+            Icon::Database => tr!("База данных"),
             Icon::Eye => tr!("Показать"),
             Icon::Swap => tr!("Поменять местами"),
             Icon::EyeOff => tr!("Скрыть"),
@@ -1855,6 +1857,22 @@ pub fn paint_glyph(painter: &egui::Painter, c: Pos2, icon: Icon, color: Color32)
         Icon::Search => {
             painter.circle_stroke(c + v(-1.0, -1.0), 4.0, stroke);
             line(c + v(2.0, 2.0), c + v(5.0, 5.0));
+        }
+        Icon::Database => {
+            let thin = Stroke::new(1.2, color);
+            let arc = |y: f32, start: f32, end: f32| {
+                (0..=16).map(|i| {
+                    let a = start + (end - start) * i as f32 / 16.0;
+                    c + v(a.cos() * 5.5, y + a.sin() * 2.2)
+                }).collect::<Vec<_>>()
+            };
+            painter.add(egui::Shape::line(arc(-4.0, 0.0, std::f32::consts::TAU), thin));
+            for y in [0.0, 4.0] {
+                painter.add(egui::Shape::line(arc(y, 0.0, std::f32::consts::PI), thin));
+            }
+            for x in [-5.5, 5.5] {
+                painter.line_segment([c + v(x, -4.0), c + v(x, 4.0)], thin);
+            }
         }
         Icon::Table => {
             let grid = Rect::from_center_size(c, v(11.0, 9.0));

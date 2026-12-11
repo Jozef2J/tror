@@ -377,18 +377,21 @@ pub struct Sizes {
     pub known: Vec<(Pane, bool, f32)>,
     pub seen: std::collections::HashMap<usize, (f32, Vec<Pane>)>,
     pub changed: bool,
+    pub prepared_shares: Vec<(NodeIndex, Vec<f32>)>,
 }
 
 pub fn prepare_sizes(dock: &mut DockState<Pane>, sizes: &mut Sizes, rect: egui::Rect) {
     let tree = dock.main_surface_mut();
     let mut seen = std::collections::HashMap::new();
     let root = NodeIndex::root();
+    sizes.prepared_shares.clear();
     if !tree.is_empty() {
         tree[root].set_rect(rect);
         let nodes: Vec<_> = tree.breadth_first_index_iter().collect();
         for index in nodes {
             adjust_size(tree, sizes, &mut seen, index, false);
             let Some(linear) = tree[index].get_linear() else { continue; };
+            sizes.prepared_shares.push((index, linear.shares().to_vec()));
             let rect = linear.rect();
             let horizontal = matches!(linear.dir, egui_stack::LinearDir::Horizontal);
             let children = linear.children().to_vec();
@@ -416,7 +419,18 @@ pub fn prepare_sizes(dock: &mut DockState<Pane>, sizes: &mut Sizes, rect: egui::
     KNOWN.with_borrow_mut(|k| k.clone_from(&sizes.known));
 }
 
-pub fn keep_sizes(dock: &mut DockState<Pane>, sizes: &mut Sizes, dragging: bool) {
+pub fn finish_sizes(dock: &mut DockState<Pane>, sizes: &mut Sizes) {
+    let tree = dock.main_surface();
+    let changed = sizes.prepared_shares.iter().any(|(index, before)| {
+        tree.iter().nth(index.0).and_then(|node| node.get_linear())
+            .is_some_and(|linear| linear.shares().len() == before.len() && linear.shares() != before.as_slice())
+    });
+    if changed {
+        keep_sizes(dock, sizes, true);
+    }
+}
+
+fn keep_sizes(dock: &mut DockState<Pane>, sizes: &mut Sizes, dragging: bool) {
     let tree = dock.main_surface_mut();
     let nodes: Vec<_> = tree.breadth_first_index_iter().collect();
     let mut seen = std::collections::HashMap::new();
@@ -468,7 +482,7 @@ fn adjust_size(
             .map(|(_, _, px)| *px)
     };
     let mut updated = shares.clone();
-    if changed {
+    if changed || !dragging {
         let mut fixed = 0.0;
         for (i, pane) in &sides {
             if let Some(px) = known(&sizes.known, pane) {
@@ -952,6 +966,51 @@ mod tests {
             layout(dock.main_surface_mut(), NodeIndex::root(), area);
             assert!((width(&dock, Pane::Project) - original).abs() < 1.0);
         }
+    }
+
+    #[test]
+    fn window_resize_does_not_feed_back_into_host_width() {
+        let mut dock = new();
+        sync(&mut dock, &[1]);
+        show(&mut dock, Pane::Hosts, &Vec::new());
+        let mut sizes = Sizes::default();
+        let area = |w| egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, 800.0));
+        prepare_sizes(&mut dock, &mut sizes, area(1200.0));
+        let original = width(&dock, Pane::Hosts);
+        for span in [1200.0, 1201.0, 1202.0, 1201.0, 900.0, 1200.0] {
+            let linear = dock.main_surface_mut()[NodeIndex::root()].get_linear_mut().unwrap();
+            let mut shares = linear.shares().to_vec();
+            let drift = shares[1] * 0.02;
+            shares[0] += drift;
+            shares[1] -= drift;
+            linear.set_shares(shares);
+            prepare_sizes(&mut dock, &mut sizes, area(span));
+            assert!((width(&dock, Pane::Hosts) - original).abs() <= 0.5);
+        }
+    }
+
+    #[test]
+    fn deliberate_host_divider_change_is_remembered() {
+        let mut dock = new();
+        sync(&mut dock, &[1]);
+        show(&mut dock, Pane::Hosts, &Vec::new());
+        let mut sizes = Sizes::default();
+        let area = |width| egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 800.0));
+        prepare_sizes(&mut dock, &mut sizes, area(1200.0));
+        let original = width(&dock, Pane::Hosts);
+        let root = NodeIndex::root();
+        let linear = dock.main_surface_mut()[root].get_linear_mut().unwrap();
+        let mut shares = linear.shares().to_vec();
+        let shift = shares[1] * 0.1;
+        shares[0] += shift;
+        shares[1] -= shift;
+        linear.set_shares(shares);
+        finish_sizes(&mut dock, &mut sizes);
+        prepare_sizes(&mut dock, &mut sizes, area(1200.0));
+        let chosen = width(&dock, Pane::Hosts);
+        assert!(chosen > original + 1.0);
+        prepare_sizes(&mut dock, &mut sizes, area(1400.0));
+        assert!((width(&dock, Pane::Hosts) - chosen).abs() <= 0.5);
     }
 
     #[test]

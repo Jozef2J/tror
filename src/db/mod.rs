@@ -410,6 +410,7 @@ pub struct DbPanel {
     shown_at: f64,
     now: f64,
     filter: String,
+    profile_filter: String,
 }
 
 fn unguarded(sql: &str) -> bool {
@@ -711,10 +712,28 @@ impl DbPanel {
         let names: Vec<(String, String)> = self
             .store
             .iter::<DbProfile>()
-            .map(|p| (p.name.clone(), p.kind.label().to_owned()))
+            .map(|p| {
+                let address = if p.kind == DbKind::Sqlite {
+                    p.file.clone()
+                } else {
+                    format!("{}:{}", p.host, p.port)
+                };
+                (p.name.clone(), format!("{} · {address}", p.kind.label()))
+            })
             .collect();
         let list_id = egui::Id::unique("tror_db_profile");
         let mut action = crate::widgets::profile_dialogs(&ctx, pal, list_id, &names);
+        if !active {
+            egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 0)).show(ui, |ui| {
+                if let Some(next) = self.chooser(ui, pal, &names, list_id) {
+                    action = Some(next);
+                }
+            });
+            if let Some(action) = action {
+                self.profile_action(&ctx, action);
+            }
+            return;
+        }
         let mut refresh = false;
         let mut import_sql = false;
         let mut disconnect = false;
@@ -736,7 +755,7 @@ impl DbPanel {
                         let chip = chip.on_hover_cursor(egui::CursorIcon::PointingHand);
                         ui.painter().rect_filled(rect, 6.0, if chip.hovered() { pal.surface_hover } else { pal.surface });
                         let (dot, pulse) = if self.version.is_some() {
-                            (egui::Color32::from_rgb(0x3f, 0xb9, 0x50), false)
+                            (crate::widgets::ok_color(ui), false)
                         } else if self.busy && active {
                             (pal.accent, true)
                         } else if self.error {
@@ -751,7 +770,7 @@ impl DbPanel {
                         job.append(&place, 0.0, egui::TextFormat::simple(FontId::proportional(13.0), pal.faint));
                         let galley = ui.painter().layout_job(job);
                         ui.painter_at(egui::Rect::from_min_max(egui::pos2(rect.left() + 22.0, rect.top()), egui::pos2(rect.right() - 20.0, rect.bottom()))).galley(egui::pos2(rect.left() + 22.0, rect.center().y - galley.size().y / 2.0), galley, pal.text);
-                        crate::widgets::paint_glyph(ui.painter(), egui::pos2(rect.right() - 11.0, rect.center().y), crate::widgets::Icon::Down, pal.faint);
+                        crate::widgets::chevron(ui.painter(), egui::pos2(rect.right() - 11.0, rect.center().y), true, pal.faint);
                         if pulse {
                             ui.ctx().request_repaint();
                         }
@@ -798,14 +817,8 @@ impl DbPanel {
                                     }
                                 }
                             });
-                        if count > 0 {
-                            if active {
-                                if icon_button(ui, pal, Icon::Unplug).clicked() {
-                                    disconnect = true;
-                                }
-                            } else if icon_button(ui, pal, Icon::Connect).clicked() {
-                                action = Some(crate::widgets::ProfileAction::Select(self.selected));
-                            }
+                        if icon_button(ui, pal, Icon::Unplug).clicked() {
+                            disconnect = true;
                         }
                         if self.version.is_some() {
                             if icon_button(ui, pal, Icon::Refresh).clicked() {
@@ -828,29 +841,8 @@ impl DbPanel {
             });
         let y = ui.cursor().top();
         ui.painter().hline(ui.max_rect().x_range(), y, Stroke::new(1.0, pal.border));
-        match action {
-            Some(crate::widgets::ProfileAction::Select(i)) => {
-                if self.conn.is_some() {
-                    self.disconnect();
-                }
-                self.selected = i;
-                self.connect(&ctx);
-            }
-            Some(crate::widgets::ProfileAction::Edit(i)) => {
-                let name = self.store.get::<DbProfile>(i).map(|p| p.name.clone());
-                remote::ask_editor(remote::Section::Databases, name, false);
-            }
-            Some(crate::widgets::ProfileAction::Rename(i, name)) => {
-                let _ = self.store.rename::<DbProfile>(i, name);
-            }
-            Some(crate::widgets::ProfileAction::Delete(i)) => {
-                if i < self.store.count::<DbProfile>() && !(active && i == self.selected) {
-                    let _ = self.store.remove::<DbProfile>(i);
-                    self.selected = self.selected.min(self.store.count::<DbProfile>().saturating_sub(1));
-                }
-            }
-            Some(crate::widgets::ProfileAction::Add) => self.open_editor(true),
-            None => {}
+        if let Some(action) = action {
+            self.profile_action(&ctx, action);
         }
         if disconnect {
             self.disconnect();
@@ -872,7 +864,12 @@ impl DbPanel {
             }
         }
         if self.version.is_none() {
-            self.chooser(ui, pal, &names, &ctx);
+            if self.conn.is_some() && self.busy {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(RichText::new(tr!("Подключение…")).color(pal.subtext));
+                });
+            }
             return;
         }
         let rect = ui.available_rect_before_wrap();
@@ -899,6 +896,42 @@ impl DbPanel {
             ui.new_child(egui::UiBuilder::new().max_rect(main_rect.shrink2(egui::vec2(8.0, 0.0))));
         self.main(&mut main_ui, pal, font_size);
         ui.advance_cursor_after_rect(rect);
+    }
+
+    fn profile_action(&mut self, ctx: &egui::Context, action: crate::widgets::ProfileAction) {
+        use crate::widgets::ProfileAction;
+        match action {
+            ProfileAction::Select(i) => {
+                if self.conn.is_some() {
+                    if i == self.selected {
+                        return;
+                    }
+                    self.disconnect();
+                }
+                self.selected = i;
+                self.profile_filter.clear();
+                self.connect(ctx);
+            }
+            ProfileAction::Edit(i) => {
+                let name = self.store.get::<DbProfile>(i).map(|p| p.name.clone());
+                remote::ask_editor(remote::Section::Databases, name, false);
+            }
+            ProfileAction::Rename(i, name) => {
+                if self.store.rename::<DbProfile>(i, name.clone()).is_ok() && self.conn.is_some() && i == self.selected {
+                    self.profile = name;
+                }
+            }
+            ProfileAction::Delete(i) => {
+                if i < self.store.count::<DbProfile>() && !(self.conn.is_some() && i == self.selected) {
+                    let _ = self.store.remove::<DbProfile>(i);
+                    if self.selected > i {
+                        self.selected -= 1;
+                    }
+                    self.selected = self.selected.min(self.store.count::<DbProfile>().saturating_sub(1));
+                }
+            }
+            ProfileAction::Add => self.open_editor(true),
+        }
     }
 
     fn table_queries(&self, schema: &str, table: &str) -> Vec<(&'static str, String)> {

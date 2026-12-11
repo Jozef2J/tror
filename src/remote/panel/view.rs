@@ -260,7 +260,7 @@ impl RemotePanel {
                             if selected { pal.accent } else { pal.subtext },
                         );
                         let show_connect = selected || ui.rect_contains_pointer(rect);
-                        let button_w = if show_connect { 56.0 } else { 0.0 };
+                        let button_w = 56.0;
                         let text_right = rect.right() - 8.0 - button_w - if production { 14.0 } else { 0.0 };
                         let clip = Rect::from_min_max(
                             egui::pos2(rect.left() + 32.0, rect.top()),
@@ -294,10 +294,10 @@ impl RemotePanel {
                                 egui::pos2(rect.right() - 30.0, rect.center().y - 12.0),
                                 egui::vec2(26.0, 24.0),
                             );
-                            let mut slot = ui.new_child(egui::UiBuilder::new().max_rect(at));
+                            let mut slot = ui.new_child(egui::UiBuilder::new().id_salt((self.id, index, "connect")).max_rect(at));
                             pressed = icon_hint(&mut slot, pal, Icon::Connect, tr!("Подключить")).clicked();
                             let edit = at.translate(egui::vec2(-28.0, 0.0));
-                            let mut slot = ui.new_child(egui::UiBuilder::new().max_rect(edit));
+                            let mut slot = ui.new_child(egui::UiBuilder::new().id_salt((self.id, index, "edit")).max_rect(edit));
                             if icon_hint(&mut slot, pal, Icon::Pencil, tr!("Изменить профиль")).clicked() {
                                 action = Some(ProfileAction::Edit(index));
                             }

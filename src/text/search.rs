@@ -12,6 +12,9 @@ use crate::widgets::{Icon, icon_button};
 
 pub const MAX_MATCHES: usize = 100_000;
 const SYNC_LIMIT: usize = 256 * 1024;
+const BAR_ROW: f32 = 32.0;
+const BAR_GAP: f32 = 6.0;
+const BAR_INSET: f32 = 18.0;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Pending {
@@ -268,13 +271,14 @@ impl SearchState {
     }
 
     pub fn bar_height(&self) -> f32 {
-        if self.replacing { 84.0 } else { 48.0 }
+        BAR_INSET + BAR_ROW + if self.replacing { BAR_GAP + BAR_ROW } else { 0.0 }
     }
 
     pub fn bar(&mut self, ui: &mut egui::Ui, pal: &Palette, selection: Option<(usize, usize)>) -> BarOut {
         let mut out = BarOut::Keep;
         let info = self.info(pal, selection);
         let s = self;
+        let replacing = s.replacing;
         let tiny = |ui: &mut egui::Ui, value: &mut bool, label: &str, hint: &str| -> bool {
             let text = RichText::new(label).monospace().size(11.5).color(if *value { pal.accent } else { pal.faint });
             let button = egui::Button::new(text).fill(if *value { pal.surface_hover } else { egui::Color32::TRANSPARENT });
@@ -290,7 +294,7 @@ impl SearchState {
                 .corner_radius(6.0)
                 .inner_margin(egui::Margin { left: 8, right: 2, top: 3, bottom: 3 })
                 .show(ui, |ui| {
-                    ui.set_width(width - 12.0);
+                    ui.set_width((width - 10.0).max(0.0));
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 1.0;
                         ui.spacing_mut().button_padding = egui::vec2(3.0, 1.0);
@@ -298,29 +302,24 @@ impl SearchState {
                     });
                 });
         };
-        egui::Frame::new()
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let row_width = ui.available_width();
+        let row_layout = || egui::Layout::left_to_right(egui::Align::Center);
+        ui.allocate_ui_with_layout(egui::vec2(row_width, BAR_ROW), row_layout(), |ui| {
                     ui.spacing_mut().item_spacing.x = 3.0;
                     let (rect, toggle) = ui.allocate_exact_size(egui::vec2(20.0, 24.0), Sense::click());
                     if toggle.hovered() {
                         ui.painter().rect_filled(rect, 4.0, pal.surface);
                     }
-                    let c = rect.center();
-                    let points = if s.replacing {
-                        [c + egui::vec2(-4.0, -2.0), c + egui::vec2(0.0, 2.0), c + egui::vec2(4.0, -2.0)]
-                    } else {
-                        [c + egui::vec2(-2.0, -4.0), c + egui::vec2(2.0, 0.0), c + egui::vec2(-2.0, 4.0)]
-                    };
-                    ui.painter().add(egui::Shape::line(points.to_vec(), egui::Stroke::new(1.5, pal.subtext)));
-                    let hint = if s.replacing { tr!("Скрыть замену") } else { tr!("Показать замену (Ctrl+H)") };
+                    crate::widgets::chevron(ui.painter(), rect.center(), replacing, pal.subtext);
+                    let hint = if replacing { tr!("Скрыть замену") } else { tr!("Показать замену (Ctrl+H)") };
                     toggle.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, hint));
                     if toggle
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
                         .on_hover_text(hint)
                         .clicked()
                     {
-                        s.replacing = !s.replacing;
+                        s.replacing = !replacing;
                         s.replace_mode = s.replacing;
                         ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
                     }
@@ -342,8 +341,8 @@ impl SearchState {
                         let shown = ui.fonts_mut(|f| f.layout_no_wrap(info.text().to_owned(), egui::FontId::proportional(11.5), pal.subtext).size().x);
                         ui.add_sized(egui::vec2((shown + 6.0).min(110.0), 24.0), egui::Label::new(info.small()).truncate());
                     }
-                    let width = (ui.available_width() - 2.0).min(560.0);
-                    let text_w = (width - 12.0 - 3.0 * 25.0 - 6.0).max(60.0);
+                    let width = ui.available_width().max(0.0);
+                    let text_w = (width - 10.0 - 3.0 * 25.0).max(0.0);
                     ui.allocate_ui_with_layout(egui::vec2(width, 28.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     field(ui, width, &mut |ui| {
                         let query = ui.add(
@@ -377,17 +376,27 @@ impl SearchState {
                         s.pending = Some(Pending::FromAnchor);
                         s.last_replaced = None;
                     }
-                });
-                if !s.replacing {
-                    return;
-                }
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
+        });
+        if !replacing {
+            return out;
+        }
+        if ui.ctx().viewport_id() != egui::ViewportId::ROOT
+            && ui.ctx().content_rect().height() + 1.0 < BAR_INSET + 2.0 * BAR_ROW + BAR_GAP
+        {
+            return out;
+        }
+        ui.add_space(BAR_GAP);
+        ui.allocate_ui_with_layout(egui::vec2(row_width, BAR_ROW), row_layout(), |ui| {
+                    ui.spacing_mut().item_spacing.x = 3.0;
                     ui.add_space(23.0);
-                    let width = (ui.available_width() - 230.0).clamp(140.0, 560.0);
                     let ready = !s.query.is_empty();
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let more = crate::widgets::dots_button(ui, pal).on_hover_text(tr!("Ещё"));
+                    let all = ui.add_enabled(ready, Button::new(tr!("Заменить все")).min_size(egui::vec2(0.0, 26.0)));
+                    let one = ui.add_enabled(ready, Button::new(tr!("Заменить")).min_size(egui::vec2(0.0, 26.0)));
+                    let width = ui.available_width().max(0.0);
                     let mut enter = false;
+                    ui.allocate_ui_with_layout(egui::vec2(width, 28.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     field(ui, width, &mut |ui| {
                         let hint = if s.regex { "$1, ${name}" } else { tr!("Заменить на") };
                         let replace = ui.add(
@@ -408,13 +417,13 @@ impl SearchState {
                             replace.request_focus();
                         }
                     });
-                    if (ui.add_enabled(ready, Button::new(tr!("Заменить"))).clicked() || enter) && ready {
+                    });
+                    if (one.clicked() || enter) && ready {
                         s.pending = Some(Pending::Replace);
                     }
-                    if ui.add_enabled(ready, Button::new(tr!("Заменить все"))).clicked() {
+                    if all.clicked() {
                         s.pending = Some(Pending::ReplaceAll);
                     }
-                    let more = crate::widgets::dots_button(ui, pal).on_hover_text(tr!("Ещё"));
                     egui::Popup::menu(&more)
                         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                         .show(|ui| {
@@ -686,6 +695,43 @@ pub fn pattern(query: &str, regex: bool, case: bool, word: bool) -> Result<Regex
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn find_bar_fits_both_native_heights() {
+        use egui_kittest::{Harness, kittest::Queryable};
+
+        let pal = crate::theme::palette(true, 0, &Default::default());
+        let render = |replacing| {
+            let search = SearchState { replacing, ..Default::default() };
+            let height = search.bar_height();
+            let mut harness = Harness::builder()
+                .with_size(egui::vec2(540.0, height))
+                .build_ui_state(
+                    move |ui, search: &mut SearchState| {
+                        let _ = search.bar(ui, &pal, None);
+                    },
+                    search,
+                );
+            harness.run_steps(3);
+            let mut rects: Vec<_> = harness.get_all_by_role(egui::accesskit::Role::TextInput)
+                .map(|node| node.rect()).collect();
+            rects.sort_by(|a, b| a.top().total_cmp(&b.top()));
+            assert_eq!(rects.len(), if replacing { 2 } else { 1 });
+            for rect in &rects {
+                assert!(rect.bottom() <= height - 3.0, "{rect:?}");
+            }
+            if replacing {
+                assert!(rects[1].top() - rects[0].bottom() >= BAR_GAP);
+                assert!((rects[1].left() - rects[0].left()).abs() <= 1.0);
+            }
+            rects[0]
+        };
+        let collapsed = render(false);
+        let expanded = render(true);
+        assert!((collapsed.top() - expanded.top()).abs() <= 1.0);
+        assert!((collapsed.left() - expanded.left()).abs() <= 1.0);
+        assert!((collapsed.right() - expanded.right()).abs() <= 1.0);
+    }
 
     fn step(s: &mut SearchState, d: &mut Document, pending: Pending) {
         s.pending = Some(pending);

@@ -918,7 +918,12 @@ impl<Tab> DockArea<'_, Tab> {
         } else {
             0.0
         };
-        if range > 0.0 {
+        if range > 0.0
+            && (response.dragged()
+                || arrow_key_offset.is_some()
+                || accesskit_steps != 0.0
+                || accesskit_value.is_some())
+        {
             let delta = arrow_key_offset.unwrap_or(dim(response.drag_delta()));
             let boundary = shares::boundary(shares, index);
             let mut target = accesskit_value.unwrap_or(boundary)

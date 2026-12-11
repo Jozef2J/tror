@@ -26,122 +26,133 @@ impl DbPanel {
         ui: &mut Ui,
         pal: &Palette,
         names: &[(String, String)],
-        ctx: &egui::Context,
-    ) {
-        let mut connect = None;
-        let mut add = false;
-        let mut edit = None;
-        let list_id = egui::Id::unique("tror_db_profile");
-        egui::Frame::new()
-            .inner_margin(egui::Margin::symmetric(24, 20))
-            .show(ui, |ui| {
-                ui.set_max_width(420.0);
-                if self.busy && self.conn.is_some() {
-                    ui.horizontal(|ui| {
-                        let (rect, _) =
-                            ui.allocate_exact_size(egui::vec2(16.0, 16.0), Sense::hover());
-                        let turn = (self.now * 3.0) as f32;
-                        for i in 0..6 {
-                            let a = turn + i as f32 * std::f32::consts::PI / 3.0;
-                            let d = egui::vec2(a.cos(), a.sin());
-                            ui.painter().line_segment(
-                                [rect.center() + d * 1.5, rect.center() + d * 6.0],
-                                Stroke::new(2.0, pal.accent),
-                            );
-                        }
-                        ui.label(
-                            RichText::new(tf!(
-                                "Подключение к «{}»…",
-                                "Connecting to \"{}\"…",
-                                self.profile
-                            ))
-                            .color(pal.subtext),
-                        );
-                    });
-                    ui.ctx().request_repaint();
-                    return;
-                }
-                ui.label(
-                    RichText::new(if names.is_empty() {
-                        tr!("Добавьте подключение к базе данных")
-                    } else {
-                        tr!("Выберите подключение")
-                    })
-                    .color(pal.subtext),
-                );
-                ui.add_space(8.0);
-                let mut order: Vec<usize> = (0..names.len()).collect();
-                order.sort_by_cached_key(|&i| names[i].0.to_lowercase());
-                for index in order {
-                    let (name, kind) = &names[index];
-                    let (rect, response) = ui.allocate_exact_size(
-                        egui::vec2(ui.available_width().min(420.0), 32.0),
-                        Sense::click(),
-                    );
-                    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-                    response.widget_info(|| {
-                        egui::WidgetInfo::labeled(
-                            egui::Role::Button,
-                            true,
-                            tf!("Подключить «{name}»", "Connect \"{name}\""),
-                        )
-                    });
-                    if response.hovered() {
-                        ui.painter().rect_filled(rect, 6.0, pal.surface);
-                    }
-                    crate::widgets::paint_glyph(
-                        ui.painter(),
-                        egui::pos2(rect.left() + 14.0, rect.center().y),
-                        crate::widgets::Icon::Table,
-                        pal.accent,
-                    );
-                    ui.painter().text(
-                        egui::pos2(rect.left() + 30.0, rect.center().y),
-                        egui::Align2::LEFT_CENTER,
-                        name,
-                        FontId::proportional(13.5),
-                        pal.text,
-                    );
-                    ui.painter().text(
-                        egui::pos2(rect.right() - 10.0, rect.center().y),
-                        egui::Align2::RIGHT_CENTER,
-                        kind,
-                        FontId::proportional(12.0),
-                        pal.faint,
-                    );
-                    if response.clicked() {
-                        connect = Some(index);
-                    }
-                    response.context_menu(|ui| {
-                        if let Some(crate::widgets::ProfileAction::Edit(i)) = crate::widgets::profile_menu(ui, pal, list_id, index, name) {
-                            edit = Some(i);
-                        }
-                    });
-                }
-                ui.add_space(6.0);
-                let link = ui
-                    .add(
-                        egui::Button::new(
-                            RichText::new(tr!("+ Новое подключение")).color(pal.accent),
-                        )
-                        .frame(false),
-                    )
-                    .on_hover_cursor(egui::CursorIcon::PointingHand);
-                if link.clicked() {
-                    add = true;
+        list_id: egui::Id,
+    ) -> Option<crate::widgets::ProfileAction> {
+        use crate::widgets::{Icon, ProfileAction, icon_hint};
+        let mut action = None;
+        ui.take_available_width();
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(tr!("Подключения")).strong().color(pal.text));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if crate::widgets::plus_button(ui, pal, egui::vec2(26.0, 24.0))
+                    .on_hover_text(tr!("Добавить подключение…"))
+                    .clicked()
+                {
+                    action = Some(ProfileAction::Add);
                 }
             });
-        if let Some(index) = connect {
-            self.selected = index;
-            self.connect(ctx);
+        });
+        ui.add_space(4.0);
+        let field = ui.add(
+            TextEdit::singleline(&mut self.profile_filter)
+                .id_salt("db_profile_search")
+                .hint_text(tr!("Поиск…"))
+                .margin(egui::Margin::symmetric(8, 4))
+                .min_size(egui::vec2(0.0, 24.0))
+                .align(egui::Align2::LEFT_CENTER)
+                .desired_width(f32::INFINITY),
+        );
+        let needle = self.profile_filter.trim().to_lowercase();
+        let mut order: Vec<usize> = (0..names.len())
+            .filter(|&i| names[i].0.to_lowercase().contains(&needle) || names[i].1.to_lowercase().contains(&needle))
+            .collect();
+        order.sort_by_cached_key(|&i| names[i].0.to_lowercase());
+        if field.has_focus() && !order.is_empty() {
+            let (up, down) = ui.input(|i| (i.key_pressed(Key::ArrowUp), i.key_pressed(Key::ArrowDown)));
+            if up || down {
+                let at = order.iter().position(|&i| i == self.selected);
+                let next = match (at, down) {
+                    (Some(at), true) => (at + 1).min(order.len() - 1),
+                    (Some(at), false) => at.saturating_sub(1),
+                    (None, _) => 0,
+                };
+                self.selected = order[next];
+            }
         }
-        if let Some(index) = edit {
-            self.selected = index;
-            self.open_editor(false);
+        if field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && !order.is_empty() {
+            let index = if order.contains(&self.selected) { self.selected } else { order[0] };
+            self.profile_filter.clear();
+            return Some(ProfileAction::Select(index));
         }
-        if add {
-            self.open_editor(true);
+        if (field.has_focus() || field.lost_focus()) && ui.input(|i| i.key_pressed(Key::Escape)) {
+            self.profile_filter.clear();
         }
+        ui.add_space(6.0);
+        if self.error && !self.status.is_empty() {
+            ui.add(egui::Label::new(RichText::new(&self.status).small().color(pal.warn)).wrap());
+            ui.add_space(4.0);
+        }
+        if names.is_empty() {
+            ui.label(RichText::new(tr!("Добавьте подключение к базе данных")).small().color(pal.subtext));
+            ui.add_space(6.0);
+            if ui.add(crate::widgets::secondary(tr!("Создать профиль"), pal)).clicked() {
+                action = Some(ProfileAction::Add);
+            }
+        } else if order.is_empty() {
+            ui.label(RichText::new(tr!("Ничего не найдено")).small().color(pal.subtext));
+        } else {
+            ScrollArea::vertical()
+                .id_salt("db_profile_rows")
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    for index in order {
+                        let (name, address) = &names[index];
+                        let (rect, response) = ui.allocate_exact_size(
+                            egui::vec2(ui.available_width(), 38.0),
+                            Sense::click(),
+                        );
+                        let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+                        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+                        let selected = index == self.selected;
+                        let painter = ui.painter_at(rect);
+                        if selected || response.hovered() {
+                            painter.rect_filled(rect, 6.0, if selected { pal.surface } else { pal.crust });
+                        }
+                        crate::widgets::paint_glyph(
+                            &painter,
+                            egui::pos2(rect.left() + 16.0, rect.center().y),
+                            Icon::Database,
+                            if selected { pal.accent } else { pal.subtext },
+                        );
+                        let clip = egui::Rect::from_min_max(
+                            egui::pos2(rect.left() + 32.0, rect.top()),
+                            egui::pos2((rect.right() - 64.0).max(rect.left() + 32.0), rect.bottom()),
+                        );
+                        let text = ui.painter_at(clip);
+                        text.text(egui::pos2(clip.left(), rect.top() + 11.0), Align2::LEFT_CENTER, name, FontId::proportional(13.0), pal.text);
+                        text.text(egui::pos2(clip.left(), rect.top() + 27.0), Align2::LEFT_CENTER, address, FontId::proportional(11.5), pal.faint);
+                        if selected || ui.rect_contains_pointer(rect) {
+                            let at = egui::Rect::from_min_size(
+                                egui::pos2(rect.right() - 30.0, rect.center().y - 12.0),
+                                egui::vec2(26.0, 24.0),
+                            );
+                            let mut slot = ui.new_child(egui::UiBuilder::new().id_salt((index, "db_connect")).max_rect(at));
+                            let hint = tf!("Подключить «{name}»", "Connect \"{name}\"");
+                            if icon_hint(&mut slot, pal, Icon::Connect, &hint).clicked() {
+                                action = Some(ProfileAction::Select(index));
+                            }
+                            let mut slot = ui.new_child(egui::UiBuilder::new().id_salt((index, "db_edit")).max_rect(at.translate(egui::vec2(-28.0, 0.0))));
+                            if icon_hint(&mut slot, pal, Icon::Pencil, tr!("Изменить профиль")).clicked() {
+                                action = Some(ProfileAction::Edit(index));
+                            }
+                        }
+                        response.context_menu(|ui| {
+                            if let Some(next) = crate::widgets::profile_menu(ui, pal, list_id, index, name) {
+                                action = Some(next);
+                            }
+                        });
+                        if response.clicked() && action.is_none() {
+                            self.selected = index;
+                        }
+                        if response.double_clicked() {
+                            action = Some(ProfileAction::Select(index));
+                        }
+                    }
+                });
+        }
+        action
     }
 
     fn stash(&mut self) -> Sheet {

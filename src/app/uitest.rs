@@ -154,8 +154,8 @@ fn ui_database_search_finds_rows() {
     harness.get_by_label("goods · строк: 1");
     harness.get_by_label("users · строк: 1");
     harness.get_by_label("Отключиться").click();
-    wait(&mut harness, "отключение от базы", |h| h.query_by_label("Подключить").is_some());
-    harness.get_by_label("Подключить").click();
+    wait(&mut harness, "отключение от базы", |h| h.query_by_label("Подключить «shop»").is_some());
+    harness.get_by_label("Подключить «shop»").click();
     wait(&mut harness, "повторное подключение", |h| h.query_by_label("Отключиться").is_some());
 
 }
@@ -173,13 +173,46 @@ fn ui_database_profiles_add_and_save() {
     harness.run_steps(3);
     let databases = |h: &Harness<'_, TrorApp>| crate::remote::Store::load(stored(h.state())).count::<crate::db::DbProfile>();
     let before = databases(&harness);
-    harness.get_by_label("+ Новое подключение").click();
+    harness.get_by_label("Создать профиль").click();
     harness.run_steps(3);
     harness.get_by_label(&format!("Базы данных · {}", before + 1));
     harness.get_by_label("Сохранить").click();
     harness.run_steps(3);
     assert!(harness.query_by_label_contains("Базы данных ·").is_none());
     assert_eq!(databases(&harness), before + 1);
+}
+
+#[test]
+#[ignore]
+fn ui_database_profiles_sort_filter_and_edit() {
+    sandbox("db_profiles_list");
+    let mut harness = app();
+    {
+        let state = harness.state_mut();
+        let mut store = crate::remote::Store::load(stored(state));
+        store.replace(vec![
+            crate::db::DbProfile { name: "zeta".into(), host: "db-zeta.example".into(), ..Default::default() },
+            crate::db::DbProfile { name: "Alpha".into(), host: "db-alpha.example".into(), ..Default::default() },
+        ]).unwrap();
+        let floats = state.settings.floats.clone();
+        dock::show(&mut state.dock, Pane::Db, &floats);
+    }
+    harness.run_steps(3);
+    assert!(harness.get_by_label("Alpha").rect().top() < harness.get_by_label("zeta").rect().top());
+    harness.get_by_label("Alpha").click();
+    harness.run_steps(2);
+    harness.get_by_label("Подключить «Alpha»");
+    harness.get_by_label("Изменить профиль").click();
+    harness.run_steps(3);
+    harness.get_by_label("Сохранить");
+    harness.get_by_label("Отмена").click();
+    harness.run_steps(3);
+    harness.get_by_role(egui::accesskit::Role::TextInput).click();
+    harness.run_steps(1);
+    harness.event(egui::Event::Text("DB-ZETA".into()));
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Alpha").is_none());
+    harness.get_by_label("zeta");
 }
 
 #[test]
@@ -236,16 +269,26 @@ fn ui_find_and_replace_in_document() {
     harness.run_steps(3);
     harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::H);
     harness.run_steps(3);
-    let top = |h: &Harness<'_, TrorApp>| h.get_all_by_role(egui::accesskit::Role::TextInput)
-        .map(|n| n.rect().top()).min_by(f32::total_cmp).unwrap();
-    let original = top(&harness);
+    let query_rect = |h: &Harness<'_, TrorApp>| h.get_all_by_role(egui::accesskit::Role::TextInput)
+        .map(|n| n.rect()).min_by(|a, b| a.top().total_cmp(&b.top())).unwrap();
+    let original = query_rect(&harness);
+    let check_position = |h: &Harness<'_, TrorApp>| {
+        let rect = query_rect(h);
+        assert!((rect.top() - original.top()).abs() <= 1.0);
+        assert!((rect.left() - original.left()).abs() <= 1.0);
+        assert!((rect.right() - original.right()).abs() <= 1.0);
+    };
     for _ in 0..3 {
         harness.get_by_label("Скрыть замену").click();
-        harness.run_steps(3);
-        assert!((top(&harness) - original).abs() <= 1.0);
+        for _ in 0..3 {
+            harness.run_steps(1);
+            check_position(&harness);
+        }
         harness.get_by_label("Показать замену (Ctrl+H)").click();
-        harness.run_steps(3);
-        assert!((top(&harness) - original).abs() <= 1.0);
+        for _ in 0..3 {
+            harness.run_steps(1);
+            check_position(&harness);
+        }
     }
     let mut inputs: Vec<_> = harness
         .get_all_by_role(egui::accesskit::Role::TextInput)

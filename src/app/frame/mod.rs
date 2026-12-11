@@ -445,10 +445,7 @@ impl eframe::App for TrorApp {
             .collect();
         dock::pins_first(&mut dock, &pinned);
         let pressed = ctx.input(|i| i.pointer.any_down());
-        let resizing = pressed && matches!(ctx.output(|o| o.cursor_icon), egui::CursorIcon::ResizeHorizontal | egui::CursorIcon::ResizeVertical);
-        if resizing {
-            dock::keep_sizes(&mut dock, &mut self.sizes, true);
-        }
+        dock::finish_sizes(&mut dock, &mut self.sizes);
         if std::mem::take(&mut self.sizes.changed) {
             self.settings.remember_sizes(&self.sizes);
         }
