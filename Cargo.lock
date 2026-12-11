@@ -5337,7 +5337,7 @@ dependencies = [
  "egui_stack",
  "encoding_rs",
  "flate2",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "keyring-core",
  "log",
  "memchr",
