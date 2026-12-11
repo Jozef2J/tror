@@ -59,7 +59,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          - os: ubuntu-24.04
             artifact: trorpad-linux-x86_64
           - os: windows-latest
             artifact: trorpad-windows-x86_64
@@ -92,6 +92,14 @@ jobs:
           cargo test --locked live_sftp -- --ignored --test-threads=1
           cargo test --locked live_ftp_server -- --ignored --test-threads=1
       - run: cargo build --release --locked
+      - if: runner.os == 'Linux'
+        name: Check Linux binary compatibility
+        run: |
+          highest=$(readelf --version-info target/release/trorpad | grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' | sort -Vu | tail -1)
+          echo "Required GLIBC: $highest"
+          test -n "$highest"
+          test "$(printf '%s\n' "$highest" GLIBC_2.39 | sort -V | tail -1)" = GLIBC_2.39
+          target/release/trorpad --version
       - if: runner.os == 'Linux'
         name: Speed check
         run: |

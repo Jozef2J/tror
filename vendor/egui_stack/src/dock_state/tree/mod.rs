@@ -243,7 +243,7 @@ impl<Tab> Tree<Tab> {
 
     /// Returns an [`Iterator`] of [`NodeIndex`] ordered in a breadth first manner, from the
     /// root: a parent always comes before its children. Free slots are skipped.
-    pub(crate) fn breadth_first_index_iter(&self) -> impl Iterator<Item = NodeIndex> + use<Tab> {
+    pub fn breadth_first_index_iter(&self) -> impl Iterator<Item = NodeIndex> + use<Tab> {
         let mut order = Vec::new();
         if !self.nodes.is_empty() {
             let mut queue = VecDeque::from([NodeIndex::root()]);

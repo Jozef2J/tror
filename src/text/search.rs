@@ -313,9 +313,11 @@ impl SearchState {
                         [c + egui::vec2(-2.0, -4.0), c + egui::vec2(2.0, 0.0), c + egui::vec2(-2.0, 4.0)]
                     };
                     ui.painter().add(egui::Shape::line(points.to_vec(), egui::Stroke::new(1.5, pal.subtext)));
+                    let hint = if s.replacing { tr!("Скрыть замену") } else { tr!("Показать замену (Ctrl+H)") };
+                    toggle.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, hint));
                     if toggle
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .on_hover_text(if s.replacing { tr!("Скрыть замену") } else { tr!("Показать замену (Ctrl+H)") })
+                        .on_hover_text(hint)
                         .clicked()
                     {
                         s.replacing = !s.replacing;

@@ -415,6 +415,7 @@ impl eframe::App for TrorApp {
         self.console_shown = false;
         self.settings_shown = false;
         CentralPanel::no_frame().show(ui, |ui| {
+            dock::enforce_min(&mut dock);
             dock::prepare_sizes(&mut dock, &mut self.sizes, ui.available_rect_before_wrap());
             DockArea::new(&mut dock)
                 .painter(&dock::TAB_PAINTER)
@@ -445,12 +446,13 @@ impl eframe::App for TrorApp {
         dock::pins_first(&mut dock, &pinned);
         let pressed = ctx.input(|i| i.pointer.any_down());
         let resizing = pressed && matches!(ctx.output(|o| o.cursor_icon), egui::CursorIcon::ResizeHorizontal | egui::CursorIcon::ResizeVertical);
-        dock::keep_sizes(&mut dock, &mut self.sizes, resizing);
+        if resizing {
+            dock::keep_sizes(&mut dock, &mut self.sizes, true);
+        }
         if std::mem::take(&mut self.sizes.changed) {
             self.settings.remember_sizes(&self.sizes);
         }
         if !pressed {
-            dock::enforce_min(&mut dock);
             let origin = ctx
                 .input(|i| i.viewport().inner_rect)
                 .map_or(egui::Pos2::ZERO, |r| r.min);

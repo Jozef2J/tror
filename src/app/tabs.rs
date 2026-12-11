@@ -784,7 +784,7 @@ const FADED: u8 = 70;
 
 impl TrorApp {
     pub(super) fn find_popup(&mut self, ctx: &egui::Context, pal: &Palette, actions: &mut Vec<Action>) {
-        let anchor = self.find.anchor.take();
+        let anchor = self.find.anchor;
         let id = egui::ViewportId::from_hash_of("tror_find_window");
         let find = &mut self.find;
         if !self.search.open && !find.files {
@@ -793,6 +793,9 @@ impl TrorApp {
             find.on_top = None;
             find.owned = false;
             find.content = 0.0;
+            find.anchor = None;
+            find.placed = None;
+            find.moved = false;
             return;
         }
         let app_focused = ctx.input(|i| i.viewport().focused).unwrap_or(true) || find.focused;
@@ -815,9 +818,6 @@ impl TrorApp {
             let area = anchor.unwrap_or(egui::Rect::from_min_size(egui::Pos2::ZERO, root.size()));
             let pos = root.min + area.right_top().to_vec2() + egui::vec2(-width - 12.0, 8.0);
             if find.placed.is_none_or(|p| (p - pos).length() > 1.0) {
-                if find.placed.is_some() {
-                    ctx.send_viewport_cmd_to(id, ViewportCommand::OuterPosition(pos));
-                }
                 find.placed = Some(pos);
             }
         }
@@ -829,7 +829,7 @@ impl TrorApp {
             .with_transparent(!owner::NATIVE_ALPHA)
             .with_inner_size([width, height])
             .with_window_level(if owner::OWNED { egui::WindowLevel::Normal } else { egui::WindowLevel::AlwaysOnTop });
-        if let Some(pos) = find.placed {
+        if !find.moved && let Some(pos) = find.placed {
             builder = builder.with_position(pos);
         }
         let pal = *pal;
@@ -876,7 +876,7 @@ impl TrorApp {
                     }
                     if drag.double_clicked() {
                         self.find.moved = false;
-                        self.find.placed = Some(egui::pos2(f32::MAX, f32::MAX));
+                        self.find.placed = None;
                     }
                     let content = ui
                         .scope(|ui| {
@@ -916,7 +916,7 @@ impl TrorApp {
                             let next = (self.find.height + handle.drag_delta().y).clamp(240.0, 1400.0);
                             if (next - self.find.height).abs() > 0.5 {
                                 self.find.height = next;
-                                ctx.send_viewport_cmd(ViewportCommand::InnerSize(egui::vec2(600.0, next)));
+                                ctx.request_repaint_of(egui::ViewportId::ROOT);
                             }
                         }
                     }

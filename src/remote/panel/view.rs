@@ -358,7 +358,8 @@ impl RemotePanel {
         let mut leave = false;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
-            let width = (ui.available_width() - 56.0).max(60.0);
+            let tools = if self.sftp() { 2.0 } else { 1.0 };
+            let width = (ui.available_width() - tools * 28.0).max(40.0);
             let (rect, chip) = ui.allocate_exact_size(egui::vec2(width, 26.0), Sense::click());
             let chip = chip.on_hover_cursor(egui::CursorIcon::PointingHand);
             let painter = ui.painter_at(rect);
@@ -415,11 +416,12 @@ impl RemotePanel {
             } else {
                 tf!("Подключение к {address}…", "Connecting to {address}…")
             });
+            let popup_width = rect.width().max(180.0);
             egui::Popup::menu(&chip)
+                .width(popup_width)
                 .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                 .show(|ui| {
-                    ui.set_width(rect.width().max(200.0));
-                    ui.set_max_width(rect.width().max(200.0));
+                    ui.set_width((popup_width - 16.0).max(130.0));
                     ui.label(
                         RichText::new(tr!("Переключиться на"))
                             .small()
@@ -437,8 +439,12 @@ impl RemotePanel {
                     if names.len() > 8 {
                         let field = ui.add(
                             TextEdit::singleline(&mut find)
+                                .id_salt(find_id)
                                 .hint_text(tr!("Поиск"))
-                                .desired_width((rect.width().max(200.0) - 16.0).max(80.0)),
+                                .margin(egui::Margin::symmetric(8, 4))
+                                .min_size(egui::vec2(0.0, 26.0))
+                                .align(egui::Align2::LEFT_CENTER)
+                                .desired_width(ui.available_width()),
                         );
                         if !field.has_focus() && find.is_empty() {
                             field.request_focus();
@@ -451,12 +457,13 @@ impl RemotePanel {
                         .max_height(height)
                         .auto_shrink([false, true])
                         .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
                             for (index, other) in &names {
                                 if !needle.is_empty() && !other.to_lowercase().contains(&needle) {
                                     continue;
                                 }
                                 if ui
-                                    .selectable_label(*index == self.selected, other)
+                                    .add(egui::Button::selectable(*index == self.selected, other).truncate().min_size(egui::vec2(ui.available_width(), 0.0)))
                                     .clicked()
                                     && *index != self.selected
                                 {

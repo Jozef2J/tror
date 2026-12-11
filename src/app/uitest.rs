@@ -153,6 +153,11 @@ fn ui_database_search_finds_rows() {
     harness.get_by_label_contains("Найдено строк: 2, таблиц: 2 из 2");
     harness.get_by_label("goods · строк: 1");
     harness.get_by_label("users · строк: 1");
+    harness.get_by_label("Отключиться").click();
+    wait(&mut harness, "отключение от базы", |h| h.query_by_label("Подключить").is_some());
+    harness.get_by_label("Подключить").click();
+    wait(&mut harness, "повторное подключение", |h| h.query_by_label("Отключиться").is_some());
+
 }
 
 #[test]
@@ -231,6 +236,17 @@ fn ui_find_and_replace_in_document() {
     harness.run_steps(3);
     harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::H);
     harness.run_steps(3);
+    let top = |h: &Harness<'_, TrorApp>| h.get_all_by_role(egui::accesskit::Role::TextInput)
+        .map(|n| n.rect().top()).min_by(f32::total_cmp).unwrap();
+    let original = top(&harness);
+    for _ in 0..3 {
+        harness.get_by_label("Скрыть замену").click();
+        harness.run_steps(3);
+        assert!((top(&harness) - original).abs() <= 1.0);
+        harness.get_by_label("Показать замену (Ctrl+H)").click();
+        harness.run_steps(3);
+        assert!((top(&harness) - original).abs() <= 1.0);
+    }
     let mut inputs: Vec<_> = harness
         .get_all_by_role(egui::accesskit::Role::TextInput)
         .map(|n| n.rect().top())

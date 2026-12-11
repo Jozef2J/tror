@@ -381,110 +381,142 @@ pub struct Sizes {
 
 pub fn prepare_sizes(dock: &mut DockState<Pane>, sizes: &mut Sizes, rect: egui::Rect) {
     let tree = dock.main_surface_mut();
-    let root = NodeIndex::root();
-    if let Some(old) = tree[root].rect()
-        && old.is_finite() && old.width() > 1.0 && old.height() > 1.0
-        && (old.size() - rect.size()).length() > 0.5
-    {
-        tree[root].set_rect(rect);
-    }
-    keep_sizes(dock, sizes, false);
-}
-
-pub fn keep_sizes(dock: &mut DockState<Pane>, sizes: &mut Sizes, dragging: bool) {
-    let tree = dock.main_surface_mut();
-    let linears: Vec<NodeIndex> = (0..tree.len())
-        .map(NodeIndex)
-        .filter(|i| tree[*i].get_linear().is_some())
-        .collect();
     let mut seen = std::collections::HashMap::new();
-    for index in linears {
-        let Some(linear) = tree[index].get_linear() else {
-            continue;
-        };
-        let horizontal = matches!(linear.dir, egui_stack::LinearDir::Horizontal);
-        let rect = linear.rect();
-        let span = if horizontal { rect.width() } else { rect.height() };
-        if !span.is_finite() || span < 50.0 {
-            continue;
-        }
-        let children = linear.children().to_vec();
-        let shares = linear.shares().to_vec();
-        let total: f32 = shares.iter().sum();
-        let firsts: Vec<Pane> = children.iter().filter_map(|c| first_tab(tree, *c)).collect();
-        let changed = sizes
-            .seen
-            .get(&index.0)
-            .is_none_or(|(old, panes)| (old - span).abs() > 0.5 || *panes != firsts);
-        seen.insert(index.0, (span, firsts));
-        let sides: Vec<(usize, Pane)> = children
-            .iter()
-            .enumerate()
-            .filter(|(_, c)| side(tree, **c))
-            .filter_map(|(i, c)| Some((i, first_tab(tree, *c)?)))
-            .collect();
-        if sides.is_empty() || sides.len() == children.len() || total <= 0.0 {
-            continue;
-        }
-        let known = |known: &[(Pane, bool, f32)], pane: &Pane| {
-            known
-                .iter()
-                .find(|(p, h, _)| p == pane && *h == horizontal)
-                .map(|(_, _, px)| *px)
-        };
-        let mut updated = shares.clone();
-        if changed {
-            let mut fixed = 0.0;
-            for (i, pane) in &sides {
-                if let Some(px) = known(&sizes.known, pane) {
-                    updated[*i] = px / span * total;
+    let root = NodeIndex::root();
+    if !tree.is_empty() {
+        tree[root].set_rect(rect);
+        let nodes: Vec<_> = tree.breadth_first_index_iter().collect();
+        for index in nodes {
+            adjust_size(tree, sizes, &mut seen, index, false);
+            let Some(linear) = tree[index].get_linear() else { continue; };
+            let rect = linear.rect();
+            let horizontal = matches!(linear.dir, egui_stack::LinearDir::Horizontal);
+            let children = linear.children().to_vec();
+            let fractions: Vec<_> = (0..children.len()).map(|i| linear.fraction(i)).collect();
+            let span = if horizontal { rect.width() } else { rect.height() };
+            let mut offset = 0.0;
+            let last = children.len().saturating_sub(1);
+            for (i, (child, fraction)) in children.into_iter().zip(fractions).enumerate() {
+                let start = offset + if i == 0 { 0.0 } else { 0.5 };
+                offset += span * fraction;
+                let end = (offset - if i == last { 0.0 } else { 0.5 }).max(start);
+                let mut part = rect;
+                if horizontal {
+                    part.min.x = rect.left() + start;
+                    part.max.x = rect.left() + end;
+                } else {
+                    part.min.y = rect.top() + start;
+                    part.max.y = rect.top() + end;
                 }
-                fixed += updated[*i];
-            }
-            let flex_need: f32 = children
-                .iter()
-                .enumerate()
-                .filter(|(i, _)| !sides.iter().any(|(s, _)| s == i))
-                .map(|(_, c)| node_min(tree, *c, horizontal))
-                .sum();
-            let room = ((span - flex_need) / span * total).max(total * 0.1);
-            if fixed > room {
-                let scale = room / fixed;
-                for (i, _) in &sides {
-                    updated[*i] *= scale;
-                }
-                fixed = room;
-            }
-            let flex: f32 = (0..children.len())
-                .filter(|i| !sides.iter().any(|(s, _)| s == i))
-                .map(|i| shares[i])
-                .sum();
-            for i in 0..children.len() {
-                if !sides.iter().any(|(s, _)| *s == i) {
-                    updated[i] = if flex > 0.0 {
-                        shares[i] / flex * (total - fixed)
-                    } else {
-                        total - fixed
-                    };
-                }
-            }
-            if updated != shares
-                && let Some(linear) = tree[index].get_linear_mut()
-            {
-                linear.set_shares(updated.clone());
-            }
-        }
-        for (i, pane) in &sides {
-            if known(&sizes.known, pane).is_none() || (dragging && !changed) {
-                let px = updated[*i] / total * span;
-                sizes.known.retain(|(p, h, _)| !(p == pane && *h == horizontal));
-                sizes.known.push((*pane, horizontal, px));
-                sizes.changed = true;
+                tree[child].set_rect(part);
             }
         }
     }
     sizes.seen = seen;
     KNOWN.with_borrow_mut(|k| k.clone_from(&sizes.known));
+}
+
+pub fn keep_sizes(dock: &mut DockState<Pane>, sizes: &mut Sizes, dragging: bool) {
+    let tree = dock.main_surface_mut();
+    let nodes: Vec<_> = tree.breadth_first_index_iter().collect();
+    let mut seen = std::collections::HashMap::new();
+    for index in nodes {
+        adjust_size(tree, sizes, &mut seen, index, dragging);
+    }
+    sizes.seen = seen;
+    KNOWN.with_borrow_mut(|k| k.clone_from(&sizes.known));
+}
+
+fn adjust_size(
+    tree: &mut egui_stack::Tree<Pane>,
+    sizes: &mut Sizes,
+    seen: &mut std::collections::HashMap<usize, (f32, Vec<Pane>)>,
+    index: NodeIndex,
+    dragging: bool,
+) {
+    let Some(linear) = tree[index].get_linear() else {
+        return;
+    };
+    let horizontal = matches!(linear.dir, egui_stack::LinearDir::Horizontal);
+    let rect = linear.rect();
+    let span = if horizontal { rect.width() } else { rect.height() };
+    if !span.is_finite() || span < 50.0 {
+        return;
+    }
+    let children = linear.children().to_vec();
+    let shares = linear.shares().to_vec();
+    let total: f32 = shares.iter().sum();
+    let firsts: Vec<Pane> = children.iter().filter_map(|c| first_tab(tree, *c)).collect();
+    let changed = sizes
+        .seen
+        .get(&index.0)
+        .is_none_or(|(old, panes)| (old - span).abs() > 0.5 || *panes != firsts);
+    seen.insert(index.0, (span, firsts));
+    let sides: Vec<(usize, Pane)> = children
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| side(tree, **c))
+        .filter_map(|(i, c)| Some((i, first_tab(tree, *c)?)))
+        .collect();
+    if sides.is_empty() || sides.len() == children.len() || total <= 0.0 {
+        return;
+    }
+    let known = |known: &[(Pane, bool, f32)], pane: &Pane| {
+        known
+            .iter()
+            .find(|(p, h, _)| p == pane && *h == horizontal)
+            .map(|(_, _, px)| *px)
+    };
+    let mut updated = shares.clone();
+    if changed {
+        let mut fixed = 0.0;
+        for (i, pane) in &sides {
+            if let Some(px) = known(&sizes.known, pane) {
+                updated[*i] = px / span * total;
+            }
+            fixed += updated[*i];
+        }
+        let flex_need: f32 = children
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !sides.iter().any(|(s, _)| s == i))
+            .map(|(_, c)| node_min(tree, *c, horizontal))
+            .sum();
+        let room = ((span - flex_need) / span * total).max(total * 0.1);
+        if fixed > room {
+            let scale = room / fixed;
+            for (i, _) in &sides {
+                updated[*i] *= scale;
+            }
+            fixed = room;
+        }
+        let flex: f32 = (0..children.len())
+            .filter(|i| !sides.iter().any(|(s, _)| s == i))
+            .map(|i| shares[i])
+            .sum();
+        for i in 0..children.len() {
+            if !sides.iter().any(|(s, _)| *s == i) {
+                updated[i] = if flex > 0.0 {
+                    shares[i] / flex * (total - fixed)
+                } else {
+                    total - fixed
+                };
+            }
+        }
+        if updated != shares
+            && let Some(linear) = tree[index].get_linear_mut()
+        {
+            linear.set_shares(updated.clone());
+        }
+    }
+    for (i, pane) in &sides {
+        if known(&sizes.known, pane).is_none() || (dragging && !changed) {
+            let px = updated[*i] / total * span;
+            sizes.known.retain(|(p, h, _)| !(p == pane && *h == horizontal));
+            sizes.known.push((*pane, horizontal, px));
+            sizes.changed = true;
+        }
+    }
 }
 
 pub fn show(dock: &mut DockState<Pane>, pane: Pane, floats: &Floats) {
@@ -919,6 +951,23 @@ mod tests {
             prepare_sizes(&mut dock, &mut sizes, area);
             layout(dock.main_surface_mut(), NodeIndex::root(), area);
             assert!((width(&dock, Pane::Project) - original).abs() < 1.0);
+        }
+    }
+
+    #[test]
+    fn resize_keeps_nested_panel_width_in_the_same_frame() {
+        let mut dock = new();
+        sync(&mut dock, &[1]);
+        show(&mut dock, Pane::Project, &Vec::new());
+        let doc = dock.find_tab(&Pane::Doc(1)).unwrap().node;
+        dock.main_surface_mut().split_right(doc, 0.6, vec![Pane::Db]);
+        let mut sizes = Sizes::default();
+        let area = |w| egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, 800.0));
+        prepare_sizes(&mut dock, &mut sizes, area(1300.0));
+        let original = width(&dock, Pane::Db);
+        for w in [1350.0, 1500.0, 1200.0, 1300.0, 1300.0] {
+            prepare_sizes(&mut dock, &mut sizes, area(w));
+            assert!((width(&dock, Pane::Db) - original).abs() < 1.0, "{w}: {original} -> {}", width(&dock, Pane::Db));
         }
     }
 

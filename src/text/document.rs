@@ -1537,34 +1537,34 @@ pub fn write_safely(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> 
             return std::fs::write(&target, data);
         }
     }
-    let (Some(dir), Some(name)) = (target.parent(), target.file_name()) else {
-        return std::fs::write(&target, data);
-    };
-    let temp = dir.join(format!(
-        ".{}.trorpad-save-{}",
-        name.to_string_lossy(),
-        std::process::id()
-    ));
-    let staged = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&temp)
-        .and_then(|mut file| {
-            file.write_all(data)?;
-            if let Some(meta) = &meta {
-                file.set_permissions(meta.permissions())?;
-            }
-            file.sync_all()
-        });
-    if staged.is_ok() && std::fs::rename(&temp, &target).is_ok() {
-        #[cfg(unix)]
-        if let Ok(dir) = std::fs::File::open(dir) {
-            let _ = dir.sync_all();
-        }
-        return Ok(());
+    let dir = target.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+    let mut nonce = [0; 8];
+    getrandom::fill(&mut nonce).map_err(|e| std::io::Error::other(e.to_string()))?;
+    let temp = dir.join(format!(".trorpad-save-{:016x}", u64::from_ne_bytes(nonce)));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    if meta.is_some() {
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     }
-    let _ = std::fs::remove_file(&temp);
-    std::fs::write(&target, data)
+    let mut file = options.open(&temp)?;
+    let result = (|| {
+        file.write_all(data)?;
+        if let Some(meta) = &meta {
+            file.set_permissions(meta.permissions())?;
+        }
+        file.sync_all()
+    })();
+    drop(file);
+    if let Err(error) = result.and_then(|()| std::fs::rename(&temp, &target)) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(error);
+    }
+    #[cfg(unix)]
+    if let Ok(dir) = std::fs::File::open(dir) {
+        let _ = dir.sync_all();
+    }
+    Ok(())
 }
 
 pub fn content_hash(data: &[u8]) -> u64 {
@@ -1580,7 +1580,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn safe_write_keeps_permissions_links_and_falls_back() {
+    fn safe_write_keeps_permissions_and_links() {
         use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("tror-safe-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

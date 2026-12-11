@@ -730,12 +730,8 @@ impl DbPanel {
                         } else {
                             String::new()
                         };
-                        let text_width = ui
-                            .painter()
-                            .layout_no_wrap(format!("{name}{place}"), FontId::proportional(13.0), pal.text)
-                            .size()
-                            .x;
-                        let width = (text_width + 46.0).min((ui.available_width() - 112.0).max(50.0));
+                        let tools = if self.version.is_some() { 5.0 } else { 2.0 };
+                        let width = (ui.available_width() - tools * 28.0).max(42.0);
                         let (rect, chip) = ui.allocate_exact_size(egui::vec2(width, 26.0), Sense::click());
                         let chip = chip.on_hover_cursor(egui::CursorIcon::PointingHand);
                         ui.painter().rect_filled(rect, 6.0, if chip.hovered() { pal.surface_hover } else { pal.surface });
@@ -760,6 +756,7 @@ impl DbPanel {
                             ui.ctx().request_repaint();
                         }
                         egui::Popup::menu(&chip)
+                            .width(rect.width().max(240.0))
                             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                             .show(|ui| {
                                 if let Some(a) = crate::widgets::profile_list(ui, pal, list_id, &names, Some(self.selected), tr!("Добавить подключение…")) {
@@ -801,6 +798,15 @@ impl DbPanel {
                                     }
                                 }
                             });
+                        if count > 0 {
+                            if active {
+                                if icon_button(ui, pal, Icon::Unplug).clicked() {
+                                    disconnect = true;
+                                }
+                            } else if icon_button(ui, pal, Icon::Connect).clicked() {
+                                action = Some(crate::widgets::ProfileAction::Select(self.selected));
+                            }
+                        }
                         if self.version.is_some() {
                             if icon_button(ui, pal, Icon::Refresh).clicked() {
                                 refresh = true;

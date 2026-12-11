@@ -234,6 +234,34 @@ mod tests {
     use super::*;
     use crate::text::document::EditKind;
 
+    #[cfg(unix)]
+    #[test]
+    fn failed_safe_save_keeps_existing_content_and_unsaved_edits() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!("tror-save-denied-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let file = dir.join("example.txt");
+        std::fs::write(&file, "original").unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let mut doc = Document::from_text("edited");
+        doc.mark_modified();
+        let writable = std::fs::File::create(dir.join("probe")).is_ok();
+        let result = if writable {
+            None
+        } else {
+            Some(doc.save_as_path(file.clone()))
+        };
+        let persisted = std::fs::read_to_string(&file).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        if let Some(result) = result {
+            assert!(result.is_err());
+            assert!(doc.dirty());
+            assert_eq!(persisted, "original");
+        }
+    }
+
     #[test]
     fn gzip_files_open_as_text_and_save_compressed() {
         let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
