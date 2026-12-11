@@ -40,12 +40,18 @@ $out = Join-Path $PWD 'native-search-smoke'
 New-Item -ItemType Directory -Force $out | Out-Null
 $sample = Join-Path $env:RUNNER_TEMP 'tror-native-search.txt'
 Set-Content $sample 'price price cost'
-$proc = Start-Process -FilePath (Join-Path $PWD 'target/release/trorpad.exe') -ArgumentList ('"' + $sample + '"') -PassThru
+$stderr = Join-Path $out 'stderr.txt'
+$env:RUST_BACKTRACE = '1'
+$proc = Start-Process -RedirectStandardError $stderr -FilePath (Join-Path $PWD 'target/release/trorpad.exe') -ArgumentList ('"' + $sample + '"') -PassThru
 function Wait-Window([bool]$search) {
     for ($i = 0; $i -lt 80; $i++) {
         $hwnd = [NativeSearchSmoke]::Find($proc.Id, $search)
         if ($hwnd -ne [IntPtr]::Zero) { return $hwnd }
-        if ($proc.HasExited) { throw 'TrorPad exited before the native window appeared.' }
+        if ($proc.HasExited) {
+            $proc.WaitForExit()
+            Get-Content $stderr -ErrorAction SilentlyContinue | Write-Host
+            throw "TrorPad exited (code $($proc.ExitCode), waiting for search=$search)."
+        }
         Start-Sleep -Milliseconds 250
     }
     throw "Native window not found (search=$search)."
