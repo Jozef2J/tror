@@ -635,11 +635,6 @@ impl<Tab> DockArea<'_, Tab> {
             Node::Grid(_) => return self.compute_grid_rect_sizes(ui, path, max_rect),
             _ => unreachable!("only containers have children"),
         };
-        let rect = linear.rect;
-        debug_assert!(!rect.any_nan() && rect.is_finite());
-        let rect = expand_to_pixel(rect, pixels_per_point);
-
-        // Collapsed children of a column keep the height of their tab bars.
         let collapsed: Vec<Option<i32>> = linear
             .children()
             .iter()
@@ -648,38 +643,9 @@ impl<Tab> DockArea<'_, Tab> {
                     .then(|| tree[child].collapsed_leaf_count())
             })
             .collect();
-        let axis = linear.dir;
-        let (start, size) = match axis {
-            LinearDir::Horizontal => (rect.min.x, rect.width()),
-            LinearDir::Vertical => (rect.min.y, rect.height()),
-        };
-        let boundaries = boundaries(linear, &collapsed, size, style.tab_bar.height);
-        let children = linear.children().to_vec();
-
-        let half = style.separator.width * 0.5;
-        let last = children.len() - 1;
-        for (index, child) in children.into_iter().enumerate() {
-            let mut child_rect = rect;
-            let (min, max) = match axis {
-                LinearDir::Horizontal => (&mut child_rect.min.x, &mut child_rect.max.x),
-                LinearDir::Vertical => (&mut child_rect.min.y, &mut child_rect.max.y),
-            };
-            if index > 0 {
-                *min = map_to_pixel(
-                    start + boundaries[index - 1] + half,
-                    pixels_per_point,
-                    f32::round,
-                );
-            }
-            if index < last {
-                *max = map_to_pixel(
-                    start + boundaries[index] - half,
-                    pixels_per_point,
-                    f32::round,
-                );
-            }
-            let child_rect = rect.intersect(child_rect).intersect(max_rect);
-            self.dock_state[path.surface][child].set_rect(child_rect);
+        let rects = linear.child_rects(&collapsed, pixels_per_point, style.separator.width, style.tab_bar.height, max_rect);
+        for (child, rect) in rects {
+            self.dock_state[path.surface][child].set_rect(rect);
         }
     }
 
@@ -1025,52 +991,4 @@ fn separators<Tab>(node: &Node<Tab>) -> Vec<SeparatorOf> {
             .collect(),
         _ => Vec::new(),
     }
-}
-
-/// Where the separators of `linear` stand, in points from its start along its axis: one per
-/// pair of neighbours. Collapsed children of a column (`Some(number of collapsed leaves)`)
-/// keep the height of their tab bars; the others share the rest. If all are collapsed, the
-/// last one takes the rest.
-fn boundaries(
-    linear: &crate::LinearNode,
-    collapsed: &[Option<i32>],
-    size: f32,
-    tab_bar_height: f32,
-) -> Vec<f32> {
-    let n = linear.len();
-    let sizes: Vec<f32> = if collapsed.iter().all(Option::is_none) {
-        (0..n).map(|i| size * linear.fraction(i)).collect()
-    } else {
-        let fixed: f32 = collapsed
-            .iter()
-            .flatten()
-            .map(|&count| count as f32 * tab_bar_height)
-            .sum();
-        let open_total: f32 = (0..n)
-            .filter(|&i| collapsed[i].is_none())
-            .map(|i| linear.shares()[i])
-            .sum();
-        let open_count = collapsed.iter().filter(|c| c.is_none()).count() as f32;
-        let rest = (size - fixed).max(0.0);
-        let mut sizes: Vec<f32> = (0..n)
-            .map(|i| match collapsed[i] {
-                Some(count) => count as f32 * tab_bar_height,
-                None if open_total > 0.0 => rest * linear.shares()[i] / open_total,
-                None => rest / open_count,
-            })
-            .collect();
-        if open_count == 0.0 {
-            let others: f32 = sizes[..n - 1].iter().sum();
-            sizes[n - 1] = size - others;
-        }
-        sizes
-    };
-    sizes
-        .iter()
-        .take(n - 1)
-        .scan(0.0, |acc, s| {
-            *acc += s;
-            Some(*acc)
-        })
-        .collect()
 }

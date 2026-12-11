@@ -12,7 +12,8 @@ use crate::widgets::{Icon, icon_button};
 
 pub const MAX_MATCHES: usize = 100_000;
 const SYNC_LIMIT: usize = 256 * 1024;
-const BAR_ROW: f32 = 32.0;
+const BAR_ROW: f32 = 36.0;
+const BAR_FIELD: f32 = 30.0;
 const BAR_GAP: f32 = 6.0;
 const BAR_INSET: f32 = 18.0;
 
@@ -289,23 +290,27 @@ impl SearchState {
             clicked
         };
         let field = |ui: &mut egui::Ui, width: f32, add: &mut dyn FnMut(&mut egui::Ui)| {
-            egui::Frame::new()
-                .fill(pal.surface)
-                .corner_radius(6.0)
-                .inner_margin(egui::Margin { left: 8, right: 2, top: 3, bottom: 3 })
-                .show(ui, |ui| {
-                    ui.set_width((width - 10.0).max(0.0));
-                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 1.0;
-                        ui.spacing_mut().button_padding = egui::vec2(3.0, 1.0);
-                        add(ui);
-                    });
-                });
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(width, BAR_FIELD), Sense::hover());
+            ui.painter().rect_filled(rect, 6.0, pal.surface);
+            let content = egui::Rect::from_min_max(
+                rect.min + egui::vec2(8.0, 3.0),
+                rect.max - egui::vec2(2.0, 3.0),
+            );
+            let mut field_ui = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(content)
+                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+            );
+            field_ui.set_clip_rect(field_ui.clip_rect().intersect(rect));
+            field_ui.spacing_mut().item_spacing.x = 1.0;
+            field_ui.spacing_mut().button_padding = egui::vec2(3.0, 1.0);
+            add(&mut field_ui);
         };
         ui.spacing_mut().item_spacing.y = 0.0;
         let row_width = ui.available_width();
         let row_layout = || egui::Layout::left_to_right(egui::Align::Center);
         ui.allocate_ui_with_layout(egui::vec2(row_width, BAR_ROW), row_layout(), |ui| {
+                    ui.set_min_height(BAR_ROW);
                     ui.spacing_mut().item_spacing.x = 3.0;
                     let (rect, toggle) = ui.allocate_exact_size(egui::vec2(20.0, 24.0), Sense::click());
                     if toggle.hovered() {
@@ -343,7 +348,7 @@ impl SearchState {
                     }
                     let width = ui.available_width().max(0.0);
                     let text_w = (width - 10.0 - 3.0 * 25.0).max(0.0);
-                    ui.allocate_ui_with_layout(egui::vec2(width, 28.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.allocate_ui_with_layout(egui::vec2(width, BAR_FIELD), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     field(ui, width, &mut |ui| {
                         let query = ui.add(
                             TextEdit::singleline(&mut s.query)
@@ -387,16 +392,17 @@ impl SearchState {
         }
         ui.add_space(BAR_GAP);
         ui.allocate_ui_with_layout(egui::vec2(row_width, BAR_ROW), row_layout(), |ui| {
+                    ui.set_min_height(BAR_ROW);
                     ui.spacing_mut().item_spacing.x = 3.0;
                     ui.add_space(23.0);
                     let ready = !s.query.is_empty();
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let more = crate::widgets::dots_button(ui, pal).on_hover_text(tr!("Ещё"));
-                    let all = ui.add_enabled(ready, Button::new(tr!("Заменить все")).min_size(egui::vec2(0.0, 26.0)));
-                    let one = ui.add_enabled(ready, Button::new(tr!("Заменить")).min_size(egui::vec2(0.0, 26.0)));
+                    let all = ui.add_enabled(ready, Button::new(tr!("Заменить все")).min_size(egui::vec2(0.0, BAR_FIELD)));
+                    let one = ui.add_enabled(ready, Button::new(tr!("Заменить")).min_size(egui::vec2(0.0, BAR_FIELD)));
                     let width = ui.available_width().max(0.0);
                     let mut enter = false;
-                    ui.allocate_ui_with_layout(egui::vec2(width, 28.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.allocate_ui_with_layout(egui::vec2(width, BAR_FIELD), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     field(ui, width, &mut |ui| {
                         let hint = if s.regex { "$1, ${name}" } else { tr!("Заменить на") };
                         let replace = ui.add(
@@ -723,6 +729,10 @@ mod tests {
             if replacing {
                 assert!(rects[1].top() - rects[0].bottom() >= BAR_GAP);
                 assert!((rects[1].left() - rects[0].left()).abs() <= 1.0);
+                assert!((rects[1].height() - rects[0].height()).abs() <= 1.0);
+                let replace_all = harness.get_by_label(tr!("Заменить все")).rect();
+                assert!(replace_all.bottom() <= height - 6.0, "{replace_all:?} vs {height}");
+                assert!((replace_all.center().y - rects[1].center().y).abs() <= 2.0);
             }
             rects[0]
         };

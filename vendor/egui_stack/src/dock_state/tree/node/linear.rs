@@ -133,6 +133,39 @@ impl LinearNode {
         shares::boundary(&self.shares, index)
     }
 
+    pub fn child_rects(
+        &self,
+        collapsed: &[Option<i32>],
+        pixels_per_point: f32,
+        separator_width: f32,
+        tab_bar_height: f32,
+        max_rect: Rect,
+    ) -> Vec<(NodeIndex, Rect)> {
+        let rect = self.rect;
+        let (start, size) = match self.dir {
+            LinearDir::Horizontal => (rect.min.x, rect.width()),
+            LinearDir::Vertical => (rect.min.y, rect.height()),
+        };
+        let boundaries = boundaries(self, collapsed, size, tab_bar_height);
+        let half = separator_width * 0.5;
+        let round = |value: f32| (value + 0.001).round();
+        let last = self.children.len().saturating_sub(1);
+        self.children.iter().copied().enumerate().map(|(index, child)| {
+            let mut child_rect = rect;
+            let (min, max) = match self.dir {
+                LinearDir::Horizontal => (&mut child_rect.min.x, &mut child_rect.max.x),
+                LinearDir::Vertical => (&mut child_rect.min.y, &mut child_rect.max.y),
+            };
+            if index > 0 {
+                *min = crate::utils::map_to_pixel(start + boundaries[index - 1] + half, pixels_per_point, round);
+            }
+            if index < last {
+                *max = crate::utils::map_to_pixel(start + boundaries[index] - half, pixels_per_point, round);
+            }
+            (child, rect.intersect(child_rect).intersect(max_rect))
+        }).collect()
+    }
+
     /// Replaces the shares.
     ///
     /// # Panics
@@ -197,4 +230,52 @@ mod tests {
         shares::even_pair(&mut n.shares, 0);
         assert_eq!(n.shares(), &[0.375, 0.375, 0.25]);
     }
+}
+
+/// Where the separators of `linear` stand, in points from its start along its axis: one per
+/// pair of neighbours. Collapsed children of a column (`Some(number of collapsed leaves)`)
+/// keep the height of their tab bars; the others share the rest. If all are collapsed, the
+/// last one takes the rest.
+fn boundaries(
+    linear: &crate::LinearNode,
+    collapsed: &[Option<i32>],
+    size: f32,
+    tab_bar_height: f32,
+) -> Vec<f32> {
+    let n = linear.len();
+    let sizes: Vec<f32> = if collapsed.iter().all(Option::is_none) {
+        (0..n).map(|i| size * linear.fraction(i)).collect()
+    } else {
+        let fixed: f32 = collapsed
+            .iter()
+            .flatten()
+            .map(|&count| count as f32 * tab_bar_height)
+            .sum();
+        let open_total: f32 = (0..n)
+            .filter(|&i| collapsed[i].is_none())
+            .map(|i| linear.shares()[i])
+            .sum();
+        let open_count = collapsed.iter().filter(|c| c.is_none()).count() as f32;
+        let rest = (size - fixed).max(0.0);
+        let mut sizes: Vec<f32> = (0..n)
+            .map(|i| match collapsed[i] {
+                Some(count) => count as f32 * tab_bar_height,
+                None if open_total > 0.0 => rest * linear.shares()[i] / open_total,
+                None => rest / open_count,
+            })
+            .collect();
+        if open_count == 0.0 {
+            let others: f32 = sizes[..n - 1].iter().sum();
+            sizes[n - 1] = size - others;
+        }
+        sizes
+    };
+    sizes
+        .iter()
+        .take(n - 1)
+        .scan(0.0, |acc, s| {
+            *acc += s;
+            Some(*acc)
+        })
+        .collect()
 }

@@ -92,6 +92,17 @@ jobs:
           cargo test --locked live_sftp -- --ignored --test-threads=1
           cargo test --locked live_ftp_server -- --ignored --test-threads=1
       - run: cargo build --release --locked
+      - if: runner.os == 'Windows' && needs.plan.outputs.publish != 'true'
+        name: Native search window smoke test
+        shell: pwsh
+        run: ./.github/ci/native-search-smoke.ps1
+      - if: always() && runner.os == 'Windows' && needs.plan.outputs.publish != 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-search-smoke
+          path: native-search-smoke/
+          retention-days: 2
+          if-no-files-found: ignore
       - if: runner.os == 'Linux'
         name: Check Linux binary compatibility
         run: |

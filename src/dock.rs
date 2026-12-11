@@ -380,7 +380,7 @@ pub struct Sizes {
     pub prepared_shares: Vec<(NodeIndex, Vec<f32>)>,
 }
 
-pub fn prepare_sizes(dock: &mut DockState<Pane>, sizes: &mut Sizes, rect: egui::Rect) {
+pub fn prepare_sizes(dock: &mut DockState<Pane>, sizes: &mut Sizes, rect: egui::Rect, pixels_per_point: f32) {
     let tree = dock.main_surface_mut();
     let mut seen = std::collections::HashMap::new();
     let root = NodeIndex::root();
@@ -392,25 +392,12 @@ pub fn prepare_sizes(dock: &mut DockState<Pane>, sizes: &mut Sizes, rect: egui::
             adjust_size(tree, sizes, &mut seen, index, false);
             let Some(linear) = tree[index].get_linear() else { continue; };
             sizes.prepared_shares.push((index, linear.shares().to_vec()));
-            let rect = linear.rect();
-            let horizontal = matches!(linear.dir, egui_stack::LinearDir::Horizontal);
-            let children = linear.children().to_vec();
-            let fractions: Vec<_> = (0..children.len()).map(|i| linear.fraction(i)).collect();
-            let span = if horizontal { rect.width() } else { rect.height() };
-            let mut offset = 0.0;
-            let last = children.len().saturating_sub(1);
-            for (i, (child, fraction)) in children.into_iter().zip(fractions).enumerate() {
-                let start = offset + if i == 0 { 0.0 } else { 0.5 };
-                offset += span * fraction;
-                let end = (offset - if i == last { 0.0 } else { 0.5 }).max(start);
-                let mut part = rect;
-                if horizontal {
-                    part.min.x = rect.left() + start;
-                    part.max.x = rect.left() + end;
-                } else {
-                    part.min.y = rect.top() + start;
-                    part.max.y = rect.top() + end;
-                }
+            let collapsed: Vec<Option<i32>> = linear.children().iter().map(|&child| {
+                (linear.dir == egui_stack::LinearDir::Vertical && tree[child].is_collapsed())
+                    .then(|| tree[child].collapsed_leaf_count())
+            }).collect();
+            let rects = linear.child_rects(&collapsed, pixels_per_point, 1.0, 34.0, rect);
+            for (child, part) in rects {
                 tree[child].set_rect(part);
             }
         }
@@ -420,16 +407,21 @@ pub fn prepare_sizes(dock: &mut DockState<Pane>, sizes: &mut Sizes, rect: egui::
 }
 
 pub fn finish_sizes(dock: &mut DockState<Pane>, sizes: &mut Sizes) {
-    let tree = dock.main_surface();
-    let changed = sizes.prepared_shares.iter().any(|(index, before)| {
+    let tree = dock.main_surface_mut();
+    let changed: Vec<_> = sizes.prepared_shares.iter().filter_map(|(index, before)| {
         tree.iter().nth(index.0).and_then(|node| node.get_linear())
-            .is_some_and(|linear| linear.shares().len() == before.len() && linear.shares() != before.as_slice())
-    });
-    if changed {
-        keep_sizes(dock, sizes, true);
+            .filter(|linear| linear.shares().len() == before.len() && linear.shares() != before.as_slice())
+            .map(|_| *index)
+    }).collect();
+    let mut seen = sizes.seen.clone();
+    for index in changed {
+        adjust_size(tree, sizes, &mut seen, index, true);
     }
+    sizes.seen = seen;
+    KNOWN.with_borrow_mut(|k| k.clone_from(&sizes.known));
 }
 
+#[cfg(test)]
 fn keep_sizes(dock: &mut DockState<Pane>, sizes: &mut Sizes, dragging: bool) {
     let tree = dock.main_surface_mut();
     let nodes: Vec<_> = tree.breadth_first_index_iter().collect();
@@ -486,7 +478,7 @@ fn adjust_size(
         let mut fixed = 0.0;
         for (i, pane) in &sides {
             if let Some(px) = known(&sizes.known, pane) {
-                updated[*i] = px / span * total;
+                updated[*i] = px.max(node_min(tree, children[*i], horizontal)) / span * total;
             }
             fixed += updated[*i];
         }
@@ -742,6 +734,9 @@ fn node_min(tree: &egui_stack::Tree<Pane>, node: NodeIndex, horizontal: bool) ->
 pub fn enforce_min(dock: &mut DockState<Pane>) {
     let surfaces: Vec<SurfaceIndex> = dock.iter_surfaces_indexed().map(|(i, _)| i).collect();
     for surface in surfaces {
+        if surface == SurfaceIndex::main() {
+            continue;
+        }
         let Some(tree) = dock.get_surface_mut(surface).and_then(|s| s.node_tree_mut()) else {
             continue;
         };
@@ -962,7 +957,7 @@ mod tests {
         let original = width(&dock, Pane::Project);
         for span in [1250.0, 1450.0, 1100.0, 1200.0] {
             let area = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(span, 800.0));
-            prepare_sizes(&mut dock, &mut sizes, area);
+            prepare_sizes(&mut dock, &mut sizes, area, 1.0);
             layout(dock.main_surface_mut(), NodeIndex::root(), area);
             assert!((width(&dock, Pane::Project) - original).abs() < 1.0);
         }
@@ -975,7 +970,7 @@ mod tests {
         show(&mut dock, Pane::Hosts, &Vec::new());
         let mut sizes = Sizes::default();
         let area = |w| egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, 800.0));
-        prepare_sizes(&mut dock, &mut sizes, area(1200.0));
+        prepare_sizes(&mut dock, &mut sizes, area(1200.0), 1.0);
         let original = width(&dock, Pane::Hosts);
         for span in [1200.0, 1201.0, 1202.0, 1201.0, 900.0, 1200.0] {
             let linear = dock.main_surface_mut()[NodeIndex::root()].get_linear_mut().unwrap();
@@ -984,7 +979,7 @@ mod tests {
             shares[0] += drift;
             shares[1] -= drift;
             linear.set_shares(shares);
-            prepare_sizes(&mut dock, &mut sizes, area(span));
+            prepare_sizes(&mut dock, &mut sizes, area(span), 1.0);
             assert!((width(&dock, Pane::Hosts) - original).abs() <= 0.5);
         }
     }
@@ -996,7 +991,7 @@ mod tests {
         show(&mut dock, Pane::Hosts, &Vec::new());
         let mut sizes = Sizes::default();
         let area = |width| egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 800.0));
-        prepare_sizes(&mut dock, &mut sizes, area(1200.0));
+        prepare_sizes(&mut dock, &mut sizes, area(1200.0), 1.0);
         let original = width(&dock, Pane::Hosts);
         let root = NodeIndex::root();
         let linear = dock.main_surface_mut()[root].get_linear_mut().unwrap();
@@ -1006,10 +1001,10 @@ mod tests {
         shares[1] -= shift;
         linear.set_shares(shares);
         finish_sizes(&mut dock, &mut sizes);
-        prepare_sizes(&mut dock, &mut sizes, area(1200.0));
+        prepare_sizes(&mut dock, &mut sizes, area(1200.0), 1.0);
         let chosen = width(&dock, Pane::Hosts);
         assert!(chosen > original + 1.0);
-        prepare_sizes(&mut dock, &mut sizes, area(1400.0));
+        prepare_sizes(&mut dock, &mut sizes, area(1400.0), 1.0);
         assert!((width(&dock, Pane::Hosts) - chosen).abs() <= 0.5);
     }
 
@@ -1022,11 +1017,35 @@ mod tests {
         dock.main_surface_mut().split_right(doc, 0.6, vec![Pane::Db]);
         let mut sizes = Sizes::default();
         let area = |w| egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, 800.0));
-        prepare_sizes(&mut dock, &mut sizes, area(1300.0));
+        prepare_sizes(&mut dock, &mut sizes, area(1300.0), 1.0);
         let original = width(&dock, Pane::Db);
         for w in [1350.0, 1500.0, 1200.0, 1300.0, 1300.0] {
-            prepare_sizes(&mut dock, &mut sizes, area(w));
+            prepare_sizes(&mut dock, &mut sizes, area(w), 1.0);
             assert!((width(&dock, Pane::Db) - original).abs() < 1.0, "{w}: {original} -> {}", width(&dock, Pane::Db));
+        }
+    }
+
+    #[test]
+    fn resize_nested_panels_one_physical_pixel_at_fractional_dpi() {
+        for ppi in [1.0_f32, 1.25, 1.5, 2.0] {
+            let mut dock = new();
+            sync(&mut dock, &[1]);
+            show(&mut dock, Pane::Hosts, &Vec::new());
+            let doc = dock.find_tab(&Pane::Doc(1)).unwrap().node;
+            dock.main_surface_mut().split_right(doc, 0.6, vec![Pane::Db]);
+            let mut sizes = Sizes::default();
+            let area = |pixels| egui::Rect::from_min_size(egui::pos2(0.0, 34.0), egui::vec2(pixels as f32 / ppi, 800.0));
+            let start = (1300.0 * ppi) as i32;
+            prepare_sizes(&mut dock, &mut sizes, area(start), ppi);
+            let wanted = [width(&dock, Pane::Hosts), width(&dock, Pane::Db)];
+            for pixels in (start..start + 120).chain((start..start + 120).rev()) {
+                prepare_sizes(&mut dock, &mut sizes, area(pixels), ppi);
+                finish_sizes(&mut dock, &mut sizes);
+                for (i, pane) in [Pane::Hosts, Pane::Db].into_iter().enumerate() {
+                    let drift = (width(&dock, pane) - wanted[i]).abs() * ppi;
+                    assert!(drift <= 1.01, "{ppi}: {pixels}, {pane:?}, drift {drift}");
+                }
+            }
         }
     }
 

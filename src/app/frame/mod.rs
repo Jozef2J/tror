@@ -416,7 +416,7 @@ impl eframe::App for TrorApp {
         self.settings_shown = false;
         CentralPanel::no_frame().show(ui, |ui| {
             dock::enforce_min(&mut dock);
-            dock::prepare_sizes(&mut dock, &mut self.sizes, ui.available_rect_before_wrap());
+            dock::prepare_sizes(&mut dock, &mut self.sizes, ui.available_rect_before_wrap(), ui.ctx().pixels_per_point());
             DockArea::new(&mut dock)
                 .painter(&dock::TAB_PAINTER)
                 .style(style)
