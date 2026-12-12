@@ -828,6 +828,8 @@ impl TrorApp {
         {
             let area = anchor.unwrap_or(egui::Rect::from_min_size(egui::Pos2::ZERO, root.size()));
             let pos = root.min + area.right_top().to_vec2() + egui::vec2(-width - 12.0, 8.0);
+            #[cfg(windows)]
+            let pos = owner::search_position(pos, egui::vec2(width, height.max(98.0)), ctx.pixels_per_point());
             if find.placed.is_none_or(|p| (p - pos).length() > 1.0) {
                 find.placed = Some(pos);
             }
