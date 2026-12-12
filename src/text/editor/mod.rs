@@ -875,6 +875,22 @@ pub fn show(ui: &mut Ui, doc: &mut Document, search: &mut SearchState, view: Vie
                     _ => pal.accent,
                 });
             match deco.kind {
+                DecoKind::AfterLine => {
+                    if line == head_line && deco.start == line && !doc.dirty() && sel.is_empty() {
+                        let (x, r) = layout.place(layout.len, char_w);
+                        let left = sx(x) + 24.0;
+                        if left >= text_rect.left() && left < text_rect.right() - 24.0 {
+                            let rect = painter.text(
+                                egui::pos2(left, row_top(r) + row_h * 0.5),
+                                Align2::LEFT_CENTER,
+                                deco.message.lines().next().unwrap_or_default(),
+                                FontId::proportional((row_h * 0.68).clamp(10.0, 16.0)),
+                                pal.faint,
+                            );
+                            hints.push((rect.intersect(text_rect), &deco.message));
+                        }
+                    }
+                }
                 DecoKind::Gutter => {
                     if deco.start == line {
                         let center = egui::pos2(gutter_rect.left() + 7.0, y + row_h * 0.5);
@@ -1573,6 +1589,7 @@ pub enum DecoKind {
     Highlight,
     Underline,
     Gutter,
+    AfterLine,
 }
 
 #[cfg(test)]

@@ -27,6 +27,7 @@ pub(super) fn tab_stops(job: &mut LayoutJob, char_w: f32, col0: usize) -> f32 {
         for &(at, gap) in gaps.iter().filter(|(at, _)| *at > start && *at < end) {
             out.push(LayoutSection {
                 leading_space: lead,
+                wrap_indent: section.wrap_indent,
                 byte_range: ByteIndex(from)..ByteIndex(at),
                 format: section.format.clone(),
             });
@@ -35,6 +36,7 @@ pub(super) fn tab_stops(job: &mut LayoutJob, char_w: f32, col0: usize) -> f32 {
         }
         out.push(LayoutSection {
             leading_space: lead,
+            wrap_indent: section.wrap_indent,
             byte_range: ByteIndex(from)..ByteIndex(end),
             format: section.format,
         });
@@ -121,6 +123,7 @@ pub(super) fn layout_line(ui: &Ui, doc: &Document, line: usize, m: &Metrics) -> 
             if end > from {
                 sections.push(LayoutSection {
                     leading_space: 0.0,
+                    wrap_indent: 0.0,
                     byte_range: ByteIndex(from)..ByteIndex(end),
                     format: format(span.color),
                 });
@@ -130,6 +133,7 @@ pub(super) fn layout_line(ui: &Ui, doc: &Document, line: usize, m: &Metrics) -> 
         if !sections.is_empty() && covered < text.len() {
             sections.push(LayoutSection {
                 leading_space: 0.0,
+                wrap_indent: 0.0,
                 byte_range: ByteIndex(covered)..ByteIndex(text.len()),
                 format: format(default),
             });

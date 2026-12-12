@@ -1,3 +1,5 @@
+pub(crate) mod worktree;
+mod lines;
 pub(crate) mod rebase;
 use serde_json::{Value, json};
 use std::path::Path;
@@ -651,7 +653,7 @@ pub(super) fn patch(
     if path.is_empty() || !Path::new(path).components().all(|c| matches!(c,std::path::Component::Normal(_))) {
         return Err(tr!("неверный путь").into());
     }
-    let mut args = vec!["diff","--no-color","--no-ext-diff","--no-textconv","--no-renames","--src-prefix=a/","--dst-prefix=b/","-U3"];
+    let mut args = vec!["diff","--no-color","--no-relative","--output-indicator-new=+","--output-indicator-old=-","--output-indicator-context= ","--no-ext-diff","--no-textconv","--no-renames","--src-prefix=a/","--dst-prefix=b/","-U3"];
     if staged {args.push("--cached");}
     let literal = format!(":(literal){path}");
     args.extend(["--",&literal]);
@@ -681,7 +683,11 @@ pub(super) fn patch(
     let stale = tr!("Файл изменился. Откройте сравнение заново.");
     if params["key"]!=key {return Err(stale.into());}
     let part = index.as_u64().and_then(|i|parts.get(i as usize)).ok_or(stale)?;
-    let effect = if staged {tr!("Убрать фрагмент из индекса")}else{tr!("Подготовить фрагмент")};
+    let selection=params.get("lines").map(|v|lines::selected(part,v,staged)).transpose()?;
+    let part=selection.as_deref().unwrap_or(part);
+    let effect = if selection.is_some() {
+        if staged {tr!("Убрать выбранные строки из индекса")}else{tr!("Подготовить выбранные строки")}
+    }else if staged {tr!("Убрать фрагмент из индекса")}else{tr!("Подготовить фрагмент")};
     confirm(format!("{effect} · {path}"),format!("{}\n{part}",root.display()))?;
     if read()? != diff {return Err(stale.into());}
     let mut apply = vec!["apply".into(),"--cached".into(),"--whitespace=nowarn".into()];

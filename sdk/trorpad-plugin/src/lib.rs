@@ -237,6 +237,10 @@ pub mod host {
             }
         }
 
+        pub fn after_line(line: usize) -> Self {
+            Self { kind: "after_line", line: Some(line), ..Self::default() }
+        }
+
         pub fn gutter(line: usize) -> Self {
             Self {
                 kind: "gutter",
@@ -337,6 +341,10 @@ pub mod host {
         pub stderr: String,
         #[serde(default)]
         pub timeout: bool,
+    }
+
+    pub fn worktrees(params: Value) -> Result<Value, String> {
+        request("scm_worktree", params)
     }
 
     pub fn git(args: &[&str]) -> Result<Output, String> {

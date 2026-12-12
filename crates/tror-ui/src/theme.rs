@@ -154,7 +154,7 @@ pub fn apply(ctx: &egui::Context, p: &Palette, dark: bool, radius: u8, ui_size: 
     v.window_fill = p.mantle;
     v.extreme_bg_color = p.base;
     v.faint_bg_color = p.crust;
-    v.code_bg_color = p.crust;
+    v.code.bg_color = p.crust;
     v.override_text_color = Some(p.text);
     v.hyperlink_color = p.accent;
     v.warn_fg_color = p.warn;

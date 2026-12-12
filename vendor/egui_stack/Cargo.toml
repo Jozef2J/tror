@@ -62,7 +62,7 @@ path = "src/lib.rs"
 version = "2.0"
 
 [dependencies.egui]
-version = "0.37"
+version = "0.38"
 default-features = false
 
 [dependencies.paste]
@@ -77,7 +77,7 @@ optional = true
 version = "2.0.18"
 
 [dev-dependencies.eframe]
-version = "0.37"
+version = "0.38"
 features = [
     "default",
     "default_fonts",
@@ -86,7 +86,7 @@ features = [
 default-features = false
 
 [dev-dependencies.egui_kittest]
-version = "0.37"
+version = "0.38"
 
 [dev-dependencies.serde_json]
 version = "1"

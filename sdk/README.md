@@ -138,7 +138,11 @@ Put `plugin.json` and the built file (renamed to `plugin.wasm`) into a zip and i
 
 ## Stability promise
 
-The plugin API has a version number, sent to the plugin in `initialize {api, app}`. TrorPad 0.57 exposes **API 10**.
+The plugin API has a version number, sent to the plugin in `initialize {api, app}`. TrorPad 0.58 exposes **API 11**.
+
+- Subscribe to `cursorLine` for the active document path, one-based line and dirty flag after the cursor settles. Use `Decoration::after_line(line)` for a short annotation on the active saved line. Only the first line of the message is drawn. Hover for the full message.
+- With the Git permission, `host::worktrees(params)` calls `scm_worktree`. Use `op=list` to obtain path, branch, head, current, available, locked and remove for each worktree. Use `op=add` with branch and a boolean new, or `op=remove` with path and head. Mutations go through host confirmation.
+- An optional `lines` array in `scm_patch` selects changed lines by zero-based offset in the hunk body, including context lines when counting. Send the original part, path, staged flag and diff key. Omit lines to apply the entire hunk.
 
 The `scm` and `remote` panels can set `browser: true` with `root` (stable repository key), `location`, `branch`, `branches`, `repo` (header), `tabs` and `tab`. Tab IDs are `files`, `changes`, `graph`, `branches`, `pulls`, `issues` and `runs`. Supply paths in `files`, queued paths in `queue`, history rows in `graph` and cards in `page`. Remote panels omit local checkout, rebase and merge commands. Events include `tab {id}`, `history_file {path}`, `queued_diff {path}`, `branch {name}`, `compare_branch {branch}`, `card_button {card,id}` and `runs_refresh` every 30 seconds while the runs view is visible. Keep network requests in the plugin worker. Older panels retain their original layout.
 
