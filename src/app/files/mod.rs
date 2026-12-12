@@ -1,4 +1,5 @@
 use super::*;
+pub(super) mod history;
 
 impl TrorApp {
     pub(super) fn recover(&mut self) {
@@ -166,6 +167,7 @@ impl TrorApp {
                 if let Some((_, marks, folds)) = self.settings.view_of(path) {
                     doc.restore_view(&marks, &folds);
                 }
+                self.history.opened(&doc);
                 self.docs.push(doc);
                 self.active = self.docs.len() - 1;
                 self.focus_editor = true;
@@ -273,6 +275,7 @@ impl TrorApp {
         }
         match doc.save() {
             Ok(()) => {
+                self.history.saved(doc);
                 let title = doc.title();
                 let path = doc.path.clone();
                 self.preview.touch();
@@ -318,6 +321,7 @@ impl TrorApp {
         doc.tidy_for_save(self.settings.edit.trim_on_save, self.settings.edit.final_newline);
         match doc.save_as_path(path.clone()) {
             Ok(()) => {
+                self.history.relocate(doc);
                 doc.set_syntax(self.syntaxes.detect(Some(&path), &doc.first_line()));
                 self.preview.touch();
                 self.remember(&path);

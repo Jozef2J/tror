@@ -2,11 +2,22 @@ use eframe::egui::{self, Color32, FontId, Key, Modifiers, RichText, Sense, Strok
 use serde_json::{Value, json};
 use std::collections::HashSet;
 
+mod graph;
+mod workflow;
+mod changes;
 use crate::theme::Palette;
 use crate::widgets::{Icon, icon_button, paint_glyph, paint_icon};
 
 #[derive(Clone, Default)]
 struct Memory {
+    selected: String,
+    base: String,
+    graph_only: bool,
+    tree: bool,
+    filter: String,
+    filtering: bool,
+    search: bool,
+    query: String,
     draft: String,
     commits: u64,
     closed: HashSet<String>,
@@ -44,7 +55,8 @@ fn counted(ui: &mut Ui, pal: &Palette, icon: Icon, count: u64, busy: bool, now: 
         );
         response
     } else {
-        icon_button(ui, pal, icon)
+        let hint=match icon {Icon::Up=>tr!("Отправить коммиты"),Icon::Down=>tr!("Получить изменения"),_=>tr!("Обновить")};
+        crate::widgets::icon_hint(ui,pal,icon,hint)
     };
     if count > 0 {
         ui.label(RichText::new(count.to_string()).small().color(pal.subtext));
@@ -83,7 +95,7 @@ fn header(ui: &mut Ui, pal: &Palette, node: &Value, now: f64, out: &mut Vec<(Str
             .size()
             .x;
         let (rect, chip) =
-            ui.allocate_exact_size(egui::vec2(galley_width + 44.0, 24.0), Sense::click());
+            ui.allocate_exact_size(egui::vec2((galley_width + 44.0).min((ui.available_width()-132.0).max(64.0)), 24.0), Sense::click());
         let chip = chip
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .on_hover_text(tr!("Переключить ветку"));
@@ -99,13 +111,7 @@ fn header(ui: &mut Ui, pal: &Palette, node: &Value, now: f64, out: &mut Vec<(Str
             Icon::Branch,
             pal.subtext,
         );
-        ui.painter().text(
-            egui::pos2(rect.left() + 24.0, rect.center().y),
-            egui::Align2::LEFT_CENTER,
-            &branch,
-            FontId::proportional(13.0),
-            pal.text,
-        );
+        crate::widgets::row_name(ui, egui::Rect::from_min_max(rect.min+egui::vec2(23.0,0.0),rect.max-egui::vec2(17.0,0.0)),&branch,pal.text);
         paint_glyph(
             ui.painter(),
             egui::pos2(rect.right() - 10.0, rect.center().y),
@@ -171,7 +177,7 @@ fn commit_box(
     memory: &mut Memory,
     out: &mut Vec<(String, Value)>,
 ) {
-    let edit_id = egui::Id::unique(("tror_scm_message", key));
+    let edit_id = egui::Id::unique(("tror_scm_message", key, text(node,"root")));
     let focused = ui.memory(|m| m.has_focus(edit_id));
     let mut commit = focused && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
     egui::Frame::new()
@@ -590,14 +596,15 @@ pub(super) fn show(
     node: &Value,
     out: &mut Vec<(String, Value)>,
 ) {
-    let id = egui::Id::unique(("tror_scm", key));
+    workflow::show(ui,pal,node,out);
+    let id = egui::Id::unique(("tror_scm", key, text(node, "root")));
     let now = ui.input(|i| i.time);
-    let mut memory: Memory = ui.data(|d| d.get_temp(id)).unwrap_or_default();
+    let mut memory: Memory = ui.data(|d| d.get_temp(id)).unwrap_or_else(||Memory {
+        closed: ["branches".to_owned(),"stashes".to_owned()].into_iter().collect(),..Default::default()
+    });
     let commits = node["commits"].as_u64().unwrap_or(0);
     if commits > memory.commits {
-        if memory.commits > 0 {
-            memory.draft.clear();
-        }
+        memory.draft.clear();
         memory.commits = commits;
     }
     egui::ScrollArea::vertical()
@@ -644,6 +651,21 @@ pub(super) fn show(
                         super::forge::page(ui, pal, &node["page"], out);
                         return;
                     }
+                    if node["graph"].is_array() {
+                        let root=text(node,"root");
+                        let name=std::path::Path::new(&root).file_name().unwrap_or_default().to_string_lossy();
+                        ui.horizontal(|ui|{
+                            let (r,_)=ui.allocate_exact_size(egui::vec2(16.0,20.0),Sense::hover());
+                            paint_glyph(ui.painter(),r.center(),Icon::Folder,pal.subtext);
+                            let w=(ui.available_width()-35.0).max(10.0);
+                            let (r,res)=ui.allocate_exact_size(egui::vec2(w,22.0),Sense::hover());
+                            crate::widgets::row_name(ui,r,&name,pal.text);
+                            res.on_hover_text(&root);
+                            if crate::widgets::icon_hint(ui,pal,Icon::Open,tr!("Открыть другой проект")).clicked(){
+                                out.push(("menu".into(),json!({"id":"choose_folder"})));
+                            }
+                        });
+                    }
                     header(ui, pal, node, now, out);
                     let notice = text(node, "notice");
                     if !notice.is_empty() {
@@ -652,6 +674,22 @@ pub(super) fn show(
                         );
                     }
                     ui.add_space(6.0);
+                    if node["graph"].is_array() {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        if !memory.graph_only {
+                            commit_box(ui, pal, key, node, &mut memory, out);
+                            ui.add_space(5.0);
+                            changes::show(ui,pal,node,&mut memory,out);
+                        }
+                        graph::show(ui,pal,node,&mut memory,out);
+                        if !memory.graph_only {
+                            changes::refs(ui,pal,node,&mut memory,out);
+                            for item in list(node,"sections") {
+                                section(ui,pal,&item,&mut memory,out);
+                            }
+                        }
+                        return;
+                    }
                     commit_box(ui, pal, key, node, &mut memory, out);
                     ui.add_space(8.0);
                     for item in list(node, "groups") {

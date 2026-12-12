@@ -144,8 +144,13 @@ impl TrorApp {
         let Some(dir) = path.or_else(|| crate::system::picker::files().pick_folder()) else {
             return;
         };
-        self.project.set_root(dir.clone());
-        self.settings.show_attached(&mut self.dock, Pane::Project);
+        if self.git_second && self.plugins.worker(plugin).is_some_and(|w|w.id()=="git") {
+            self.project2.set_root(dir.clone());
+            self.settings.show_attached(&mut self.dock, Pane::Project2);
+        } else {
+            self.project.set_root(dir.clone());
+            self.settings.show_attached(&mut self.dock, Pane::Project);
+        }
         let target = self.active_target();
         self.plugin_send(
             plugin,
@@ -335,13 +340,21 @@ impl TrorApp {
                             self.decorations.insert(id, all);
                         }
                     }
+                    Effect::MergeText(path,before,after) => self.queued.push(Action::MergeText(path,before,after)),
+                    Effect::ScmPair(path,base,staged) => self.queued.push(Action::ScmPair(path,base,staged)),
                     Effect::OpenTab(title, text) => {
                         self.new_doc();
                         let syntax = self.syntaxes.detect(Some(Path::new(&title)), &text);
                         if let Some(doc) = self.docs.last_mut() {
                             doc.insert_text(&text);
                             doc.move_to(0, false);
-                            doc.set_syntax(syntax);
+                            if self.plugins.worker(done.plugin).is_some_and(|p|p.id()=="git") {
+                                doc.present_as(title,syntax);
+                                doc.forget_history();
+                                doc.mark_saved(doc.version);
+                            } else {
+                                doc.set_syntax(syntax);
+                            }
                         }
                     }
                 }

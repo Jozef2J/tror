@@ -158,6 +158,33 @@ pub enum Cmd {
     },
 }
 
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub struct JournalHost {
+    pub name: String,
+    pub host: String,
+    port: u16,
+    user: String,
+    protocol: Protocol,
+}
+
+impl From<&Profile> for JournalHost {
+    fn from(p: &Profile) -> Self {
+        Self {
+            name: p.name.clone(),
+            host: p.host.trim().to_ascii_lowercase(),
+            port: p.port,
+            user: p.user.clone(),
+            protocol: p.protocol,
+        }
+    }
+}
+
+pub struct SavedChange {
+    pub host: JournalHost,
+    pub before: Option<u64>,
+    pub after: u64,
+}
+
 pub enum Event {
     HostKey {
         fingerprint: String,
@@ -178,6 +205,7 @@ pub enum Event {
     Uploaded {
         path: String,
         doc: Option<(u64, u64)>,
+        change: Option<Box<SavedChange>>,
     },
     Conflict {
         path: String,
@@ -218,6 +246,7 @@ pub enum Event {
 }
 
 pub struct Connection {
+    journal_host: JournalHost,
     pub profile: String,
     pub tx: Sender<Cmd>,
     pub rx: Receiver<Event>,
@@ -300,6 +329,7 @@ fn describe(cmd: &Cmd) -> String {
 
 fn execute(
     backend: &mut Backend,
+    profile: &Profile,
     cmd: &Cmd,
     progress: &dyn Fn(u64, u64),
     keep: &dyn Fn(&str, &[u8]),
@@ -334,6 +364,7 @@ fn execute(
             doc,
             expect,
         } => {
+            let mut original = *expect;
             if doc.is_some()
                 && let Ok(attrs) = backend.stat(path)
                 && !attrs.is_dir
@@ -353,6 +384,9 @@ fn execute(
                         "changed on server, not written".into(),
                     ));
                 }
+                if original.is_none() {
+                    original = Some(crate::text::document::content_hash(&server));
+                }
                 if server != *data {
                     keep(path, &server);
                 }
@@ -369,6 +403,11 @@ fn execute(
                 Event::Uploaded {
                     path: path.clone(),
                     doc: *doc,
+                    change: doc.map(|_| Box::new(SavedChange {
+                        host: JournalHost::from(profile),
+                        before: original,
+                        after: crate::text::document::content_hash(data),
+                    })),
                 },
                 "written".into(),
             )
@@ -742,7 +781,7 @@ fn serve(
         }
         let started = std::time::Instant::now();
         let mut result = if alive {
-            watch.guard(|| execute(&mut backend, &cmd, &progress, &keep))
+            watch.guard(|| execute(&mut backend, &profile, &cmd, &progress, &keep))
         } else {
             Err("connection closed".into())
         };
@@ -775,7 +814,7 @@ fn serve(
                     if sftp && !quiet {
                         trace::client(describe(&cmd));
                     }
-                    result = watch.guard(|| execute(&mut backend, &cmd, &progress, &keep));
+                    result = watch.guard(|| execute(&mut backend, &profile, &cmd, &progress, &keep));
                 }
                 Err(e) => {
                     log(format!("{tag} reconnect failed: {e}"), true);
@@ -942,6 +981,7 @@ pub fn connect(
     let (tx, cmds) = channel();
     let (events, rx) = channel();
     let name = profile.name.clone();
+    let journal_host = JournalHost::from(profile);
     let profile = profile.clone();
     let wake = std::sync::Mutex::new(wake);
     let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
@@ -953,6 +993,7 @@ pub fn connect(
     let flag = hangup.clone();
     std::thread::spawn(move || serve(profile, known, cmds, events, wake, flag));
     Connection {
+        journal_host,
         profile: name,
         tx,
         rx,

@@ -1,3 +1,4 @@
+pub(crate) mod rebase;
 use serde_json::{Value, json};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -295,6 +296,14 @@ pub fn set_git(path: &str) {
 }
 
 fn git(root: &Path, args: &[String], login: Option<&Login>) -> Result<Value, String> {
+    git_input(root, args, login, None)
+}
+
+fn git_input(root: &Path, args: &[String], login: Option<&Login>, patch: Option<&[u8]>) -> Result<Value, String> {
+    git_process(root,args,login,patch,None)
+}
+
+fn git_process(root:&Path,args:&[String],login:Option<&Login>,patch:Option<&[u8]>,sequence:Option<&str>)->Result<Value,String>{
     let program = GIT
         .lock()
         .ok()
@@ -309,13 +318,20 @@ fn git(root: &Path, args: &[String], login: Option<&Login>) -> Result<Value, Str
             .env_remove("GIT_EXTERNAL_DIFF")
             .env_remove("GIT_DIR")
             .env_remove("GIT_WORK_TREE");
+        if let Some(plan) = sequence {
+            command.env("GIT_EDITOR","true");
+            if !plan.is_empty(){
+                command.env("TRORPAD_SEQUENCE",plan)
+                    .env("GIT_SEQUENCE_EDITOR",r#"sh -c 'printf "%s" "$TRORPAD_SEQUENCE" > "$1"' sh"#);
+            }
+        }
         if let Some(path) = path {
             command.env("PATH", path);
         }
         if let Some(login) = login {
             login.apply(&mut command);
         }
-        run(command, Duration::from_secs(600))
+        run_input(command, Duration::from_secs(600), patch)
     };
     let result = match attempt(None) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => match fresh_path() {
@@ -409,17 +425,25 @@ pub(crate) fn shell(root: Option<&Path>, line: &str) -> Result<Value, String> {
     run(command, Duration::from_secs(120)).map_err(|e| e.to_string())
 }
 
-fn run(mut command: Command, limit: Duration) -> std::io::Result<Value> {
+fn run(command: Command, limit: Duration) -> std::io::Result<Value> {
+    run_input(command, limit, None)
+}
+
+fn run_input(mut command: Command, limit: Duration, input: Option<&[u8]>) -> std::io::Result<Value> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x0800_0000);
     }
     let mut child = command
-        .stdin(Stdio::null())
+        .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
+    let writer = input.zip(child.stdin.take()).map(|(data, mut stdin)| {
+        let data = data.to_owned();
+        std::thread::spawn(move || std::io::Write::write_all(&mut stdin, &data))
+    });
     let pipe = |reader: Option<Box<dyn std::io::Read + Send>>| {
         std::thread::spawn(move || {
             let mut kept = Vec::new();
@@ -460,6 +484,10 @@ fn run(mut command: Command, limit: Duration) -> std::io::Result<Value> {
         }
         std::thread::sleep(Duration::from_millis(20));
     };
+    if let Some(writer) = writer {
+        let written = writer.join().map_err(|_| std::io::Error::other("stdin"))?;
+        if status.is_some_and(|s| s.success()) { written?; }
+    }
     let stdout = out.join().unwrap_or_default();
     let stderr = err.join().unwrap_or_default();
     Ok(match status {
@@ -610,4 +638,94 @@ mod tests {
         assert_eq!(out["code"], 0);
         assert_eq!(out["stdout"].as_str().unwrap().trim(), "hello");
     }
+}
+
+pub(super) fn patch(
+    root: &Path,
+    path: &str,
+    params: &Value,
+    confirm: impl FnOnce(String,String) -> Result<(),String>,
+) -> Result<Value,String> {
+    use sha2::{Digest,Sha256};
+    let staged = params["staged"].as_bool().ok_or(tr!("Не указан режим сравнения"))?;
+    if path.is_empty() || !Path::new(path).components().all(|c| matches!(c,std::path::Component::Normal(_))) {
+        return Err(tr!("неверный путь").into());
+    }
+    let mut args = vec!["diff","--no-color","--no-ext-diff","--no-textconv","--no-renames","--src-prefix=a/","--dst-prefix=b/","-U3"];
+    if staged {args.push("--cached");}
+    let literal = format!(":(literal){path}");
+    args.extend(["--",&literal]);
+    let args:Vec<_> = args.iter().map(|s|s.to_string()).collect();
+    let read = || -> Result<String,String> {
+        let v = git(root,&args,None)?;
+        if v["code"] != 0 {return Err(v["stderr"].as_str().unwrap_or_default().into());}
+        Ok(v["stdout"].as_str().unwrap_or_default().to_owned())
+    };
+    let diff = read()?;
+    let unsupported = tr!("По частям доступны только текстовые изменения одного файла до 256 КиБ");
+    if diff.len() > 262144 || diff.contains('\u{fffd}') || diff.matches("diff --git ").count()!=1 {
+        return Err(unsupported.into());
+    }
+    let mut spans: Vec<_> = diff.match_indices("\n@@ ").map(|(i,_)|i+1).collect();
+    let first = spans.first().copied().ok_or(unsupported)?;
+    let header = &diff[..first];
+    if !header.contains("\n--- a/") || !header.contains("\n+++ b/") || header.contains(" mode ") {
+        return Err(unsupported.into());
+    }
+    spans.push(diff.len());
+    let parts:Vec<_> = spans.windows(2).map(|w|&diff[w[0]..w[1]]).collect();
+    let key: String = Sha256::digest(diff.as_bytes()).iter().map(|b|format!("{b:02x}")).collect();
+    let Some(index)=params.get("part") else {
+        return Ok(json!({"path":path,"staged":staged,"key":key,"parts":parts}));
+    };
+    let stale = tr!("Файл изменился. Откройте сравнение заново.");
+    if params["key"]!=key {return Err(stale.into());}
+    let part = index.as_u64().and_then(|i|parts.get(i as usize)).ok_or(stale)?;
+    let effect = if staged {tr!("Убрать фрагмент из индекса")}else{tr!("Подготовить фрагмент")};
+    confirm(format!("{effect} · {path}"),format!("{}\n{part}",root.display()))?;
+    if read()? != diff {return Err(stale.into());}
+    let mut apply = vec!["apply".into(),"--cached".into(),"--whitespace=nowarn".into()];
+    if staged {apply.push("--reverse".into());}
+    apply.push("-".into());
+    let result=git_input(root,&apply,None,Some(format!("{header}{part}").as_bytes()))?;
+    if result["code"]!=0 {return Err(result["stderr"].as_str().unwrap_or_default().into());}
+    Ok(Value::Null)
+}
+
+#[test]
+fn scm_part_roundtrip_and_stale_guard(){
+    let root=std::env::temp_dir().join(format!("scm-hunks-{}",std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let command=|args:&[&str]|{
+        let out=Command::new("git").current_dir(&root).args(args).output().unwrap();
+        assert!(out.status.success(),"{:?}",out.stderr);
+        String::from_utf8(out.stdout).unwrap()
+    };
+    command(&["init","-q"]);
+    let path="price list.txt";
+    let original=(1..30).map(|i|format!("line {i}\n")).collect::<String>();
+    let file=root.join(path);
+    std::fs::write(&file,&original).unwrap();
+    command(&["add",path]);
+    command(&["-c","user.name=Preview","-c","user.email=demo@example.invalid","-c","commit.gpgsign=false","commit","-qm","sample"]);
+    let edited=original.replace("line 2\n","one\n").replace("line 27\n","two\n");
+    std::fs::write(&file,&edited).unwrap();
+    let read=|staged|patch(&root,path,&json!({"staged":staged}),|_,_|panic!()).unwrap();
+    let mut args=read(false);
+    assert_eq!(args["parts"].as_array().unwrap().len(),2);
+    args["part"]=json!(1);
+    assert!(patch(&root,path,&args,|_,_|Err("no".into())).is_err());
+    assert_eq!(command(&["diff","--cached"]),"");
+    std::fs::write(&file,format!("{edited}changed")).unwrap();
+    assert!(patch(&root,path,&args,|_,_|panic!()).is_err());
+    std::fs::write(&file,&edited).unwrap();
+    patch(&root,path,&args,|_,_|Ok(())).unwrap();
+    let indexed=command(&["diff","--cached"]);
+    assert!(indexed.contains("+two") && !indexed.contains("+one"));
+    let mut reverse=read(true);
+    reverse["part"]=json!(0);
+    patch(&root,path,&reverse,|_,_|Ok(())).unwrap();
+    assert_eq!(command(&["diff","--cached"]),"");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(),edited);
+    std::fs::remove_dir_all(&root).unwrap();
 }

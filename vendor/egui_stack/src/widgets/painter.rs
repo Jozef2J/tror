@@ -1,4 +1,4 @@
-use std::{ops::RangeInclusive, sync::Arc};
+use std::sync::Arc;
 
 use egui::{
     Align2, CornerRadius, Galley, Id, NumExt, Painter, Pos2, Rect, Stroke, StrokeKind, Vec2,
@@ -56,6 +56,15 @@ pub trait DockPainter {
             attached.corner_radius(bar.style.tab_bar.corner_radius),
             bar.style.tab_bar.bg_fill,
         );
+        if !bar.folded {
+            let px = painter.pixels_per_point().recip();
+            let bottom = (bar.rect.bottom() / px).round() * px;
+            painter.rect_filled(
+                Rect::from_min_max(egui::pos2(bar.rect.left(), bottom - px), egui::pos2(bar.rect.right(), bottom)),
+                0.0,
+                bar.style.tab_bar.hline_color,
+            );
+        }
     }
 
     /// A tab, with its title and its close button if it has one.
@@ -90,7 +99,15 @@ pub trait DockPainter {
         } else {
             &tab_style.inactive
         };
-        let rect = tab.rect;
+        let px = painter.pixels_per_point().recip();
+        let snap = |v: f32| (v / px).round() * px;
+        let mut rect = tab.rect;
+        if !dragged && !tab.folded {
+            rect.min.x = snap(rect.min.x);
+            rect.max.x = snap(rect.max.x);
+            rect.min.y = snap(rect.min.y);
+            rect.max.y = snap(tab.bar.bottom()) - if selected && !tab_style.hline_below_active_tab_name { 0.0 } else { px };
+        }
         let attached = if dragged || tab.folded {
             Attached::Nothing
         } else {
@@ -111,24 +128,18 @@ pub trait DockPainter {
                 tab.style.buttons.close_tab_bg_fill,
             );
         }
-        let stroke_rect = rect_stroke_box(rect, 1.0);
-        painter.rect_stroke(
-            stroke_rect,
+        let joined = selected && attached == Attached::Below && !tab_style.hline_below_active_tab_name;
+        let mut outline = rect;
+        if joined {
+            outline.max.y += 2.0 * px;
+        }
+        let clipped = painter.with_clip_rect(painter.clip_rect().intersect(rect.expand2(vec2(px, 0.0))));
+        clipped.rect_stroke(
+            outline,
             corner_radius,
-            Stroke::new(1.0_f32, look.outline_color),
+            Stroke::new(px, look.outline_color),
             StrokeKind::Inside,
         );
-        if attached == Attached::Below {
-            // Joins the tab to its body.
-            painter.hline(
-                RangeInclusive::new(
-                    stroke_rect.min.x + f32::max(corner_radius.sw.into(), 1.5),
-                    stroke_rect.max.x - f32::max(corner_radius.se.into(), 1.5),
-                ),
-                stroke_rect.bottom(),
-                Stroke::new(2.0_f32, look.bg_fill),
-            );
-        }
 
         let close_width = if tab.close.is_some() {
             Style::TAB_CLOSE_BUTTON_SIZE.min(tab.style.tab_bar.height)
@@ -167,32 +178,12 @@ pub trait DockPainter {
             );
         }
 
-        // The line under the bar, under every tab but the selected one: it parts the bar from
-        // the body, so none without one.
-        if attached == Attached::Below && (!selected || tab_style.hline_below_active_tab_name) {
-            let px = painter.pixels_per_point().recip();
-            painter.hline(
-                rect.x_range(),
-                tab.bar.bottom() - px,
-                (px, tab.style.tab_bar.hline_color),
-            );
-        }
     }
 
     /// The part of a tab bar right of its last tab, painted after the tabs. Its rect is empty
     /// when the tabs fill the bar. The default paints the line under the bar, which parts it
     /// from the body: none when the leaf is folded.
-    fn tab_bar_tail(&self, painter: &Painter, tail: &TabBarTailPaint<'_>) {
-        if tail.folded {
-            return;
-        }
-        let px = painter.pixels_per_point().recip();
-        painter.hline(
-            tail.rect.x_range(),
-            tail.rect.bottom() - px,
-            (px, tail.style.tab_bar.hline_color),
-        );
-    }
+    fn tab_bar_tail(&self, _painter: &Painter, _tail: &TabBarTailPaint<'_>) {}
 
     /// A leaf's body border, painted over the body's background and before its contents.
     ///

@@ -19,6 +19,44 @@ impl TrorApp {
         let now = ctx.input(|i| i.time);
         self.complete.close();
         match action {
+                    Action::MergeText(path,before,after)=>{
+                        self.open_path(&path,now);
+                        if let Some(d)=self.docs.iter_mut().find(|d|d.path.as_ref()==Some(&path)) && !d.dirty() && d.text()==before {
+                            d.set_text(&after);
+                            self.focus_editor=true;
+                            self.notify(tr!("Проверьте результат, сохраните файл и добавьте его в индекс."),now);
+                        } else {
+                            self.notify(tr!("Файл изменился. Откройте сравнение заново."),now);
+                        }
+                    }
+                    Action::ScmPair(path,base,staged) => {
+                        let name=path.file_name().unwrap_or_default().to_string_lossy().to_string();
+                        let snapshot=|app:&mut Self,source:&str,label:&str|{
+                            let title=format!("{name} · {label}");
+                            if let Some(doc)=app.docs.iter().find(|d|d.is_new() && !d.dirty() && d.title()==title && d.text()==source) {return doc.id;}
+                            let id=app.next_id;
+                            app.next_id+=1;
+                            let mut doc=Document::empty(id,0);
+                            doc.set_text(source);
+                            doc.present_as(title,app.syntaxes.detect(Some(&path),&doc.first_line()));
+                            doc.forget_history();
+                            doc.mark_saved(doc.version);
+                            app.docs.push(doc);
+                            app.settings.show(&mut app.dock,Pane::Doc(id));
+                            id
+                        };
+                        let (left,right)=if let Some(index)=staged {
+                            (snapshot(self,&base,"HEAD"),snapshot(self,&index,tr!("Индекс")))
+                        }else{
+                            self.open_path(&path,now);
+                            let Some(local)=self.docs.iter().find(|d|d.path.as_ref()==Some(&path)).map(|d|d.id) else {return};
+                            (snapshot(self,&base,tr!("Индекс")),local)
+                        };
+                        self.diff.show_pair(left,right);
+                        self.focus_editor=false;
+                        self.settings.show(&mut self.dock,Pane::Diff);
+                    }
+            Action::Scm => self.open_scm(),
             Action::New => self.new_doc(),
             Action::Open => self.open_dialog(now),
             Action::OpenFolder => {

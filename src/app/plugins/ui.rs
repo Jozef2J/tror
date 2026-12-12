@@ -437,6 +437,32 @@ impl TrorApp {
     }
 
     pub(in crate::app) fn plugin_pane(&mut self, ui: &mut Ui, key: u64, pal: &Palette) {
+        if key == dock::plugin_key("git","git") {
+            let roots = [self.project.root(), self.project2.root()];
+            let old = self.git_second;
+            if roots[1].is_none() {
+                self.git_second = false;
+            }
+            if roots[1].is_some() {
+                ui.horizontal(|ui| {
+                    for (i,root) in roots.into_iter().enumerate() {
+                        if let Some(root) = root {
+                            let label=root.file_name().unwrap_or_default().to_string_lossy();
+                            let width=(ui.available_width()/if i==0 {2.0}else{1.0}-4.0).max(16.0);
+                            let button=egui::Button::selectable(self.git_second == (i==1),label).truncate();
+                            if ui.add_sized([width,24.0],button).on_hover_text(root.display().to_string()).clicked() {
+                                self.git_second=i==1;
+                            }
+                        }
+                    }
+                });
+                ui.separator();
+            }
+            if old != self.git_second {
+                self.plugin_panel_opened(key);
+                return;
+            }
+        }
         let Some(panel) = self.plugin_panels.get_mut(&key) else {
             ui.add_space(12.0);
             ui.label(RichText::new(tr!("Плагин этой панели не загружен")).color(pal.subtext));
@@ -446,7 +472,13 @@ impl TrorApp {
         if panel.tree["type"] == "chat" {
             super::chat::show(ui, pal, key, &panel.tree, &self.agent_feed, &mut out);
         } else if panel.tree["type"] == "scm" {
-            super::scm::show(ui, pal, key, &panel.tree, &mut out);
+            let root = if self.git_second {self.project2.root()} else {self.project.root()};
+            let stale = key==dock::plugin_key("git","git") && panel.tree["root"].as_str().is_some_and(|r|Some(r)!=root.and_then(Path::to_str));
+            if stale {
+                if ui.button(tr!("Обновить")).clicked() { out.push(("refresh".into(),json!({}))); }
+            } else {
+                super::scm::show(ui, pal, key, &panel.tree, &mut out);
+            }
         } else if panel.tree["type"] == "connect" {
             super::forge::connect(ui, pal, key, &panel.tree, &mut out);
         } else if panel.tree["type"] == "repos" {
@@ -700,7 +732,7 @@ impl TrorApp {
                     let file = title.rsplit(['/', '\\']).next().unwrap_or(title);
                     let wants = match what {
                         "edit" => tf!("хочет изменить {file}", "wants to change {file}"),
-                        "git" => tf!("хочет выполнить {title}", "wants to run {title}"),
+                        "git" | "git-history" => tf!("хочет выполнить {title}", "wants to run {title}"),
                         "db" => tf!("хочет выполнить запрос к {place}", "wants to query {place}"),
                         "write" => tf!("хочет записать файл на {place}", "wants to write a file on {place}"),
                         "read" => tf!("хочет прочитать с {place}", "wants to read from {place}"),

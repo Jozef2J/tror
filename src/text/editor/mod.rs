@@ -1159,7 +1159,10 @@ pub fn show(ui: &mut Ui, doc: &mut Document, search: &mut SearchState, view: Vie
             response.clone().on_hover_text_at_pointer(text);
         }
     }
-    let fold_x = gutter_rect.right() - 8.0;
+    let scale = ui.ctx().pixels_per_point();
+    let pixel = scale.recip();
+    let snap = |value: f32| ((value * scale).floor() + 0.5) * pixel;
+    let fold_x = snap(gutter_rect.right() - 8.0);
     let current = doc
         .block_around(doc.char_to_line(doc.sel.1))
         .filter(|(head, _)| !doc.is_folded(*head));
@@ -1216,17 +1219,19 @@ pub fn show(ui: &mut Ui, doc: &mut Document, search: &mut SearchState, view: Vie
     }
     for &(line, top, bottom) in &fold_rows {
         let folded = doc.is_folded(line);
-        let center = egui::pos2(fold_x, top + row_h * 0.5);
+        let center = egui::pos2(fold_x, snap(top + row_h * 0.5));
         let hot = current.is_some_and(|c| c.0 == line)
             || hover_y.is_some_and(|y| y >= top && y < bottom);
         let color = if hot || folded { pal.accent } else { pal.faint.gamma_multiply(0.8) };
-        let rect = Rect::from_center_size(center, egui::vec2(9.0, 9.0));
+        let extent = ((5.0 * scale).round() * 2.0 + 1.0) * pixel;
+        let rect = Rect::from_center_size(center, egui::Vec2::splat(extent));
         gutter_painter.rect_filled(rect, 1.5, pal.base);
-        gutter_painter.rect_stroke(rect, 1.5, Stroke::new(1.0, color), egui::StrokeKind::Inside);
-        let stroke = Stroke::new(1.0, color);
-        gutter_painter.line_segment([center - egui::vec2(2.5, 0.0), center + egui::vec2(2.5, 0.0)], stroke);
+        gutter_painter.rect_stroke(rect, 1.5, Stroke::new(pixel, color), egui::StrokeKind::Inside);
+        let half = (2.5 * scale).floor() * pixel;
+        let stroke = Stroke::new(pixel, color);
+        gutter_painter.line_segment([center - egui::vec2(half, 0.0), center + egui::vec2(half, 0.0)], stroke);
         if folded {
-            gutter_painter.line_segment([center - egui::vec2(0.0, 2.5), center + egui::vec2(0.0, 2.5)], stroke);
+            gutter_painter.line_segment([center - egui::vec2(0.0, half), center + egui::vec2(0.0, half)], stroke);
         }
     }
     let pointer_at = ui.input(|i| i.pointer.interact_pos());

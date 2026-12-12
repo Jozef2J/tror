@@ -26,7 +26,9 @@ impl TrorApp {
         target: Option<usize>,
     ) {
         use crate::plugins::wasm::{Job, Snapshot};
-        let root = self.project.root().map(std::path::Path::to_path_buf);
+        let second = self.git_second && self.plugins.worker(plugin).is_some_and(|w| w.id()=="git");
+        let project = if second { &self.project2 } else { &self.project };
+        let root = project.root().map(std::path::Path::to_path_buf);
         let doc = target.and_then(|i| self.docs.get(i));
         let snap = match doc {
             Some(doc) => Some(Snapshot {

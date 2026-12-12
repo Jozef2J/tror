@@ -1,7 +1,7 @@
 use super::*;
 
 impl TrorApp {
-    fn pane_open(&self, pane: Pane) -> bool {
+    pub(super) fn pane_open(&self, pane: Pane) -> bool {
         dock::has(&self.dock, pane) || self.settings.is_detached(pane)
     }
 
@@ -329,6 +329,15 @@ impl TrorApp {
                 ] {
                     let label = if self.pane_open(pane) { hide } else { show };
                     if item(ui, label, &key(shortcut), true) {
+                        actions.push(Action::Toggle(pane));
+                    }
+                }
+                ui.separator();
+                if item(ui, tr!("Git · текущий проект"), "Ctrl+Shift+G", true) {
+                    actions.push(Action::Scm);
+                }
+                for pane in [Pane::FileHistory, Pane::WorkLog] {
+                    if item(ui, &pane.title(), "", true) {
                         actions.push(Action::Toggle(pane));
                     }
                 }

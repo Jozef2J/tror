@@ -7,6 +7,7 @@ impl TrorApp {
         }
         let keys = self.settings.shortcuts();
         let mut extra: Vec<(String, Action)> = Vec::new();
+        extra.push(("Ctrl+Shift+G".into(), Action::Scm));
         for (index, plugin) in self.plugins.external() {
             extra.push((plugin.shortcut.clone(), Action::Plugin(index)));
         }
