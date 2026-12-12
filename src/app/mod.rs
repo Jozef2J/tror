@@ -318,6 +318,7 @@ pub struct TrorApp {
     floats: Floats,
     manager: Option<plugins::Manager>,
     plugin_active: Option<u64>,
+    plugin_cursor: Option<((u64, usize, u64, bool, bool), f64)>,
     plugin_seen: std::collections::HashMap<u64, u64>,
     decorations: std::collections::HashMap<u64, Vec<crate::text::editor::Decoration>>,
     plugin_decos:
@@ -457,6 +458,7 @@ impl TrorApp {
             floats: Default::default(),
             manager: None,
             plugin_active: None,
+            plugin_cursor: None,
             plugin_seen: Default::default(),
             decorations: Default::default(),
             plugin_decos: Default::default(),

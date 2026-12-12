@@ -42,6 +42,12 @@ pub(super) fn request(host: &mut Host, method: &str, params: &Value) -> Result<V
                 host.confirm("git", title, root.display().to_string(), s("reason"))
             })
         }
+        "scm_worktree" => {
+            let root = host.snap.as_ref().and_then(|snap|snap.root.clone()).ok_or(tr!("нет открытой папки проекта"))?;
+            crate::plugins::gate::worktree::request(&root, params, |title,detail|{
+                host.confirm("git-worktree",title,detail,tr!("Операция создаёт или удаляет папку на диске.").into())
+            })
+        }
         "scm_rebase" => {
             let root = host
                 .snap

@@ -237,7 +237,13 @@ fn patch(ui: &mut Ui, pal: &Palette, v: &Value, out: &mut Events) {
     if ui.link(tr!("Открыть весь diff")).clicked() {
         out.push(("diff".into(), json!({"path":path,"staged":staged})));
     }
+    let selectable = v["selectable"] == true;
+    if selectable {
+        ui.label(RichText::new(tr!("Выберите строки +/−. Shift выделяет диапазон.")).small().color(pal.subtext));
+    }
     for (i, part) in list(v, "parts").iter().enumerate() {
+        let id = ui.scope_id().with(("lines", text(v,"key"), staged, i));
+        let (mut selected, mut anchor) = ui.data(|d| d.get_temp::<(std::collections::BTreeSet<usize>, Option<usize>)>(id)).unwrap_or_default();
         let src = part.as_str().unwrap_or_default();
         let title = src.lines().next().unwrap_or_default();
         let label = if staged {
@@ -261,27 +267,52 @@ fn patch(ui: &mut Ui, pal: &Palette, v: &Value, out: &mut Events) {
             }
             ui.add(egui::Label::new(RichText::new(title).color(pal.accent).small()).truncate());
         });
+        if !selected.is_empty() {
+            let label = if staged { tr!("Убрать выбранные строки из индекса") } else { tr!("Подготовить выбранные строки") };
+            if ui.button(label).clicked() {
+                out.push(("patch_part".into(),json!({"path":path,"staged":staged,"key":v["key"],"part":i,"lines":selected})));
+            }
+        }
         egui::ScrollArea::both()
             .id_salt(("part", i))
             .max_height(225.0)
             .auto_shrink([false, true])
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
-                for line in src.lines().skip(1) {
+                for (n,line) in src.lines().skip(1).enumerate() {
                     let c = match line.as_bytes().first() {
                         Some(b'+') => GREEN,
                         Some(b'-') => RED,
                         _ => pal.subtext,
                     };
-                    let (r, _) = ui.allocate_exact_size(
+                    let pick = selectable && line.starts_with(['+', '-']);
+                    let (r, response) = ui.allocate_exact_size(
                         vec2(
                             ui.available_width()
                                 .max(line.chars().count() as f32 * 7.5 + 10.0),
                             18.0,
                         ),
-                        Sense::hover(),
+                        if pick { Sense::click() } else { Sense::hover() },
                     );
-                    if c != pal.subtext {
+                    if pick {
+                        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, line));
+                        if response.clicked() {
+                            if let Some(a) = anchor && ui.input(|i| i.modifiers.shift) {
+                                let range = a.min(n)..=a.max(n);
+                                selected.extend(src.lines().skip(1).enumerate().filter_map(|(k,s)| {
+                                    (range.contains(&k) && s.starts_with(['+', '-'])).then_some(k)
+                                }));
+                            } else if !selected.insert(n) {
+                                selected.remove(&n);
+                            }
+                            anchor = Some(n);
+                        }
+                        if response.hovered() { ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand); }
+                    }
+                    if selected.contains(&n) {
+                        ui.painter().rect_filled(r, 0.0, crate::theme::blend(pal.mantle, pal.accent, 0.35));
+                        ui.painter().rect_filled(Rect::from_min_size(r.min,vec2(3.0,r.height())),0.0,pal.accent);
+                    } else if c != pal.subtext {
                         ui.painter()
                             .rect_filled(r, 0.0, crate::theme::blend(pal.mantle, c, 0.14));
                     }
@@ -294,6 +325,7 @@ fn patch(ui: &mut Ui, pal: &Palette, v: &Value, out: &mut Events) {
                     );
                 }
             });
+        if selectable { ui.data_mut(|d| d.insert_temp(id,(selected,anchor))); }
     }
     ui.separator();
 }
@@ -446,6 +478,32 @@ pub(super) fn refs(ui: &mut Ui, pal: &Palette, node: &Value, mem: &mut Memory, o
                     );
                 });
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod selection_tests {
+    use super::*;
+    use egui_kittest::{Harness, kittest::Queryable};
+
+    #[test]
+    fn ui_select_patch_lines() {
+        for (width, dark) in [(220.0, true), (480.0, false)] {
+            let pal = crate::theme::palette(dark, 0, &Default::default());
+            let data = json!({"path":"a.txt","selectable":true,"key":"abc","parts":["@@ -1 +1,2 @@\n-old\n+new\n+other\n"]});
+            let mut h = Harness::builder()
+                .with_size(vec2(width, 420.0))
+                .build_ui_state(move |ui, events:&mut Events| {
+                    patch(ui, &pal, &data, events);
+                    assert!(ui.min_rect().width() <= ui.max_rect().width() + 1.0);
+                }, Vec::new());
+            h.run_steps(3);
+            h.get_by_label("+other").click();
+            h.run_steps(3);
+            h.get_by_label(tr!("Подготовить выбранные строки")).click();
+            h.run_steps(2);
+            assert!(h.state().iter().any(|(k,v)| k=="patch_part" && v["lines"]==json!([2])));
         }
     }
 }

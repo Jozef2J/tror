@@ -77,6 +77,10 @@ pub(super) fn view(
                             out.push(("compare_branch".into(), v.clone()));
                             ui.close();
                         }
+                        if !remote && node["worktrees"].is_array() && ui.button(tr!("Открыть в отдельной рабочей папке")).clicked() {
+                            out.push(("worktree_add".into(), v.clone()));
+                            ui.close();
+                        }
                         if !remote && ui.button(tr!("Влить в текущую ветку…")).clicked()
                         {
                             out.push(("merge_branch".into(), v.clone()));
@@ -86,6 +90,34 @@ pub(super) fn view(
                 }
             }
             if !remote {
+                if let Some(rows) = node["worktrees"].as_array() {
+                    ui.separator();
+                    ui.strong(tr!("Рабочие папки Git"));
+                    if ui.button(tr!("Новая ветка в отдельной папке…")).clicked() {
+                        out.push(("worktree_new".into(), Value::Null));
+                    }
+                    for row in rows {
+                        let branch = text(row, "branch");
+                        let path = text(row,"path");
+                        let name = if branch.is_empty() { text(row,"head").chars().take(8).collect() } else { branch };
+                        let dir = path.rsplit(['/', '\\']).next().unwrap_or_default();
+                        let current = row["current"] == true;
+                        let can_open = !current && row["available"] == true;
+                        let response = ui.add_enabled(can_open, egui::Button::selectable(current, format!("{name} · {dir}")).truncate())
+                            .on_hover_text(&path).on_disabled_hover_text(&path);
+                        if response.clicked() {
+                            out.push(("worktree_open".into(),row.clone()));
+                        }
+                        if row["remove"] == true {
+                            response.context_menu(|ui| {
+                                if ui.button(tr!("Удалить рабочую папку…")).clicked() {
+                                    out.push(("worktree_remove".into(),row.clone()));
+                                    ui.close();
+                                }
+                            });
+                        }
+                    }
+                }
                 changes::refs(ui, pal, node, mem, out);
             }
         }

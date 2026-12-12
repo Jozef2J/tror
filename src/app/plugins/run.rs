@@ -228,7 +228,11 @@ impl TrorApp {
         let Some(doc) = self.docs.get(index) else {
             return;
         };
-        let message = json!({"method": "event", "params": {"name": event, "path": doc.location()}});
+        let mut message = json!({"method": "event", "params": {"name": event, "path": doc.location()}});
+        if event == "cursorLine" {
+            message["params"]["dirty"] = json!(doc.dirty());
+            message["params"]["line"] = json!(doc.cursor_line_col().0);
+        }
         let targets: Vec<usize> = self
             .plugins
             .workers()
@@ -248,6 +252,20 @@ impl TrorApp {
             return;
         };
         let (id, version, activity) = (doc.id, doc.version, doc.activity);
+        if self.plugins.workers().any(|(_, w)| w.wants("cursorLine") && w.broken().is_none()) {
+            let cursor = (id, doc.cursor_line_col().0, version, doc.dirty(), self.git_second);
+            if self.plugin_cursor.is_none_or(|(old, _)| old != cursor) {
+                self.plugin_cursor = Some((cursor, now + 0.28));
+            }
+            if let Some((_, at)) = self.plugin_cursor && at.is_finite() {
+                if now < at {
+                    self.ctx.request_repaint_after(std::time::Duration::from_secs_f64(at - now));
+                } else {
+                    self.plugin_cursor = Some((cursor, f64::INFINITY));
+                    self.plugin_event("cursorLine", self.active);
+                }
+            }
+        }
         if self.plugin_active != Some(id) {
             self.plugin_active = Some(id);
             self.plugin_seen.insert(id, version);

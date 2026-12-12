@@ -14,7 +14,7 @@ use wasmi::{
 const FUEL: u64 = 4_000_000_000;
 #[cfg(test)]
 const FUEL: u64 = 2_000_000;
-const API: u32 = 10;
+const API: u32 = 11;
 const MEMORY: usize = 512 << 20;
 #[cfg(test)]
 const FUEL_PROBE: u64 = 300_000_000;
@@ -578,7 +578,7 @@ fn request(host: &mut Host, method: &str, params: &Value) -> Result<Value, Strin
         "http"
             | "git"
             | "scm_merge" | "scm_rebase" | "scm_pair"
-            | "scm_patch"
+            | "scm_worktree" | "scm_patch"
             | "git_clone"
             | "exec"
             | "remote_list"
@@ -683,7 +683,7 @@ fn request(host: &mut Host, method: &str, params: &Value) -> Result<Value, Strin
             host.reach(&s("url"))?;
             http(params, &|text| host.reveal(text))
         }
-        "git" | "scm_merge" | "scm_rebase" | "scm_pair" | "scm_patch" => {
+        "git" | "scm_merge" | "scm_rebase" | "scm_pair" | "scm_worktree" | "scm_patch" => {
             allowed(host,"git")?;
             scm::request(host,method,params)
         }
@@ -872,10 +872,11 @@ fn request(host: &mut Host, method: &str, params: &Value) -> Result<Value, Strin
                 {
                     "underline" => DecoKind::Underline,
                     "gutter" => DecoKind::Gutter,
+                    "after_line" => DecoKind::AfterLine,
                     _ => DecoKind::Highlight,
                 };
                 let num = |k: &str| item.get(k).and_then(Value::as_u64).map(|v| v as usize);
-                let (start, end) = if kind == DecoKind::Gutter {
+                let (start, end) = if matches!(kind,DecoKind::Gutter | DecoKind::AfterLine) {
                     let line = num("line").unwrap_or(1).clamp(1, lines) - 1;
                     (line, line)
                 } else {
