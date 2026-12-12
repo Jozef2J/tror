@@ -552,6 +552,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Пробелов в отступе", "Spaces per indent"),
     ("Проверить обновления", "Check for updates"),
     ("Справка", "Help"),
+    ("Автообновление каждые 30 секунд", "Refresh every 30 seconds"),
+    ("Файлов нет", "No files"),
     ("Скрыть Makefile", "Hide Makefile"),
     ("Откройте папку проекта, чтобы увидеть цели Makefile", "Open a project folder to see Makefile targets"),
     ("В папке проекта нет Makefile", "There is no Makefile in the project folder"),

@@ -3,6 +3,7 @@ use serde_json::{Value, json};
 use std::collections::HashSet;
 
 mod graph;
+mod repository;
 mod workflow;
 mod changes;
 use crate::theme::Palette;
@@ -608,7 +609,7 @@ pub(super) fn show(
         memory.commits = commits;
     }
     egui::ScrollArea::vertical()
-        .id_salt(("tror_scm_scroll", key))
+        .id_salt(("tror_scm_scroll", id, text(node, "tab")))
         .auto_shrink(false)
         .show(ui, |ui| {
             egui::Frame::new()
@@ -638,6 +639,9 @@ pub(super) fn show(
                     if !tabs.is_empty() {
                         super::forge::tabs(ui, pal, &tabs, &tab, out);
                         ui.add_space(8.0);
+                    }
+                    if node["browser"] == true && repository::view(ui, pal, key, node, &mut memory, out) {
+                        return;
                     }
                     if !tabs.is_empty() && tab != "changes" {
                         let notice = text(node, "notice");
@@ -681,9 +685,13 @@ pub(super) fn show(
                             ui.add_space(5.0);
                             changes::show(ui,pal,node,&mut memory,out);
                         }
-                        graph::show(ui,pal,node,&mut memory,out);
+                        if node["browser"] != true {
+                            graph::show(ui,pal,node,&mut memory,out);
+                        }
                         if !memory.graph_only {
-                            changes::refs(ui,pal,node,&mut memory,out);
+                            if node["browser"] != true {
+                                changes::refs(ui,pal,node,&mut memory,out);
+                            }
                             for item in list(node,"sections") {
                                 section(ui,pal,&item,&mut memory,out);
                             }
