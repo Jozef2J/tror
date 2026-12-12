@@ -262,6 +262,7 @@ impl eframe::App for TrorApp {
             let events = self.remotes[index].poll();
             self.remote_events(&ctx, index, events);
         }
+        self.journal.follow(&self.remotes, self.docs.get(self.active));
         self.db.poll();
         self.plugin_results(now);
         self.plugin_finished(now);
@@ -833,6 +834,10 @@ impl TrorApp {
             }
             ProjectEvent::Toast(text) => self.notify(text, now),
             ProjectEvent::Opened(path) => {
+                let key=dock::plugin_key("git","git");
+                if second == self.git_second && self.pane_open(Pane::Plugin(key)) && self.plugin_panels.get(&key).is_some_and(|p|p.tree["root"].as_str()!=path.to_str()) {
+                    self.plugin_panel_opened(key);
+                }
                 self.settings.remember_project(path, second);
             }
             ProjectEvent::View(tree) => {

@@ -260,3 +260,50 @@ pub(crate) fn set_alpha(title: &str, alpha: u8) -> bool {
 pub(crate) fn set_alpha(_title: &str, _alpha: u8) -> bool {
     true
 }
+
+#[cfg(any(windows, test))]
+fn fit_search(pos: eframe::egui::Pos2, size: eframe::egui::Vec2, work: eframe::egui::Rect) -> eframe::egui::Pos2 {
+    let bounds = work.shrink(8.0);
+    pos.min(bounds.max - size).max(bounds.min)
+}
+
+#[cfg(windows)]
+pub(super) fn search_position(pos: eframe::egui::Pos2, size: eframe::egui::Vec2, scale: f32) -> eframe::egui::Pos2 {
+    use eframe::egui::{Rect, pos2};
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect,
+    };
+    let rect = RECT {
+        left: (pos.x * scale).round() as i32,
+        top: (pos.y * scale).round() as i32,
+        right: ((pos.x + size.x) * scale).round() as i32,
+        bottom: ((pos.y + size.y) * scale).round() as i32,
+    };
+    let monitor = unsafe { MonitorFromRect(&rect, MONITOR_DEFAULTTONEAREST) };
+    let mut info = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    if monitor.is_null() || unsafe { GetMonitorInfoW(monitor, &mut info) } == 0 {
+        return pos;
+    }
+    let r = info.rcWork;
+    let work = Rect::from_min_max(
+        pos2(r.left as f32, r.top as f32) / scale,
+        pos2(r.right as f32, r.bottom as f32) / scale,
+    );
+    fit_search(pos, size, work)
+}
+
+#[test]
+fn search_stays_on_target_monitor() {
+    use eframe::egui::{Rect, pos2, vec2};
+    let work = Rect::from_min_max(pos2(-1024.0, 0.0), pos2(0.0, 728.0));
+    let size = vec2(540.0, 98.0);
+    let fitted = fit_search(pos2(-440.0, 70.0), size, work);
+    assert_eq!(fitted, pos2(-548.0, 70.0));
+    assert_eq!(fit_search(fitted, vec2(540.0, 56.0), work), fitted);
+    assert_eq!(fit_search(pos2(-1050.0, 705.0), size, work), pos2(-1016.0, 622.0));
+}
+

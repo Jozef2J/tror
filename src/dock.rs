@@ -24,6 +24,8 @@ pub enum Pane {
     Plugin(u64),
     Project2,
     FindFiles,
+    FileHistory,
+    WorkLog,
 }
 
 static PLUGIN_PANES: std::sync::Mutex<Vec<(u64, String, String)>> = std::sync::Mutex::new(Vec::new());
@@ -86,6 +88,7 @@ impl Pane {
             Pane::Make => (240.0, 160.0),
             Pane::Settings | Pane::Diff => (320.0, 160.0),
             Pane::Preview => (200.0, 120.0),
+            Pane::FileHistory | Pane::WorkLog => (248.0, 150.0),
             Pane::Plugin(_) => (180.0, 100.0),
         }
     }
@@ -101,6 +104,8 @@ impl Pane {
 
     fn label(self) -> &'static str {
         match self {
+            Pane::FileHistory => tr!("История файла"),
+            Pane::WorkLog => tr!("Журнал работ"),
             Pane::Welcome => "TrorPad",
             Pane::Doc(_) => "",
             Pane::Hosts => tr!("Удалённые хосты"),
@@ -121,7 +126,7 @@ impl Pane {
 
     fn zone(self) -> Zone {
         match self {
-            Pane::Hosts | Pane::Hosts2 | Pane::HostsN(_) | Pane::Project | Pane::Project2 | Pane::FindFiles => Zone::Left,
+            Pane::Hosts | Pane::Hosts2 | Pane::HostsN(_) | Pane::Project | Pane::Project2 | Pane::FindFiles | Pane::FileHistory | Pane::WorkLog => Zone::Left,
             Pane::Console | Pane::Log | Pane::ServerSearch => Zone::Bottom,
             Pane::Plugin(key) => match plugin_pane(key).map(|p| p.1).as_deref() {
                 Some("bottom") => Zone::Bottom,

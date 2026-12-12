@@ -1,3 +1,4 @@
+mod scm;
 use crate::text::editor::{DecoKind, Decoration};
 use std::path::{Path, PathBuf};
 
@@ -13,7 +14,7 @@ use wasmi::{
 const FUEL: u64 = 4_000_000_000;
 #[cfg(test)]
 const FUEL: u64 = 2_000_000;
-const API: u32 = 8;
+const API: u32 = 9;
 const MEMORY: usize = 512 << 20;
 #[cfg(test)]
 const FUEL_PROBE: u64 = 300_000_000;
@@ -136,6 +137,8 @@ pub enum Effect {
     Notify(String),
     Log(String, bool),
     OpenTab(String, String),
+    ScmPair(PathBuf, String, Option<String>),
+    MergeText(PathBuf, String, String),
     Prompt(String, String, String),
     Pick(String, String, Vec<String>),
     Panel(String, Value),
@@ -574,6 +577,8 @@ fn request(host: &mut Host, method: &str, params: &Value) -> Result<Value, Strin
         method,
         "http"
             | "git"
+            | "scm_merge" | "scm_rebase" | "scm_pair"
+            | "scm_patch"
             | "git_clone"
             | "exec"
             | "remote_list"
@@ -678,34 +683,9 @@ fn request(host: &mut Host, method: &str, params: &Value) -> Result<Value, Strin
             host.reach(&s("url"))?;
             http(params, &|text| host.reveal(text))
         }
-        "git" => {
-            allowed(host, "git")?;
-            let args: Vec<String> = params
-                .get("args")
-                .and_then(Value::as_array)
-                .map(|a| {
-                    a.iter()
-                        .map(|v| v.as_str().unwrap_or_default().to_owned())
-                        .collect()
-                })
-                .unwrap_or_default();
-            let root = match host.snap.as_ref().and_then(|s| s.root.clone()) {
-                Some(root) => root,
-                None if args.len() == 1 && args[0] == "version" => std::env::temp_dir(),
-                None => return Err(tr!("нет открытой папки проекта").into()),
-            };
-            let login = host.login(params.get("login"))?;
-            if login.is_some()
-                && !matches!(
-                    args.first().map(String::as_str),
-                    Some("push" | "pull" | "fetch")
-                )
-            {
-                return Err(tr!("токен передаётся только командам push, pull и fetch").into());
-            }
-            super::gate::git_checked(&root, &args, login.as_ref(), |title| {
-                host.confirm("git", title, root.display().to_string(), s("reason"))
-            })
+        "git" | "scm_merge" | "scm_rebase" | "scm_pair" | "scm_patch" => {
+            allowed(host,"git")?;
+            scm::request(host,method,params)
         }
         "git_clone" => {
             allowed(host, "git")?;

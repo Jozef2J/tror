@@ -15,7 +15,8 @@ const SYNC_LIMIT: usize = 256 * 1024;
 const BAR_ROW: f32 = 36.0;
 const BAR_FIELD: f32 = 30.0;
 const BAR_GAP: f32 = 6.0;
-const BAR_INSET: f32 = 18.0;
+pub(crate) const BAR_MARGIN: i8 = 9;
+const BAR_INSET: f32 = 2.0 * (BAR_MARGIN as f32 + 1.0);
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Pending {
@@ -710,27 +711,32 @@ mod tests {
         let render = |replacing| {
             let search = SearchState { replacing, ..Default::default() };
             let height = search.bar_height();
+            let harness_margin = 8.0;
             let mut harness = Harness::builder()
-                .with_size(egui::vec2(540.0, height))
+                .with_size(egui::vec2(540.0, height) + egui::Vec2::splat(2.0 * harness_margin))
                 .build_ui_state(
                     move |ui, search: &mut SearchState| {
-                        let _ = search.bar(ui, &pal, None);
+                        egui::Frame::new()
+                            .stroke(egui::Stroke::new(1.0, pal.border))
+                            .inner_margin(egui::Margin::symmetric(8, BAR_MARGIN))
+                            .show(ui, |ui| { let _ = search.bar(ui, &pal, None); });
                     },
                     search,
                 );
             harness.run_steps(3);
             let mut rects: Vec<_> = harness.get_all_by_role(egui::accesskit::Role::TextInput)
-                .map(|node| node.rect()).collect();
+                .map(|node| node.rect().translate(egui::Vec2::splat(-harness_margin))).collect();
             rects.sort_by(|a, b| a.top().total_cmp(&b.top()));
             assert_eq!(rects.len(), if replacing { 2 } else { 1 });
+            assert!((rects[0].top() - (height - rects.last().unwrap().bottom())).abs() <= 2.0, "{rects:?}");
             for rect in &rects {
-                assert!(rect.bottom() <= height - 3.0, "{rect:?}");
+                assert!(rect.bottom() <= height - 10.0, "{rect:?}");
             }
             if replacing {
                 assert!(rects[1].top() - rects[0].bottom() >= BAR_GAP);
                 assert!((rects[1].left() - rects[0].left()).abs() <= 1.0);
                 assert!((rects[1].height() - rects[0].height()).abs() <= 1.0);
-                let replace_all = harness.get_by_label(tr!("Заменить все")).rect();
+                let replace_all = harness.get_by_label(tr!("Заменить все")).rect().translate(egui::Vec2::splat(-harness_margin));
                 assert!(replace_all.bottom() <= height - 6.0, "{replace_all:?} vs {height}");
                 assert!((replace_all.center().y - rects[1].center().y).abs() <= 2.0);
             }

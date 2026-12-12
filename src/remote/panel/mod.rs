@@ -27,6 +27,7 @@ pub enum PanelEvent {
         line: Option<usize>,
     },
     Uploaded {
+        change: Option<Box<remote::SavedChange>>,
         doc: (u64, u64),
         path: String,
     },
@@ -396,6 +397,10 @@ impl RemotePanel {
         files.sort();
         files.dedup();
         Some((name, files))
+    }
+
+    pub fn journal_host(&self) -> Option<&remote::JournalHost> {
+        self.conn.as_ref().filter(|_| self.connected).map(|conn| &conn.journal_host)
     }
 
     pub fn connected_profile(&self) -> Option<&str> {
@@ -1004,9 +1009,10 @@ impl RemotePanel {
                     }
                 }
                 Event::Uploaded {
+                    change,
                     path,
                     doc: Some(doc),
-                } => out.push(PanelEvent::Uploaded { doc, path }),
+                } => out.push(PanelEvent::Uploaded { doc, path, change }),
                 Event::Conflict { path, doc, server } => out.push(PanelEvent::Conflict {
                     profile: saver.conn.profile.clone(),
                     doc,
@@ -1314,7 +1320,7 @@ impl RemotePanel {
                         server,
                     });
                 }
-                Event::Uploaded { path, doc } => {
+                Event::Uploaded { path, doc, change } => {
                     self.finished();
                     self.settle(&path, None);
                     let dir = remote::parent(&path);
@@ -1333,7 +1339,7 @@ impl RemotePanel {
                         continue;
                     }
                     match doc {
-                        Some(doc) => out.push(PanelEvent::Uploaded { doc, path }),
+                        Some(doc) => out.push(PanelEvent::Uploaded { doc, path, change }),
                         None => out.push(PanelEvent::Toast(tf!("Загружено: {}", "Uploaded: {}",
                             remote::file_name(&path)
                         ))),

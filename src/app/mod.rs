@@ -70,6 +70,9 @@ fn encoding_label(encoding: &'static Encoding, bom: bool) -> String {
 }
 
 enum Action {
+    Scm,
+    MergeText(PathBuf,String,String),
+    ScmPair(PathBuf,String,Option<String>),
     New,
     Open,
     OpenFolder,
@@ -249,6 +252,9 @@ impl Perf {
 }
 
 pub struct TrorApp {
+    history: files::history::Session,
+    journal: files::history::journal::Journal,
+    git_second: bool,
     perf: Option<Perf>,
     title: String,
     syntaxes: Syntaxes,
@@ -406,6 +412,9 @@ impl TrorApp {
             diff: DiffPanel::default(),
             db: DbPanel::new(),
             make: Default::default(),
+            history: Default::default(),
+            git_second: false,
+            journal: Default::default(),
             preview: Preview::default(),
             plugins: crate::plugins::Plugins::new(
                 eframe::storage_dir("Tror").map(|dir| dir.join("plugins")),

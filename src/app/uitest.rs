@@ -632,3 +632,25 @@ fn ui_update_notes_fit_in_the_card() {
     harness.get_by_label("TrorPad 0.33.0");
     harness.get_by_label("Исправлено отображение.");
 }
+
+#[test]
+#[ignore]
+fn ui_session_history_and_work_log() {
+    let dir = sandbox("history");
+    let file = dir.join("test.php");
+    std::fs::write(&file, "abc").unwrap();
+    let mut h = app();
+    h.state_mut().open_path(&file, 0.0);
+    let ctx = h.state().ctx.clone();
+    h.state_mut().docs[0].set_text("def");
+    h.state_mut().run(Action::Show(Pane::FileHistory), &ctx);
+    h.run_steps(4);
+    h.get_by_label("Вернуть в редактор").click();
+    h.run_steps(3);
+    assert_eq!(h.state().docs[0].text(),"abc");
+    h.state_mut().docs[0].undo();
+    assert_eq!(h.state().docs[0].text(),"def");
+    h.state_mut().run(Action::Show(Pane::WorkLog), &ctx);
+    h.run_steps(4);
+    h.get_by_label("Подключите хост для просмотра журнала.");
+}

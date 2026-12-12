@@ -573,3 +573,14 @@ fn catalog_view(
         }
     });
 }
+
+impl TrorApp {
+    pub(in crate::app) fn open_scm(&mut self) {
+        let plugin = self.plugins.workers().find(|(_,w)| w.id()=="git").map(|(i,_)| i);
+        if let Some(plugin) = plugin {
+            self.open_plugin_panel(plugin,0);
+        } else {
+            self.manager = Some(Manager::default());
+        }
+    }
+}

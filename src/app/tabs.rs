@@ -633,6 +633,17 @@ impl TabViewer for TrorApp {
                 side.show(ui, |ui| app.console.ui(ui, &pal, dark, font_size, &prefs));
                 app.settings.remember_console(app.console.recent());
             }
+            Pane::FileHistory => {
+                side.show(ui, |ui| app.history.ui(ui, &pal, &mut app.docs, app.active, actions));
+            }
+            Pane::WorkLog => {
+                side.show(ui, |ui| {
+                    ui.add_space(6.0);
+                    ScrollArea::vertical().show(ui, |ui| {
+                        app.journal.ui(ui, &pal, &app.docs, app.active, actions);
+                    });
+                });
+            }
             Pane::Log => app.log_pane(ui, &pal),
             Pane::ServerSearch => {
                 side.show(ui, |ui| app.remotes[0].search_ui(ui, &pal));
@@ -817,6 +828,8 @@ impl TrorApp {
         {
             let area = anchor.unwrap_or(egui::Rect::from_min_size(egui::Pos2::ZERO, root.size()));
             let pos = root.min + area.right_top().to_vec2() + egui::vec2(-width - 12.0, 8.0);
+            #[cfg(windows)]
+            let pos = owner::search_position(pos, egui::vec2(width, height.max(98.0)), ctx.pixels_per_point());
             if find.placed.is_none_or(|p| (p - pos).length() > 1.0) {
                 find.placed = Some(pos);
             }
@@ -863,13 +876,17 @@ impl TrorApp {
                     Frame::new()
                         .fill(fill)
                         .stroke(Stroke::new(1.0, pal.border))
-                        .inner_margin(Margin { left: 8, right: 8, top: 8, bottom: if self.find.files { 12 } else { 8 } }),
+                        .inner_margin(if self.find.files {
+                            Margin { left: 8, right: 8, top: 8, bottom: 12 }
+                        } else {
+                            Margin::symmetric(8, crate::text::search::BAR_MARGIN)
+                        }),
                 )
                 .show(ui, |ui| {
                     if faded && !owner::NATIVE_ALPHA {
                         ui.set_opacity(0.45);
                     }
-                    let drag = ui.interact(ui.max_rect(), ui.scope_id().with("tror_find_drag"), Sense::click_and_drag());
+                    let drag = ui.interact(ui.max_rect().expand2(egui::vec2(8.0, 9.0)), ui.scope_id().with("tror_find_drag"), Sense::click_and_drag());
                     if drag.drag_started() {
                         ctx.send_viewport_cmd(ViewportCommand::StartDrag);
                         self.find.moved = true;
@@ -894,7 +911,7 @@ impl TrorApp {
                         .response
                         .rect;
                     if self.find.files && !results {
-                        let used = (content.height() + if self.find.files { 20.0 } else { 16.0 }).round();
+                        let used = (content.height() + 22.0).ceil();
                         if (used - self.find.content).abs() > 0.5 {
                             self.find.content = used;
                             ctx.request_repaint_of(egui::ViewportId::ROOT);
