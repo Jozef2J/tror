@@ -138,7 +138,9 @@ Put `plugin.json` and the built file (renamed to `plugin.wasm`) into a zip and i
 
 ## Stability promise
 
-The plugin API has a version number, sent to the plugin in `initialize {api, app}`. The current version is **API 2** (TrorPad 0.26 and later).
+The plugin API has a version number, sent to the plugin in `initialize {api, app}`. TrorPad 0.57 exposes **API 10**.
+
+The `scm` and `remote` panels can set `browser: true` with `root` (stable repository key), `location`, `branch`, `branches`, `repo` (header), `tabs` and `tab`. Tab IDs are `files`, `changes`, `graph`, `branches`, `pulls`, `issues` and `runs`. Supply paths in `files`, queued paths in `queue`, history rows in `graph` and cards in `page`. Remote panels omit local checkout, rebase and merge commands. Events include `tab {id}`, `history_file {path}`, `queued_diff {path}`, `branch {name}`, `compare_branch {branch}`, `card_button {card,id}` and `runs_refresh` every 30 seconds while the runs view is visible. Keep network requests in the plugin worker. Older panels retain their original layout.
 
 - Within API 2, nothing is removed or changed in a breaking way: method names, parameter and result shapes, event names and the binary interface stay as documented. New methods, events, fields and UI elements may be added; plugins should ignore fields they do not know.
 - A plugin built for API 1 or API 2 keeps working in every TrorPad release that supports API 2.

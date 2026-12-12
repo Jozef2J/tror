@@ -133,6 +133,16 @@ fn menu_button(ui: &mut Ui, pal: &Palette, items: &[Value], out: &mut Out) {
 }
 
 pub(super) fn tabs(ui: &mut Ui, pal: &Palette, items: &[Value], current: &str, out: &mut Out) {
+    if items.len() > 4 && ui.available_width() < 570.0 {
+        for row in items.chunks(4) {
+            tab_row(ui, pal, row, current, out);
+        }
+    } else {
+        tab_row(ui, pal, items, current, out);
+    }
+}
+
+fn tab_row(ui: &mut Ui, pal: &Palette, items: &[Value], current: &str, out: &mut Out) {
     let font = FontId::proportional(12.0);
     let gap = 4.0;
     let avail = ui.available_width();
@@ -236,7 +246,9 @@ pub(super) fn tabs(ui: &mut Ui, pal: &Palette, items: &[Value], current: &str, o
                     }
                 }
             }
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, text(item, "label")));
             let tip = match item["count"].as_u64() {
+                _ if room < label_w => text(item, "label"),
                 Some(n) if n > 0 && shown_badge == 0.0 => format!("{}: {n}", text(item, "label")),
                 _ => text(item, "tip"),
             };
@@ -1042,7 +1054,7 @@ pub(super) fn remote(ui: &mut Ui, pal: &Palette, key: u64, node: &Value, out: &m
                         &files,
                         &changed,
                         &mut memory.open,
-                        &text(node, "changed_label"),
+                        node,
                         out,
                     );
                     if files.is_empty() {
@@ -1056,13 +1068,40 @@ pub(super) fn remote(ui: &mut Ui, pal: &Palette, key: u64, node: &Value, out: &m
     ui.data_mut(|d| d.insert_temp(memory_id, memory));
 }
 
+pub(super) fn repository_files(ui: &mut Ui, pal: &Palette, key: u64, node: &Value, out: &mut Out) {
+    let id = egui::Id::unique(("forge_browser", key, text(node, "root")));
+    let mut memory: Tree = ui.data(|d| d.get_temp(id)).unwrap_or_default();
+    let queue = list(node, "queue");
+    if node["tab"] == "changes" {
+        let sent = node["sent"].as_u64().unwrap_or_default();
+        if sent != memory.sent {
+            memory.draft.clear();
+            memory.target = None;
+            memory.sent = sent;
+        }
+        if queue.is_empty() {
+            ui.weak(tr!("Нет изменений"));
+        } else {
+            commit_area(ui, pal, key, node, &queue, &mut memory, out);
+        }
+    } else {
+        let paths: Vec<_> = list(node, "files").iter().filter_map(|f| f.as_str().map(str::to_owned)).collect();
+        let changed = queue.iter().map(|f| text(f, "path")).collect();
+        if paths.is_empty() {
+            ui.weak(tr!("Файлов нет"));
+        }
+        tree_rows(ui, pal, &paths, &changed, &mut memory.open, node, out);
+    }
+    ui.data_mut(|d| d.insert_temp(id, memory));
+}
+
 fn tree_rows(
     ui: &mut Ui,
     pal: &Palette,
     files: &[String],
     changed: &HashSet<String>,
     open: &mut HashSet<String>,
-    changed_label: &str,
+    node: &Value,
     out: &mut Out,
 ) {
     let mut shown_dirs: Vec<String> = Vec::new();
@@ -1112,8 +1151,16 @@ fn tree_rows(
             false,
             false,
             mark,
-            if mark { changed_label } else { "" },
+            if mark { node["changed_label"].as_str().unwrap_or_default() } else { "" },
         );
+        if node["tabs"].is_array() {
+            response.context_menu(|ui| {
+                if ui.button(tr!("История файла")).clicked() {
+                    out.push(("history_file".into(), json!({"path":path})));
+                    ui.close();
+                }
+            });
+        }
         if response.clicked() {
             out.push(("open".into(), json!({"path": path})));
         }
@@ -1203,7 +1250,7 @@ fn commit_area(
                     .color(pal.subtext)
                     .strong(),
             );
-            for item in queue.iter().take(6) {
+            for item in queue.iter().take(if node["tabs"].is_array() { queue.len() } else { 6 }) {
                 let path = text(item, "path");
                 let (rect, response) =
                     ui.allocate_exact_size(egui::vec2(ui.available_width(), 20.0), Sense::click());
@@ -1221,11 +1268,19 @@ fn commit_area(
                 let clip =
                     egui::Rect::from_min_max(egui::pos2(rect.left() + 20.0, rect.top()), rect.max);
                 crate::widgets::row_name(ui, clip, &path, pal.text);
+                if node["tabs"].is_array() {
+                    response.context_menu(|ui| {
+                        if ui.button(tr!("Показать изменения")).clicked() {
+                            out.push(("queued_diff".into(), json!({"path":path})));
+                            ui.close();
+                        }
+                    });
+                }
                 if response.clicked() {
                     out.push(("open".into(), json!({"path": path})));
                 }
             }
-            if queue.len() > 6 {
+            if queue.len() > 6 && !node["tabs"].is_array() {
                 ui.label(
                     RichText::new(tf!("и ещё {}", "and {} more", queue.len() - 6))
                         .size(11.5)

@@ -484,7 +484,11 @@ impl TrorApp {
         } else if panel.tree["type"] == "repos" {
             super::forge::repos(ui, pal, key, &panel.tree, &mut out);
         } else if panel.tree["type"] == "remote" {
-            super::forge::remote(ui, pal, key, &panel.tree, &mut out);
+            if panel.tree["tabs"].is_array() {
+                super::scm::show(ui, pal, key, &panel.tree, &mut out);
+            } else {
+                super::forge::remote(ui, pal, key, &panel.tree, &mut out);
+            }
         } else {
             ScrollArea::vertical()
             .id_salt(("tror_plugin_pane", key))

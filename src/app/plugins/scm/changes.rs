@@ -402,6 +402,7 @@ pub(super) fn refs(ui: &mut Ui, pal: &Palette, node: &Value, mem: &mut Memory, o
         ("branches", tr!("ВЕТКИ")),
         ("stashes", tr!("ОТЛОЖЕННЫЕ ИЗМЕНЕНИЯ")),
     ] {
+        if key == "branches" && node["browser"] == true {continue;}
         let items = list(node, key);
         ui.separator();
         let (open, _) = fold(ui, pal, key, label, items.len(), mem);
