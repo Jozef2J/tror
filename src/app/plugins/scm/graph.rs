@@ -121,7 +121,7 @@ fn action(ui: &mut Ui, out: &mut Events, label: &str, event: &str, id: &str) {
     }
 }
 
-fn details(ui: &mut Ui, pal: &Palette, node: &Value, mem: &mut Memory, out: &mut Events) {
+fn details(remote: bool, ui: &mut Ui, pal: &Palette, node: &Value, mem: &mut Memory, out: &mut Events) {
     let id = text(node, "id");
     let short = text(node, "short");
     egui::Frame::new()
@@ -161,7 +161,7 @@ fn details(ui: &mut Ui, pal: &Palette, node: &Value, mem: &mut Memory, out: &mut
                 if ui.link(tr!("Ветка отсюда")).clicked() {
                     out.push(("from_revision".into(), json!({"hash":id})));
                 }
-                if ui.link(tr!("Rebase после коммита…")).clicked() {
+                if !remote && ui.link(tr!("Rebase после коммита…")).clicked() {
                     out.push(("plan_open".into(), json!({"hash":id})));
                 }
                 if mem.base.is_empty() {
@@ -191,7 +191,7 @@ pub(super) fn show(ui: &mut Ui, pal: &Palette, node: &Value, mem: &mut Memory, o
             .layout(egui::Layout::right_to_left(egui::Align::Center)),
     );
     tools.spacing_mut().item_spacing.x = 1.0;
-    if icon_hint(
+    if node["tab"] != "graph" && icon_hint(
         &mut tools,
         pal,
         Icon::Dock,
@@ -242,7 +242,7 @@ pub(super) fn show(ui: &mut Ui, pal: &Palette, node: &Value, mem: &mut Memory, o
         }
     }
     if let Some(selected) = all.iter().find(|r| r["id"] == mem.selected) {
-        details(ui, pal, selected, mem, out);
+        details(node["type"] == "remote", ui, pal, selected, mem, out);
     }
     let query = mem.query.trim().to_lowercase();
     let rows: Vec<_> = all
@@ -315,6 +315,7 @@ pub(super) fn show(ui: &mut Ui, pal: &Palette, node: &Value, mem: &mut Memory, o
                 }
                 ui.separator();
                 action(ui, out, tr!("Ветка отсюда"), "from_revision", &id);
+                if node["type"] == "remote" { return; }
                 action(
                     ui,
                     out,
