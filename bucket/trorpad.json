@@ -1,12 +1,12 @@
 {
-    "version": "0.55.4",
+    "version": "0.56.0",
     "description": "Fast, compact code editor with SFTP/FTP, SSH console and database tools",
     "homepage": "https://github.com/Jozef2J/tror",
     "license": "MIT|Apache-2.0",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/Jozef2J/tror/releases/download/v0.55.4/trorpad.exe",
-            "hash": "acdf08a990639e9a7626bcea798b16cf1946c9aa9983366ee8638c6704d9b1aa"
+            "url": "https://github.com/Jozef2J/tror/releases/download/v0.56.0/trorpad.exe",
+            "hash": "06dd6ac14340b5d8f45c89ac43e0c8d29edae4642cbbbdfbba46de01e02a7308"
         }
     },
     "bin": "trorpad.exe",
