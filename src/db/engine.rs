@@ -453,6 +453,9 @@ pub(super) fn open_engine(profile: &DbProfile, host: String, port: u16) -> Resul
                 opts
             };
             let mut conn = mysql::Conn::new(opts).map_err(explain)?;
+            if profile.read_only {
+                conn.query_drop("SET SESSION TRANSACTION READ ONLY").map_err(explain)?;
+            }
             let seconds = timeout();
             if seconds > 0 {
                 use mysql::prelude::Queryable;
@@ -494,6 +497,9 @@ pub(super) fn open_engine(profile: &DbProfile, host: String, port: u16) -> Resul
             if seconds > 0 {
                 let _ = client.simple_query(&format!("SET statement_timeout = {}", seconds * 1000));
             }
+            if profile.read_only {
+                client.batch_execute("SET default_transaction_read_only = on").map_err(explain_pg)?;
+            }
             let version = client
                 .simple_query("SHOW server_version")
                 .ok()
@@ -511,7 +517,14 @@ pub(super) fn open_engine(profile: &DbProfile, host: String, port: u16) -> Resul
             if path.is_empty() {
                 return Err(tr!("не выбран файл базы").into());
             }
-            let conn = rusqlite::Connection::open(path).map_err(|e| e.to_string())?;
+            let conn = if profile.read_only {
+                let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY;
+                let conn = rusqlite::Connection::open_with_flags(path, flags).map_err(|e| e.to_string())?;
+                conn.pragma_update(None, "query_only", true).map_err(|e| e.to_string())?;
+                conn
+            } else {
+                rusqlite::Connection::open(path).map_err(|e| e.to_string())?
+            };
             let _ = conn.busy_timeout(Duration::from_secs(5));
             Ok((
                 Engine::Lite(Box::new(conn)),

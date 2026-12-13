@@ -211,10 +211,11 @@ pub(super) fn csv(table: &Table, separator: char) -> String {
 
 pub fn source_of(sql: &str, current: &str) -> Option<Source> {
     let text = sql.trim().trim_end_matches(';').trim();
-    let lower = text.to_lowercase();
-    let rest = lower.strip_prefix("select * from ")?;
-    let offset = text.len() - rest.len();
-    let original = &text[offset..];
+    let prefix = "select * from ";
+    if text.contains(';') || !text.get(..prefix.len())?.eq_ignore_ascii_case(prefix) {
+        return None;
+    }
+    let original = &text[prefix.len()..];
     let name: String = original
         .chars()
         .take_while(|c| !c.is_whitespace())

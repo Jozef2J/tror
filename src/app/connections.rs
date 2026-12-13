@@ -225,7 +225,7 @@ impl Connections {
             Section::Databases => self
                 .dbs
                 .get(index)
-                .map(|p| (p.name.clone(), p.host.clone(), false)),
+                .map(|p| (p.name.clone(), p.host.clone(), p.production)),
         }
         .unwrap_or_default()
     }
@@ -884,7 +884,20 @@ impl Connections {
                 ui.end_row();
             });
         ui.add_space(6.0);
-        let note = if p.kind == DbKind::Sqlite {
+        ui.separator();
+        ui.checkbox(&mut p.production, tr!("Рабочая база (PROD)"));
+        ui.indent("db_production_hint", |ui| {
+            ui.label(RichText::new(tr!("Запрашивать подтверждение перед выполнением SQL из редактора.")).small().color(pal.subtext));
+        });
+        ui.add_space(6.0);
+        ui.checkbox(&mut p.read_only, tr!("Только просмотр"));
+        ui.indent("db_view_hint", |ui| {
+            ui.label(RichText::new(tr!("Доступны таблицы, структура и поиск. Ручной SQL, импорт и изменения отключены.")).small().color(pal.subtext));
+        });
+        ui.add_space(6.0);
+        let note = if p.kind == DbKind::Sqlite && p.read_only {
+            tr!("Для просмотра выберите существующий файл SQLite.").to_owned()
+        } else if p.kind == DbKind::Sqlite {
             tr!("Файл SQLite открывается напрямую с этого компьютера. Если файла нет, он будет создан.").to_owned()
         } else if p.tunnel.is_empty() {
             tr!("Туннель через SSH нужен, когда база принимает подключения только с самого сервера — так устроен почти любой хостинг. Выберите SFTP-сервер из раздела «Серверы»: программа зайдёт на него по SSH и уже оттуда подключится к базе.").to_owned()

@@ -176,10 +176,17 @@ fn ui_database_profiles_add_and_save() {
     harness.get_by_label("Создать профиль").click();
     harness.run_steps(3);
     harness.get_by_label(&format!("Базы данных · {}", before + 1));
+    harness.get_by_label("Рабочая база (PROD)").click();
+    harness.run_steps(2);
+    harness.get_by_label("Только просмотр").click();
+    harness.run_steps(2);
     harness.get_by_label("Сохранить").click();
     harness.run_steps(3);
     assert!(harness.query_by_label_contains("Базы данных ·").is_none());
     assert_eq!(databases(&harness), before + 1);
+    let store = crate::remote::Store::load(stored(harness.state()));
+    let profile = store.get::<crate::db::DbProfile>(before).unwrap();
+    assert!(profile.production && profile.read_only);
 }
 
 #[test]
@@ -753,4 +760,87 @@ fn ui_server_history_restores_only_the_buffer() {
         std::os::unix::fs::symlink(&old, old.join("loop")).unwrap();
         assert!(host.backups("/www/loop/catalog.php").is_err());
     }
+}
+
+#[test]
+#[ignore]
+fn ui_database_view_only_browses_without_editing() {
+    let path = sandbox("view-only").join("shop.db");
+    rusqlite::Connection::open(&path).unwrap().execute_batch(
+        "CREATE TABLE goods (id INTEGER PRIMARY KEY, title TEXT);
+         INSERT INTO goods (title) VALUES ('Чайник');"
+    ).unwrap();
+    let mut h = app();
+    let state = h.state_mut();
+    let mut store = crate::remote::Store::load(stored(state));
+    store.replace(vec![crate::db::DbProfile {
+        name: "shop".into(),
+        kind: crate::db::DbKind::Sqlite,
+        file: path.to_string_lossy().into_owned(),
+        production: true,
+        read_only: true,
+        ..Default::default()
+    }]).unwrap();
+    let floats = state.settings.floats.clone();
+    dock::show(&mut state.dock, Pane::Db, &floats);
+    h.run_steps(3);
+    h.get_by_label("Подключить «shop»").click();
+    wait(&mut h, "список таблиц", |h| h.query_by_label("goods").is_some());
+    h.get_by_label("Поиск по базе");
+    assert!(h.query_by_label("Новый запрос").is_none());
+    h.get_by_label("goods").click();
+    wait(&mut h, "просмотр строк", |h| h.query_by_label_contains("Строк: 1").is_some());
+    assert!(h.query_by_label("Выполнить").is_none());
+    assert!(h.query_by_label("Добавить строку в таблицу").is_none());
+    h.get_by_label("goods").click_secondary();
+    h.run_steps(2);
+    assert!(h.query_by_label("Импорт CSV в эту таблицу…").is_none());
+    h.get_by_label("Структура").click();
+    wait(&mut h, "структура таблицы", |h| h.query_by_label("title").is_some());
+    assert!(h.query_by_label("+ Столбец").is_none());
+    assert!(h.query_by_label("Изменить…").is_none());
+}
+
+#[test]
+#[ignore]
+fn ui_database_prod_requires_confirmation_before_running_sql() {
+    let path = sandbox("prod-confirm").join("shop.db");
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("CREATE TABLE goods (id INTEGER PRIMARY KEY)").unwrap();
+    let count = || db.query_row("SELECT COUNT(*) FROM goods", [], |r| r.get::<_, i64>(0)).unwrap();
+    let mut h = app();
+    let state = h.state_mut();
+    let mut store = crate::remote::Store::load(stored(state));
+    store.replace(vec![crate::db::DbProfile {
+        name: "shop".into(),
+        kind: crate::db::DbKind::Sqlite,
+        file: path.to_string_lossy().into_owned(),
+        production: true,
+        ..Default::default()
+    }]).unwrap();
+    let floats = state.settings.floats.clone();
+    dock::show(&mut state.dock, Pane::Db, &floats);
+    h.run_steps(3);
+    h.get_by_label("Подключить «shop»").click();
+    wait(&mut h, "список таблиц", |h| h.query_by_label("goods").is_some());
+    h.get_by_role(egui::accesskit::Role::MultilineTextInput).click();
+    h.run_steps(2);
+    h.event(egui::Event::Text("INSERT INTO goods VALUES (123)".into()));
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Enter);
+    h.run_steps(3);
+    h.get_by_label("Выполнить запрос в рабочей базе?");
+    assert_eq!(count(), 0);
+    h.get_by_label("Отмена").click();
+    h.run_steps(3);
+    assert_eq!(count(), 0);
+    h.get_by_label("Выполнить").click();
+    h.run_steps(3);
+    h.get_by_label("Выполнить запрос в рабочей базе?");
+    let cancel = h.get_by_label("Отмена").rect().center();
+    h.get_all_by_label("Выполнить")
+        .min_by(|a, b| a.rect().center().distance(cancel).total_cmp(&b.rect().center().distance(cancel)))
+        .unwrap()
+        .click();
+    wait(&mut h, "вставка записи", |_| count() == 1);
 }

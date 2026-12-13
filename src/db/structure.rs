@@ -1005,7 +1005,7 @@ impl DbPanel {
                     {
                         ui.ctx().copy_text(data.create.clone());
                     }
-                    if ui
+                    if !self.read_only && ui
                         .add(Button::new(tr!("Открыть в запросе")).min_size(crate::widgets::ACTION))
                         .clicked()
                     {
@@ -1069,7 +1069,7 @@ impl DbPanel {
             self.structure.picked,
         ) {
             self.structure.picked = Some(index);
-            if open {
+            if open && !self.read_only {
                 self.structure.edit = Some(ColumnEdit {
                     original: Some(data.columns[index].clone()),
                     draft: Draft::of(&data.columns[index]),
@@ -1077,6 +1077,9 @@ impl DbPanel {
             }
         }
         ui.add_space(8.0);
+        if self.read_only {
+            return;
+        }
         let picked = self.structure.picked.and_then(|i| data.columns.get(i));
         ui.horizontal(|ui| {
             let enabled = !self.busy;
@@ -1144,11 +1147,15 @@ impl DbPanel {
             return;
         };
         let kind = self.kind;
+        let label = self.production_label();
         if let Some((name, statements)) = self.structure.drop.clone() {
             let mut run = false;
             let mut cancel = false;
             let modal = dialog("tror_db_drop_column", pal).show(ctx, |ui| {
                 ui.set_width(520.0);
+                if let Some(label) = &label {
+                    ui.colored_label(pal.warn, label);
+                }
                 crate::widgets::title(
                     ui,
                     pal,
@@ -1202,6 +1209,9 @@ impl DbPanel {
         let modal = dialog("tror_db_column", pal).show(ctx, |ui| {
             use crate::widgets::{form_field, form_row};
             ui.set_width(560.0);
+            if let Some(label) = &label {
+                ui.colored_label(pal.warn, label);
+            }
             crate::widgets::title(
                 ui,
                 pal,
@@ -1576,8 +1586,8 @@ mod tests {
         };
         let mut engine = live(
             super::super::DbProfile {
-                user: "jozef".into(),
-                password: "secret".into(),
+                user: std::env::var("TROR_TEST_DB_USER").unwrap(),
+                password: std::env::var("TROR_TEST_DB_PASSWORD").unwrap(),
                 ..Default::default()
             },
             3307,
@@ -1602,8 +1612,8 @@ mod tests {
         let mut engine = live(
             super::super::DbProfile {
                 kind: DbKind::Postgres,
-                user: "jozef".into(),
-                password: "secret".into(),
+                user: std::env::var("TROR_TEST_DB_USER").unwrap(),
+                password: std::env::var("TROR_TEST_DB_PASSWORD").unwrap(),
                 database: "shop".into(),
                 ..Default::default()
             },

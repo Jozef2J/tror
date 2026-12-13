@@ -21,6 +21,8 @@ pub struct DbProfile {
     pub database: String,
     pub tunnel: String,
     pub file: String,
+    pub production: bool,
+    pub read_only: bool,
     pub tls: bool,
     pub tls_any_cert: bool,
 }
@@ -37,6 +39,8 @@ impl Default for DbProfile {
             database: String::new(),
             tunnel: String::new(),
             file: String::new(),
+            production: false,
+            read_only: false,
             tls: false,
             tls_any_cert: false,
         }

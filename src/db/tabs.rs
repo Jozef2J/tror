@@ -155,6 +155,50 @@ impl DbPanel {
         action
     }
 
+    pub(super) fn enter_profile(&mut self, profile: &DbProfile) {
+        self.profile = profile.name.clone();
+        self.database = profile.database.clone();
+        self.production = profile.production;
+        self.read_only = profile.read_only;
+        self.session_key = access::scope(profile);
+        if !self.read_only
+            && let Some((texts, index)) = self.drafts.remove(&self.session_key)
+        {
+            for sql in texts {
+                self.new_query_tab();
+                self.sql = sql;
+            }
+            self.switch_tab(index);
+        }
+    }
+
+    pub(super) fn save_drafts(&mut self) {
+        if self.read_only || self.session_key.is_empty() {
+            return;
+        }
+        let mut texts = Vec::new();
+        let mut active = 0;
+        for (i, tab) in self.tabs.iter_mut().enumerate() {
+            let (sql, last) = if i == self.active_tab {
+                (&mut self.sql, &self.last_sql)
+            } else if let Some(sheet) = &mut tab.sheet {
+                (&mut sheet.sql, &sheet.last_sql)
+            } else {
+                continue;
+            };
+            if sql.is_empty() || (tab.table.is_some() && sql == last) {
+                continue;
+            }
+            if i == self.active_tab {
+                active = texts.len();
+            }
+            texts.push(std::mem::take(sql));
+        }
+        if !texts.is_empty() {
+            self.drafts.insert(self.session_key.clone(), (texts, active));
+        }
+    }
+
     fn stash(&mut self) -> Sheet {
         Sheet {
             sql: std::mem::take(&mut self.sql),
@@ -186,7 +230,7 @@ impl DbPanel {
     pub(super) fn ensure_tab(&mut self) {
         if self.tabs.is_empty() {
             self.tabs.push(Tab {
-                title: tr!("Запрос").to_owned(),
+                title: if self.read_only { tr!("Просмотр") } else { tr!("Запрос") }.to_owned(),
                 table: None,
                 sheet: None,
             });
@@ -232,19 +276,26 @@ impl DbPanel {
         } else {
             self.tabs.push(Tab {
                 title: source.table.clone(),
-                table: Some(source),
+                table: Some(source.clone()),
                 sheet: Some(Sheet::default()),
             });
             let index = self.tabs.len() - 1;
             self.switch_tab(index);
         }
         self.sql = sql.clone();
-        self.run(sql);
+        self.run_on(sql, Some(source));
     }
 
     pub(super) fn close_tab(&mut self, index: usize) {
         if index >= self.tabs.len() {
             return;
+        }
+        for slot in &mut self.pending {
+            match *slot {
+                Some(i) if i == index => *slot = None,
+                Some(i) if i > index => *slot = Some(i - 1),
+                _ => {}
+            }
         }
         if index == self.active_tab {
             let _ = self.stash();
@@ -264,25 +315,21 @@ impl DbPanel {
                 self.active_tab -= 1;
             }
         }
-        if self.pending_tab == Some(index) {
-            self.pending_tab = None;
-        } else if let Some(p) = self.pending_tab
-            && p > index
-        {
-            self.pending_tab = Some(p - 1);
-        }
     }
 
     pub(super) fn deliver(
         &mut self,
+        target: usize,
         table: Table,
         source: Option<Source>,
         keys: Vec<String>,
         now: f64,
     ) {
-        let target = self.pending_tab.take().unwrap_or(self.active_tab);
-        if target == self.active_tab || target >= self.tabs.len() {
+        if target == self.active_tab {
             self.show_result(table, source, keys, now);
+            return;
+        }
+        if target >= self.tabs.len() {
             return;
         }
         let active = self.stash();
@@ -295,7 +342,9 @@ impl DbPanel {
     }
 
     pub(super) fn tab_strip(&mut self, ui: &mut Ui, pal: &Palette) {
-        self.ensure_tab();
+        if !self.read_only {
+            self.ensure_tab();
+        }
         let mut pick = None;
         let mut close = None;
         let mut special = None;

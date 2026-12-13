@@ -127,6 +127,9 @@ brew install trorpad           # Linux</code></pre>
     <section id="databases">
       <h2>Databases</h2>
       <p>Open <b>View → Database</b>, create a connection (MySQL/MariaDB, PostgreSQL or a SQLite file) and press <b>Connect</b>. A connection can go through the SSH tunnel of a server profile and over TLS.</p>
+      <p><b>Production database (PROD)</b> asks for confirmation before every SQL run from the editor. Check the profile and query in the dialog.</p>
+      <p><b>View only</b> works independently of PROD. You can browse tables, inspect structure and search. Manual SQL (including SELECT), imports, edits, and SQL from plugins and MCP are disabled. SQLite requires an existing file. Use a database account with read-only permissions on the server.</p>
+      <p>SQL drafts stay in memory until you exit. Changing connections clears results and confirmations. Query history now takes connection details into account, so entries from earlier versions are hidden.</p>
       <figure class="wide">
         <img src="img/db-en.png" width="1280" height="780" loading="lazy" alt="Database tab with the goods table open in a grid">
         <figcaption>Click a table to see its rows. Double-click a cell to change it; nothing is written until you apply the changes.</figcaption>

@@ -107,7 +107,7 @@ impl DbPanel {
             self.error = false;
             self.send(Cmd::Search(self.find.clone()));
         }
-        let Some((found, _)) = &self.found else {
+        let Some((schema, found)) = &self.found else {
             return;
         };
         if found.is_empty() {
@@ -160,7 +160,7 @@ impl DbPanel {
                 }
             });
         if let Some((table, sql)) = open {
-            let schema = self.find.schema.clone();
+            let schema = schema.clone();
             self.searching = false;
             self.mode = Mode::Query;
             self.sql = sql.clone();
