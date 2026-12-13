@@ -169,6 +169,9 @@ impl DbPanel {
         let kind = self.kind;
         let modal = dialog("tror_db_import", pal).show(ctx, |ui| {
             ui.set_width(560.0);
+            if let Some(label) = self.production_label() {
+                ui.colored_label(pal.warn, label);
+            }
             crate::widgets::title(ui, pal, tf!("Импорт: {}", "Import: {}", import.name));
             let note = match &import.job {
                 Job::Sql(statements) => tf!(
@@ -322,8 +325,8 @@ mod tests {
             .and_then(|p| p.parse().ok())
             .unwrap_or(3307);
         let profile = DbProfile {
-            user: "jozef".into(),
-            password: "secret".into(),
+            user: std::env::var("TROR_TEST_DB_USER").unwrap(),
+            password: std::env::var("TROR_TEST_DB_PASSWORD").unwrap(),
             ..Default::default()
         };
         let (mut engine, _) = open_engine(&profile, "127.0.0.1".into(), port).unwrap();

@@ -2,7 +2,7 @@ use super::*;
 
 impl DbPanel {
     pub(super) fn editable(&self) -> bool {
-        self.source.is_some()
+        !self.read_only && self.source.is_some()
             && !self.keys.is_empty()
             && self
                 .result

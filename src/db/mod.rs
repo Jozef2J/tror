@@ -13,6 +13,7 @@ use crate::remote::{self, Profile, Store};
 use crate::theme::Palette;
 use crate::system::trace;
 
+mod access;
 mod dialogs;
 mod engine;
 mod grid;
@@ -32,6 +33,7 @@ use sql::*;
 
 enum Cmd {
     Query(String, Option<Source>),
+    Browse(String, Option<Source>),
     Databases,
     Tables(String),
     Batch(Vec<String>, String, Option<Source>),
@@ -106,7 +108,7 @@ enum Event {
     Result(Table, Option<Source>, Vec<String>),
     Imported(usize, u64, Vec<String>),
     Progress(usize, usize),
-    Found(Hits, usize),
+    Found(String, Hits, usize),
     Structure(Box<structure::Structure>),
     Error(String),
     Closed(String),
@@ -122,6 +124,9 @@ pub fn one_shot(store: &Store, name: &str, sql: &str) -> Result<serde_json::Valu
         .find::<DbProfile>(name)
         .cloned()
         .ok_or_else(|| tf!("подключение «{name}» не найдено", "connection \"{name}\" not found"))?;
+    if profile.read_only {
+        return Err(tr!("Ручной SQL отключён в режиме «Только просмотр»").into());
+    }
     let mut ssh = None;
     if !profile.tunnel.is_empty() && profile.kind != DbKind::Sqlite {
         ssh = Some(
@@ -149,6 +154,9 @@ pub fn test_profile(profile: DbProfile, ssh: Ssh) -> Result<String, String> {
 pub type Ssh = Option<(Profile, Option<String>)>;
 
 fn link(profile: &DbProfile, ssh: &Ssh) -> Result<(Engine, String, Option<remote::Tunnel>), String> {
+    if profile.kind != DbKind::Sqlite && !profile.tunnel.is_empty() && ssh.is_none() {
+        return Err(tf!("Хост «{}» для туннеля не найден", "Host \"{}\" for the tunnel not found", profile.tunnel));
+    }
     let mut host = profile.host.trim().to_owned();
     let mut port = profile.port;
     let mut tunnel = None;
@@ -225,6 +233,10 @@ fn serve(profile: DbProfile, ssh: Ssh, cmds: Receiver<Cmd>, events: Sender<Event
             }
             Err(RecvTimeoutError::Disconnected) => break,
         };
+        if profile.read_only && !cmd.allowed_in_view() {
+            send(Event::Error(tr!("Только просмотр").into()));
+            continue;
+        }
         if (lost || last.elapsed() > Duration::from_secs(8)) && !engine.alive() {
             trace::line("[DB] connection lost", true);
             if let Err(e) = revive(&mut engine, &mut tunnel, &used) {
@@ -236,7 +248,7 @@ fn serve(profile: DbProfile, ssh: Ssh, cmds: Receiver<Cmd>, events: Sender<Event
         }
         lost = false;
         let result = match cmd {
-            Cmd::Query(sql, source) => {
+            Cmd::Query(sql, source) | Cmd::Browse(sql, source) => {
                 trace::client(format!("[DB] > {}", sql.trim()));
                 engine.query(&sql).map(|table| {
                     trace::server(format!(
@@ -308,7 +320,7 @@ fn serve(profile: DbProfile, ssh: Ssh, cmds: Receiver<Cmd>, events: Sender<Event
                         found.len(),
                         tables.len()
                     ));
-                    Event::Found(found, tables.len())
+                    Event::Found(find.schema, found, tables.len())
                 })
             }
             Cmd::Structure(source) => {
@@ -402,10 +414,15 @@ pub struct DbPanel {
     mode: Mode,
     structure: structure::State,
     find: Find,
-    found: Option<(Hits, usize)>,
+    found: Option<(String, Hits)>,
     tabs: Vec<tabs::Tab>,
     active_tab: usize,
-    pending_tab: Option<usize>,
+    pending: std::collections::VecDeque<Option<usize>>,
+    production: bool,
+    read_only: bool,
+    database: String,
+    session_key: String,
+    drafts: BTreeMap<String, (Vec<String>, usize)>,
     search_open: bool,
     shown_at: f64,
     now: f64,
@@ -435,7 +452,16 @@ impl DbPanel {
     fn reload(&mut self) {
         if self.store_seen != Store::generation() {
             self.store_seen = Store::generation();
-            self.store = Store::load(self.store.path().map(|p| p.to_path_buf()));
+            let fresh = Store::load(self.store.path().map(|p| p.to_path_buf()));
+            if self.conn.is_some() {
+                let active = self.store.find::<DbProfile>(&self.profile);
+                if let Some(i) = fresh.iter::<DbProfile>().position(|p| Some(p) == active) {
+                    self.selected = i;
+                } else {
+                    self.disconnect();
+                }
+            }
+            self.store = fresh;
         }
     }
 
@@ -444,19 +470,24 @@ impl DbPanel {
     }
 
     fn send(&mut self, cmd: Cmd) {
+        if self.read_only && !cmd.allowed_in_view() {
+            return;
+        }
+        let target = matches!(cmd, Cmd::Query(..) | Cmd::Browse(..) | Cmd::Batch(..)).then_some(self.active_tab);
         if let Some(conn) = &self.conn
             && conn.tx.send(cmd).is_ok()
         {
+            self.pending.push_back(target);
             self.busy = true;
         }
     }
 
     fn run(&mut self, sql: String) {
         let sql = sql.trim().trim_end_matches(';').trim().to_owned();
-        if sql.is_empty() {
+        if self.read_only || sql.is_empty() {
             return;
         }
-        if self.guard && unguarded(&sql) {
+        if self.production || (self.guard && unguarded(&sql)) {
             self.risky = Some(sql);
             return;
         }
@@ -464,11 +495,15 @@ impl DbPanel {
     }
 
     fn run_now(&mut self, sql: String) {
+        if self.read_only || self.conn.is_none() {
+            return;
+        }
         self.status.clear();
         let source = source_of(&sql, &self.current);
+        self.source = None;
+        self.keys.clear();
         self.last_sql = sql.clone();
-        self.pending_tab = Some(self.active_tab);
-        let profile = self.profile.clone();
+        let profile = self.session_key.clone();
         self.history
             .get_or_insert_with(|| {
                 History::load(eframe::storage_dir("Tror").map(|d| d.join("db_history.json")))
@@ -479,9 +514,10 @@ impl DbPanel {
 
     fn run_on(&mut self, sql: String, source: Option<Source>) {
         self.status.clear();
+        self.source = None;
+        self.keys.clear();
         self.last_sql = sql.clone();
-        self.pending_tab = Some(self.active_tab);
-        self.send(Cmd::Query(sql, source));
+        self.send(Cmd::Browse(sql, source));
     }
 
     pub fn connect_named(&mut self, ctx: &egui::Context, name: &str) {
@@ -512,7 +548,7 @@ impl DbPanel {
         let (tx, cmds) = channel();
         let (events, rx) = channel();
         let ctx = ctx.clone();
-        self.profile = profile.name.clone();
+        self.enter_profile(&profile);
         self.kind = profile.kind;
         self.current = match profile.kind {
             DbKind::Sqlite => "main".into(),
@@ -534,12 +570,17 @@ impl DbPanel {
     }
 
     fn disconnect(&mut self) {
-        self.structure = structure::State::default();
-        self.conn = None;
-        self.version = None;
-        self.schemas.clear();
-        self.busy = false;
-        self.edits = Edits::default();
+        self.save_drafts();
+        *self = Self {
+            store: std::mem::take(&mut self.store),
+            store_seen: self.store_seen,
+            history: self.history.take(),
+            selected: self.selected,
+            guard: self.guard,
+            null: std::mem::take(&mut self.null),
+            drafts: std::mem::take(&mut self.drafts),
+            ..Default::default()
+        };
     }
 
     pub fn poll(&mut self) {
@@ -548,7 +589,11 @@ impl DbPanel {
         };
         let events: Vec<Event> = conn.rx.try_iter().collect();
         for event in events {
-            self.busy = false;
+            let target = match &event {
+                Event::Connected(_) | Event::Progress(..) | Event::Closed(_) => None,
+                _ => self.pending.pop_front().flatten(),
+            };
+            self.busy = !self.pending.is_empty();
             match event {
                 Event::Connected(version) => {
                     self.status = tf!("Подключено: {version}", "Connected: {version}");
@@ -582,10 +627,11 @@ impl DbPanel {
                     }
                 }
                 Event::Result(table, source, keys) => {
-                    let now = self.now;
-                    self.deliver(table, source, keys, now);
+                    if let Some(tab) = target && !self.pending.contains(&Some(tab)) {
+                        self.deliver(tab, table, source, keys, self.now);
+                    }
                 }
-                Event::Found(found, total) => {
+                Event::Found(schema, found, total) => {
                     let hits: u64 = found.iter().map(|f| f.1).sum();
                     self.status = if found.is_empty() {
                         tf!(
@@ -600,7 +646,7 @@ impl DbPanel {
                         )
                     };
                     self.error = false;
-                    self.found = Some((found, total));
+                    self.found = Some((schema, found));
                     self.searching = false;
                 }
                 Event::Progress(done, total) => {
@@ -636,11 +682,9 @@ impl DbPanel {
                     self.structure.loading = None;
                 }
                 Event::Closed(e) => {
+                    self.disconnect();
                     self.status = tf!("Нет подключения: {e}", "Not connected: {e}");
                     self.error = true;
-                    self.conn = None;
-                    self.version = None;
-                    self.schemas.clear();
                     return;
                 }
             }
@@ -682,10 +726,11 @@ impl DbPanel {
             })
             .collect();
         self.picked = None;
-        self.keys = keys
-            .into_iter()
-            .filter(|k| table.columns.contains(k))
-            .collect();
+        self.keys = if keys.iter().all(|key| table.columns.iter().filter(|c| *c == key).count() == 1) {
+            keys
+        } else {
+            Vec::new()
+        };
         self.source = source;
         self.edits = Edits::default();
         self.result = Some(table);
@@ -718,7 +763,9 @@ impl DbPanel {
                 } else {
                     format!("{}:{}", p.host, p.port)
                 };
-                (p.name.clone(), format!("{} · {address}", p.kind.label()))
+                let prod = if p.production { "PROD · " } else { "" };
+                let view = if p.read_only { format!("{} · ", tr!("Только просмотр")) } else { String::new() };
+                (p.name.clone(), format!("{prod}{view}{} · {address}", p.kind.label()))
             })
             .collect();
         let list_id = egui::Id::unique("tror_db_profile");
@@ -740,6 +787,17 @@ impl DbPanel {
         egui::Frame::new()
             .inner_margin(egui::Margin::symmetric(8, 6))
             .show(ui, |ui| {
+                let compact = ui.available_width() < 480.0 && (self.production || self.read_only);
+                if compact {
+                    ui.horizontal(|ui| {
+                        if self.production {
+                            ui.colored_label(pal.warn, "PROD");
+                        }
+                        if self.read_only {
+                            ui.colored_label(pal.accent, tr!("Только просмотр"));
+                        }
+                    });
+                }
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
                     if count > 0 {
@@ -749,7 +807,7 @@ impl DbPanel {
                         } else {
                             String::new()
                         };
-                        let tools = if self.version.is_some() { 5.0 } else { 2.0 };
+                        let tools = if self.version.is_none() { 2.0 } else if self.read_only { 4.0 } else { 5.0 };
                         let width = (ui.available_width() - tools * 28.0).max(42.0);
                         let (rect, chip) = ui.allocate_exact_size(egui::vec2(width, 26.0), Sense::click());
                         let chip = chip.on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -766,8 +824,16 @@ impl DbPanel {
                         let alpha = if pulse { 0.45 + 0.55 * (self.now * 4.0).sin().abs() as f32 } else { 1.0 };
                         ui.painter().circle_filled(egui::pos2(rect.left() + 12.0, rect.center().y), 3.5, dot.gamma_multiply(alpha));
                         let mut job = egui::text::LayoutJob::default();
+                        if self.production && !compact {
+                            job.append("PROD  ", 0.0, egui::TextFormat::simple(FontId::proportional(13.0), pal.warn));
+                        }
+                        if self.read_only && !compact {
+                            job.append(tr!("Только просмотр"), 0.0, egui::TextFormat::simple(FontId::proportional(13.0), pal.accent));
+                            job.append("  ", 0.0, egui::TextFormat::default());
+                        }
                         job.append(&name, 0.0, egui::TextFormat::simple(FontId::proportional(13.0), pal.text));
                         job.append(&place, 0.0, egui::TextFormat::simple(FontId::proportional(13.0), pal.faint));
+                        job.wrap = egui::text::TextWrapping::truncate_at_width((width - 42.0).max(0.0));
                         let galley = ui.painter().layout_job(job);
                         ui.painter_at(egui::Rect::from_min_max(egui::pos2(rect.left() + 22.0, rect.top()), egui::pos2(rect.right() - 20.0, rect.bottom()))).galley(egui::pos2(rect.left() + 22.0, rect.center().y - galley.size().y / 2.0), galley, pal.text);
                         crate::widgets::chevron(ui.painter(), egui::pos2(rect.right() - 11.0, rect.center().y), true, pal.faint);
@@ -808,7 +874,7 @@ impl DbPanel {
                                     action = Some(crate::widgets::ProfileAction::Edit(self.selected));
                                 }
                                 if self.version.is_some() {
-                                    if ui.button(tr!("Импорт SQL…")).on_hover_text(tr!("Выполнить запросы из файла .sql (например, дамп базы) в одной транзакции")).clicked() {
+                                    if !self.read_only && ui.button(tr!("Импорт SQL…")).on_hover_text(tr!("Выполнить запросы из файла .sql (например, дамп базы) в одной транзакции")).clicked() {
                                         import_sql = true;
                                     }
                                     ui.separator();
@@ -829,7 +895,7 @@ impl DbPanel {
                                 self.search_open = true;
                                 self.mode = Mode::Search;
                             }
-                            if crate::widgets::icon_hint(ui, pal, Icon::Plus, tr!("Новый запрос")).clicked() {
+                            if !self.read_only && crate::widgets::icon_hint(ui, pal, Icon::Plus, tr!("Новый запрос")).clicked() {
                                 self.new_query_tab();
                             }
                         }
@@ -919,6 +985,9 @@ impl DbPanel {
             ProfileAction::Rename(i, name) => {
                 if self.store.rename::<DbProfile>(i, name.clone()).is_ok() && self.conn.is_some() && i == self.selected {
                     self.profile = name;
+                    if let Some(profile) = self.store.get::<DbProfile>(i) {
+                        self.session_key = access::scope(profile);
+                    }
                 }
             }
             ProfileAction::Delete(i) => {
@@ -1089,7 +1158,7 @@ impl DbPanel {
                                         }
                                     }
                                     ui.separator();
-                                    if ui.button(tr!("Импорт CSV в эту таблицу…")).clicked() {
+                                    if !self.read_only && ui.button(tr!("Импорт CSV в эту таблицу…")).clicked() {
                                         csv_into = Some((schema.name.clone(), table.clone()));
                                         ui.close();
                                     }
@@ -1115,7 +1184,7 @@ impl DbPanel {
                 self.current = name.clone();
                 self.send(Cmd::Tables(name.clone()));
                 if kind == DbKind::MySql {
-                    self.run(format!("USE {}", kind.quote(&name)));
+                    self.run_on(format!("USE {}", kind.quote(&name)), None);
                 }
             }
         }
@@ -1146,34 +1215,15 @@ impl DbPanel {
             if show {
                 self.sql = sql.clone();
             }
-            self.run(sql);
+            let source = source_of(&sql, &self.current);
+            self.run_on(sql, source);
         }
     }
 
-    fn main(&mut self, ui: &mut Ui, pal: &Palette, font_size: f32) {
-        ui.add_space(4.0);
-        self.tab_strip(ui, pal);
-        ui.add_space(6.0);
-        if self.mode != Mode::Query && !self.status.is_empty() && !self.error {
-            ui.add(egui::Label::new(RichText::new(&self.status).small().color(pal.subtext)).truncate());
-            ui.add_space(4.0);
-        }
-        if self.mode == Mode::Search {
-            self.search_view(ui, pal);
-            return;
-        }
-        if self.mode == Mode::Structure {
-            self.structure_view(ui, pal, font_size);
-            return;
-        }
-        let font = FontId::monospace(font_size - 1.0);
+    fn sql_editor(&mut self, ui: &mut Ui, pal: &Palette, font: &FontId) {
         let run_key = ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
-        let mut export = None;
-        let mut apply = false;
-        let mut discard = false;
-        let mut add_row = false;
         let mut run_now = false;
-        let editor_id = egui::Id::unique("tror_db_sql");
+        let editor_id = egui::Id::unique("tror_db_sql").with((&self.session_key, self.active_tab));
         let frame = egui::Frame::new()
             .fill(pal.crust)
             .stroke(Stroke::new(1.0, pal.border))
@@ -1220,7 +1270,7 @@ impl DbPanel {
                         let history = self.history.get_or_insert_with(|| {
                             History::load(eframe::storage_dir("Tror").map(|d| d.join("db_history.json")))
                         });
-                        let recent: Vec<String> = history.recent(&self.profile).take(40).map(str::to_owned).collect();
+                        let recent: Vec<String> = history.recent(&self.session_key).take(40).map(str::to_owned).collect();
                         let clock = crate::widgets::icon_button(ui, pal, crate::widgets::Icon::History);
                         egui::Popup::menu(&clock)
                             .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
@@ -1255,6 +1305,34 @@ impl DbPanel {
         if run_now {
             let selected = frame.inner;
             self.run(selected.unwrap_or_else(|| self.sql.clone()));
+        }
+    }
+
+    fn main(&mut self, ui: &mut Ui, pal: &Palette, font_size: f32) {
+        ui.add_space(4.0);
+        self.tab_strip(ui, pal);
+        ui.add_space(6.0);
+        if self.mode != Mode::Query && !self.status.is_empty() && !self.error {
+            ui.add(egui::Label::new(RichText::new(&self.status).small().color(pal.subtext)).truncate());
+            ui.add_space(4.0);
+        }
+        if self.mode == Mode::Search {
+            self.search_view(ui, pal);
+            return;
+        }
+        if self.mode == Mode::Structure {
+            self.structure_view(ui, pal, font_size);
+            return;
+        }
+        let font = FontId::monospace(font_size - 1.0);
+        let mut export = None;
+        let mut apply = false;
+        let mut discard = false;
+        let mut add_row = false;
+        if !self.read_only {
+            self.sql_editor(ui, pal, &font);
+        } else if self.result.is_none() {
+            ui.label(RichText::new(tr!("Выберите таблицу или откройте поиск по базе.")).small().color(pal.subtext));
         }
         ui.add_space(6.0);
         let has_table = self.result.as_ref().is_some_and(|t| !t.columns.is_empty());
@@ -1317,7 +1395,7 @@ impl DbPanel {
         if let Some(table) = &self.result
             && !table.columns.is_empty()
             && self.source.is_some()
-            && self.keys.is_empty()
+            && !self.read_only && self.keys.is_empty()
         {
             ui.label(
                 RichText::new(tr!("У таблицы нет первичного ключа — правка в сетке недоступна, меняйте данные запросами."))
@@ -1618,8 +1696,8 @@ mod tests {
     #[ignore]
     fn live_mysql_server() {
         let profile = DbProfile {
-            user: "jozef".into(),
-            password: "secret".into(),
+            user: std::env::var("TROR_TEST_DB_USER").unwrap(),
+            password: std::env::var("TROR_TEST_DB_PASSWORD").unwrap(),
             ..Default::default()
         };
         let (mut engine, _) = open_engine(&profile, "127.0.0.1".into(), 3307).unwrap();
@@ -1638,8 +1716,8 @@ mod tests {
     fn live_postgres_server() {
         let profile = DbProfile {
             kind: DbKind::Postgres,
-            user: "jozef".into(),
-            password: "secret".into(),
+            user: std::env::var("TROR_TEST_DB_USER").unwrap(),
+            password: std::env::var("TROR_TEST_DB_PASSWORD").unwrap(),
             database: "shop".into(),
             ..Default::default()
         };
@@ -1674,8 +1752,8 @@ mod idle {
     #[ignore]
     fn live_idle_reconnect() {
         let profile = DbProfile {
-            user: "t".into(),
-            password: "t".into(),
+            user: std::env::var("TROR_TEST_DB_USER").unwrap(),
+            password: std::env::var("TROR_TEST_DB_PASSWORD").unwrap(),
             port: 3306,
             ..Default::default()
         };
