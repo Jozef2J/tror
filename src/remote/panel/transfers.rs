@@ -21,6 +21,9 @@ impl RemotePanel {
                 ui.label(RichText::new(text).small().color(pal.subtext));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.add(crate::widgets::secondary(tr!("Отменить"), pal).small()).clicked() {
+                        if self.batch.as_ref().is_some_and(|b| b.cleanup.is_some()) {
+                            self.cancel_batch();
+                        }
                         let dropped: Vec<Transfer> = self.transfers.drain(..).collect();
                         self.forget(dropped);
                         self.paused = false;
@@ -79,14 +82,33 @@ impl RemotePanel {
         if batch.finished.is_some() {
             return None;
         }
-        let lost = !self.connected;
-        if !lost && !batch.idle() {
+        let lost = !self.connected || batch.lost;
+        if !lost && (!batch.idle() || batch.cleaning.is_some()) {
             return None;
+        }
+        if batch.cleanup.is_some() && !lost && !batch.cancelled && batch.failed.is_empty()
+            && (self.paused || self.running.is_some() || !self.transfers.is_empty() || self.lanes.iter().any(|lane| lane.busy()))
+        {
+            return None;
+        }
+        if let Some(dialog) = batch.cleanup.take() {
+            if !lost && !batch.cancelled && batch.failed.is_empty() && batch.done == batch.files
+                && let Some(conn) = &self.conn
+            {
+                let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                if conn.tx.send(Cmd::CleanSync { dialog, cancelled: cancelled.clone() }).is_ok() {
+                    batch.cleaning = Some(cancelled);
+                    self.pending += 1;
+                    self.busy = Some(tr!("Проверка перед удалением…").to_owned());
+                    return None;
+                }
+            }
+            batch.cleanup_failed = true;
         }
         batch.lost = lost;
         let spent = batch.start.elapsed();
         batch.finished = Some(spent);
-        let failed = batch.failed.len();
+        let failed = batch.failed.len() + usize::from(batch.cleanup_failed);
         let summary = tf!("{} из {}, {} за {}", "{} of {}, {} in {}",
             batch.done,
             batch.files,
@@ -113,6 +135,7 @@ impl RemotePanel {
             return;
         };
         batch.cancelled = true;
+        batch.stop_cleanup();
         let (drop, keep): (Vec<Transfer>, Vec<Transfer>) = self
             .transfers
             .drain(..)
@@ -164,7 +187,7 @@ impl RemotePanel {
         } else {
             0.0
         };
-        let failed = batch.failed.len();
+        let failed = batch.failed.len() + usize::from(batch.cleanup_failed);
         let outcome = if batch.lost {
             tr!("Прервано: соединение закрыто")
         } else if batch.cancelled {
@@ -175,6 +198,8 @@ impl RemotePanel {
             tr!("Готово")
         };
         let walking = batch.walking > 0;
+        let cleaning = batch.cleaning.is_some();
+        let retry = !batch.failed.is_empty() && !self.failed.is_empty();
         let folder = batch.folder.clone();
         let target = batch.target.clone();
         let remote_dir = (batch.uploads && !batch.downloads).then(|| target.clone());
@@ -237,6 +262,8 @@ impl RemotePanel {
                         );
                         let state = if let Some(spent) = finished {
                             format!("{outcome} · {}", duration_label(spent))
+                        } else if cleaning {
+                            tr!("Проверка перед удалением…").to_owned()
                         } else if walking {
                             tr!("Подсчёт объёма…").to_owned()
                         } else if paused {
@@ -290,7 +317,7 @@ impl RemotePanel {
                         ui.horizontal(|ui| {
                             if finished.is_none() {
                                 let label = if paused { tr!("Продолжить") } else { tr!("Остановить") };
-                                if ui.add(crate::widgets::primary(label, pal).min_size(crate::widgets::ACTION)).lit(ui).clicked() {
+                                if !cleaning && ui.add(crate::widgets::primary(label, pal).min_size(crate::widgets::ACTION)).lit(ui).clicked() {
                                     action = Some(0);
                                 }
                                 if ui.add(crate::widgets::secondary(tr!("Отменить"), pal).min_size(crate::widgets::ACTION)).clicked() {
@@ -300,7 +327,7 @@ impl RemotePanel {
                                     action = Some(2);
                                 }
                             } else {
-                                if failed > 0
+                                if retry
                                     && ui.add(crate::widgets::primary(tr!("Повторить"), pal).min_size(crate::widgets::ACTION)).lit(ui).clicked()
                                 {
                                     action = Some(3);
@@ -342,7 +369,9 @@ impl RemotePanel {
             }
             Some(3) => {
                 if let Some(batch) = &mut self.batch {
-                    batch.failed.clear();
+                    for transfer in &self.failed {
+                        batch.failed.remove(transfer.path());
+                    }
                     batch.finished = None;
                     batch.cancelled = false;
                 }
@@ -361,5 +390,54 @@ impl RemotePanel {
         if self.batch.as_ref().is_some_and(|b| b.finished.is_none()) {
             ctx.request_repaint_after(std::time::Duration::from_millis(250));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, atomic::{AtomicBool, Ordering}, mpsc::channel};
+
+    #[test]
+    fn mirror_waits_for_confirmed_download_and_dispatches_cleanup_once() {
+        let root = std::env::temp_dir().join(format!("tror-sync-order-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let mut panel = RemotePanel::new(9);
+        let (tx, commands) = channel();
+        let (events, rx) = channel();
+        let profile = Profile::new("test".into());
+        panel.conn = Some(remote::Connection {
+            profile: profile.name.clone(),
+            journal_host: remote::JournalHost::from(&profile),
+            tx, rx, hangup: Arc::new(AtomicBool::new(false)),
+        });
+        panel.connected = true;
+        let mut dialog = remote::sync::Dialog::new("/site".into(), root.clone(), String::new(), false);
+        dialog.mode = remote::sync::Mode::Down;
+        dialog.remove = true;
+        dialog.remote.insert("one".into(), (1, None));
+        dialog.remote.insert("two".into(), (1, None));
+        dialog.local.insert("extra".into(), (1, None));
+        panel.apply_sync(dialog);
+        for name in ["one", "two"] {
+            panel.batch_tick();
+            let path = format!("/site/{name}");
+            assert!(matches!(commands.try_recv(), Ok(Cmd::Download(p)) if p == path));
+            assert!(commands.try_recv().is_err());
+            events.send(Event::Downloaded { path, data: vec![1] }).unwrap();
+            panel.poll();
+        }
+        panel.paused = true;
+        panel.batch_tick();
+        assert!(commands.try_recv().is_err());
+        panel.paused = false;
+        panel.batch_tick();
+        let Cmd::CleanSync { cancelled, .. } = commands.try_recv().unwrap() else { panic!("нет проверки") };
+        panel.batch_tick();
+        assert!(commands.try_recv().is_err());
+        assert!(panel.batch.as_ref().unwrap().finished.is_none());
+        panel.cancel_batch();
+        assert!(cancelled.load(Ordering::Relaxed));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

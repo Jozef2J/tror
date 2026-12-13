@@ -67,6 +67,9 @@ pub fn backup(profile: &str, path: &str, data: &[u8]) -> Result<PathBuf, String>
         .chars()
         .map(|c| if c.is_alphanumeric() || c == '-' || c == '.' { c } else { '_' })
         .collect();
+    if matches!(host.as_str(), "." | ".." | "") {
+        return Err(tr!("небезопасное имя файла").to_owned());
+    }
     let file = crate::remote::sync::local_path(&root.join(host), path.trim_start_matches('/'))
         .ok_or(tr!("небезопасное имя файла"))?;
     let dir = file.parent().ok_or(tr!("нет каталога"))?.to_path_buf();
@@ -78,17 +81,16 @@ pub fn backup(profile: &str, path: &str, data: &[u8]) -> Result<PathBuf, String>
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S%.9f");
     let target = dir.join(format!("{name}~{stamp}"));
     let mut file = std::fs::File::create_new(&target).map_err(|e| e.to_string())?;
-    if let Err(e) = file.write_all(data) {
+    if let Err(e) = file.write_all(data).and_then(|_| file.sync_all()) {
         drop(file);
         let _ = std::fs::remove_file(&target);
         return Err(e.to_string());
     }
     drop(file);
-    let prefix = format!("{name}~");
     let mut old: Vec<PathBuf> = std::fs::read_dir(&dir)
         .map_err(|e| e.to_string())?
         .flatten()
-        .filter(|e| e.file_name().to_string_lossy().starts_with(&prefix))
+        .filter(|e| e.file_name().to_string_lossy().rsplit_once('~').is_some_and(|(base, _)| base == name))
         .map(|e| e.path())
         .collect();
     old.sort();
@@ -146,6 +148,7 @@ pub enum Cmd {
     },
     Walk(String),
     Sync { dialog: Box<sync::Dialog>, verify: bool },
+    CleanSync { dialog: Box<sync::Dialog>, cancelled: Arc<AtomicBool> },
     Stat(String),
     Chmod {
         path: String,
@@ -229,6 +232,8 @@ pub enum Event {
         to: String,
     },
     NoTimes(String),
+    Touched(String),
+    SyncCleaned { root: String, removed: usize, error: Option<String> },
     Progress {
         done: u64,
         total: u64,
@@ -307,6 +312,7 @@ fn describe(cmd: &Cmd) -> String {
         }
         Cmd::Mkdir(path) => format!("[SFTP] mkdir {path}"),
         Cmd::Rename(from, to) => format!("[SFTP] rename {from} -> {to}"),
+        Cmd::CleanSync { dialog, .. } => format!("[SFTP] verify sync {}", dialog.remote_root),
         Cmd::Sync { dialog, .. } => format!("[SFTP] compare {}", dialog.remote_root),
         Cmd::Walk(path) => format!("[SFTP] readdir (recursive) {path}"),
         Cmd::Delete { path, dir: true } => format!("[SFTP] rmdir (recursive) {path}"),
@@ -438,6 +444,12 @@ fn execute(
             let summary = format!("{} local, {} remote", snapshot.local.len(), snapshot.remote.len());
             (Event::Scanned { dialog: Box::new(snapshot), verified: *verify }, summary)
         }
+        Cmd::CleanSync { dialog, cancelled } => {
+            let mut removed = 0;
+            let error = dialog.clean(backend, profile, cancelled, progress, &mut removed).err();
+            let summary = format!("{removed} removed, complete: {}", error.is_none());
+            (Event::SyncCleaned { root: dialog.remote_root.clone(), removed, error }, summary)
+        }
         Cmd::Walk(root) => {
             let mut files = Vec::new();
             backend.walk(root, &mut files)?;
@@ -477,7 +489,7 @@ fn execute(
             (Event::Changed(parent(path)), format!("{changed} changed"))
         }
         Cmd::Touch { path, mtime } => match backend.touch(path, *mtime) {
-            Ok(()) => (Event::Changed(parent(path)), "ok".into()),
+            Ok(()) => (Event::Touched(path.clone()), "ok".into()),
             Err(e) if matches!(backend, Backend::Ftp(_)) => (Event::NoTimes(path.clone()), format!("MFMT: {e}")),
             Err(e) => return Err(e),
         },

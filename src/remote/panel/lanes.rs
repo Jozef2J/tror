@@ -7,7 +7,6 @@ pub(super) struct Lane {
 }
 
 impl Lane {
-    #[cfg(test)]
     pub(super) fn busy(&self) -> bool {
         self.running.is_some()
     }
