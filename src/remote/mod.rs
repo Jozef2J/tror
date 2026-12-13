@@ -56,7 +56,6 @@ fn new_mode(dir: bool) -> Option<u32> {
 }
 const IO_TIMEOUT_MS: u32 = 20_000;
 const KEEPALIVE: Duration = Duration::from_secs(25);
-const CHECK_LIMIT: u64 = 8 * 1024 * 1024;
 
 pub fn backups_dir() -> Option<PathBuf> {
     eframe::storage_dir("Tror").map(|dir| dir.join("backups"))
@@ -76,9 +75,15 @@ pub fn backup(profile: &str, path: &str, data: &[u8]) -> Result<PathBuf, String>
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S%.9f");
     let target = dir.join(format!("{name}~{stamp}"));
-    std::fs::write(&target, data).map_err(|e| e.to_string())?;
+    let mut file = std::fs::File::create_new(&target).map_err(|e| e.to_string())?;
+    if let Err(e) = file.write_all(data) {
+        drop(file);
+        let _ = std::fs::remove_file(&target);
+        return Err(e.to_string());
+    }
+    drop(file);
     let prefix = format!("{name}~");
     let mut old: Vec<PathBuf> = std::fs::read_dir(&dir)
         .map_err(|e| e.to_string())?
@@ -140,6 +145,7 @@ pub enum Cmd {
         dir: bool,
     },
     Walk(String),
+    Sync { dialog: Box<sync::Dialog>, verify: bool },
     Stat(String),
     Chmod {
         path: String,
@@ -227,10 +233,10 @@ pub enum Event {
         done: u64,
         total: u64,
     },
+    Scanned { dialog: Box<sync::Dialog>, verified: bool },
     Walked {
         root: String,
         files: Vec<(String, u64)>,
-        times: Vec<Option<u64>>,
     },
     Stat {
         path: String,
@@ -301,6 +307,7 @@ fn describe(cmd: &Cmd) -> String {
         }
         Cmd::Mkdir(path) => format!("[SFTP] mkdir {path}"),
         Cmd::Rename(from, to) => format!("[SFTP] rename {from} -> {to}"),
+        Cmd::Sync { dialog, .. } => format!("[SFTP] compare {}", dialog.remote_root),
         Cmd::Walk(path) => format!("[SFTP] readdir (recursive) {path}"),
         Cmd::Delete { path, dir: true } => format!("[SFTP] rmdir (recursive) {path}"),
         Cmd::Delete { path, .. } => format!("[SFTP] unlink {path}"),
@@ -332,7 +339,6 @@ fn execute(
     profile: &Profile,
     cmd: &Cmd,
     progress: &dyn Fn(u64, u64),
-    keep: &dyn Fn(&str, &[u8]),
 ) -> Result<(Event, String), String> {
     Ok(match cmd {
         Cmd::TrustHost(_) => (Event::Log(String::new(), false), String::new()),
@@ -365,11 +371,7 @@ fn execute(
             expect,
         } => {
             let mut original = *expect;
-            if doc.is_some()
-                && let Ok(attrs) = backend.stat(path)
-                && !attrs.is_dir
-                && attrs.size.is_none_or(|size| size <= CHECK_LIMIT)
-            {
+            if doc.is_some() && (expect.is_some() || backend.stat(path).is_ok()) {
                 trace::client(format!("[SFTP] read {path} (server copy before saving)"));
                 let server = backend.download(path, &|_, _| {})?;
                 if let (Some(expect), Some(doc)) = (expect, doc)
@@ -387,8 +389,10 @@ fn execute(
                 if original.is_none() {
                     original = Some(crate::text::document::content_hash(&server));
                 }
-                if server != *data {
-                    keep(path, &server);
+                if server != *data && BACKUPS.load(Ordering::Relaxed) != 0 {
+                    backup(&profile.name, path, &server).map_err(|e| {
+                        tf!("Не удалось сохранить копию {path}: {e}", "Could not back up {path}: {e}")
+                    })?;
                 }
             }
             if doc.is_some() {
@@ -429,16 +433,19 @@ fn execute(
                 "ok".into(),
             )
         }
+        Cmd::Sync { dialog, verify } => {
+            let snapshot = dialog.scan(*verify, profile.tune.hide_dotfiles, |dir| backend.list_entries(dir, true))?;
+            let summary = format!("{} local, {} remote", snapshot.local.len(), snapshot.remote.len());
+            (Event::Scanned { dialog: Box::new(snapshot), verified: *verify }, summary)
+        }
         Cmd::Walk(root) => {
             let mut files = Vec::new();
-            let mut times = Vec::new();
-            backend.walk(root, &mut files, &mut times)?;
+            backend.walk(root, &mut files)?;
             let summary = format!("{} files", files.len());
             (
                 Event::Walked {
                     root: root.clone(),
                     files,
-                    times,
                 },
                 summary,
             )
@@ -701,14 +708,6 @@ fn serve(
             send(Event::Progress { done, total });
         }
     };
-    let keep = |path: &str, data: &[u8]| {
-        if BACKUPS.load(Ordering::Relaxed) == 0 {
-            return;
-        }
-        if let Err(e) = backup(&profile.name, path, data) {
-            trace::line(tf!("[Копии] не удалось сохранить копию {path}: {e}", "[Backups] could not save a copy of {path}: {e}"), true);
-        }
-    };
     let sftp = profile.protocol == Protocol::Sftp;
     let tag = match profile.protocol {
         Protocol::Sftp => "[SFTP]",
@@ -781,7 +780,7 @@ fn serve(
         }
         let started = std::time::Instant::now();
         let mut result = if alive {
-            watch.guard(|| execute(&mut backend, &profile, &cmd, &progress, &keep))
+            watch.guard(|| execute(&mut backend, &profile, &cmd, &progress))
         } else {
             Err("connection closed".into())
         };
@@ -814,7 +813,7 @@ fn serve(
                     if sftp && !quiet {
                         trace::client(describe(&cmd));
                     }
-                    result = watch.guard(|| execute(&mut backend, &profile, &cmd, &progress, &keep));
+                    result = watch.guard(|| execute(&mut backend, &profile, &cmd, &progress));
                 }
                 Err(e) => {
                     log(format!("{tag} reconnect failed: {e}"), true);
@@ -834,7 +833,7 @@ fn serve(
                         crate::widgets::size_label(data.len()),
                         started.elapsed().as_secs_f32()
                     )),
-                    (Cmd::Upload { path, data, .. }, _) => trace::transfer(format!("↑ {path} · {} · {:.1} s", crate::widgets::size_label(data.len()), started.elapsed().as_secs_f32())),
+                    (Cmd::Upload { path, data, .. }, Event::Uploaded { .. }) => trace::transfer(format!("↑ {path} · {} · {:.1} s", crate::widgets::size_label(data.len()), started.elapsed().as_secs_f32())),
                     _ => {}
                 }
                 send(event);

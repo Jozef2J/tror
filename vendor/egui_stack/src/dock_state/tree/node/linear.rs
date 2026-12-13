@@ -133,6 +133,7 @@ impl LinearNode {
         shares::boundary(&self.shares, index)
     }
 
+    #[doc = "Returns child rectangles clipped to the parent and max_rect, with separator edges aligned to physical pixels and collapsed tabs accounted for."]
     pub fn child_rects(
         &self,
         collapsed: &[Option<i32>],

@@ -228,14 +228,14 @@ impl TrorApp {
     }
 
     pub(super) fn save(&mut self, index: usize, now: f64) -> bool {
-        self.save_inner(index, now, false)
+        self.save_inner(index, now, false, None)
     }
 
     pub(super) fn save_for_close(&mut self, index: usize, now: f64) -> bool {
-        self.save_inner(index, now, true)
+        self.save_inner(index, now, true, None)
     }
 
-    fn save_inner(&mut self, index: usize, now: f64, close: bool) -> bool {
+    pub(super) fn save_inner(&mut self, index: usize, now: f64, close: bool, confirmed: Option<u64>) -> bool {
         let Some(doc) = self.docs.get_mut(index) else {
             return false;
         };
@@ -252,7 +252,7 @@ impl TrorApp {
                 .unwrap_or(0);
             let panel = &mut self.remotes[index];
             let data = doc.encoded();
-            let expect = doc.begin_upload(&data);
+            let expect = confirmed.or(doc.server_hash);
             let result = panel.upload(&ctx, &profile, &path, data, (doc.id, doc.version), expect);
             match result {
                 Ok(text) => {

@@ -305,6 +305,35 @@ fn exercise(protocol: Protocol, port: u16) {
         files,
         vec![(deep.clone(), 300_000), (moved.clone(), body.len() as u64)]
     );
+    let local = std::env::temp_dir().join(format!("tror-sync-live-{}", std::process::id()));
+    std::fs::create_dir(&local).unwrap();
+    let dialog = sync::Dialog::new(dir.clone(), local.clone(), String::new(), false);
+    conn.tx.send(Cmd::Sync { dialog: Box::new(dialog), verify: false }).unwrap();
+    let Event::Scanned { dialog, verified: false } = next() else {
+        panic!("нет сравнения")
+    };
+    assert_eq!(dialog.plan().down.len(), 2);
+    std::fs::write(local.join("new.txt"), b"new").unwrap();
+    conn.tx.send(Cmd::Sync { dialog, verify: true }).unwrap();
+    assert!(matches!(next(), Event::Error(_)));
+    std::fs::remove_dir_all(local).unwrap();
+
+    let missing = join(&dir, "gone.txt");
+    let save = |path: &str| Cmd::Upload {
+        path: path.to_owned(),
+        data: b"edited".to_vec(),
+        doc: Some((7, 10)),
+        expect: Some(crate::text::document::content_hash(&body)),
+    };
+    conn.tx.send(save(&missing)).unwrap();
+    assert!(matches!(next(), Event::Failed { path, .. } if path == missing));
+    let changed = vec![42; 8 * 1024 * 1024 + 1];
+    conn.tx.send(Cmd::Upload {
+        path: moved.clone(), data: changed.clone(), doc: None, expect: None,
+    }).unwrap();
+    assert!(matches!(next(), Event::Uploaded { .. }));
+    conn.tx.send(save(&moved)).unwrap();
+    assert!(matches!(next(), Event::Conflict { server, .. } if server == changed));
     conn.tx.send(Cmd::Download(deep)).unwrap();
     let Event::Downloaded { data, .. } = next() else {
         panic!("нет файла")

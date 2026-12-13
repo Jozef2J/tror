@@ -290,13 +290,22 @@ impl Backend {
     }
 
     pub(super) fn list(&mut self, path: &str) -> Result<Vec<Entry>, String> {
+        self.list_entries(path, false)
+    }
+
+    pub(super) fn list_entries(&mut self, path: &str, strict: bool) -> Result<Vec<Entry>, String> {
+        let mut incomplete = false;
         let mut entries = match self {
             Backend::Sftp { sftp, .. } => sftp
                 .readdir(Path::new(path))
                 .map_err(|e| e.to_string())?
                 .into_iter()
                 .filter_map(|(p, stat)| {
-                    let name = p.file_name()?.to_string_lossy().into_owned();
+                    let Some(name) = p.file_name() else {
+                        incomplete = true;
+                        return None;
+                    };
+                    let name = name.to_string_lossy().into_owned();
                     let is_dir = stat.is_dir()
                         || (stat.file_type().is_symlink()
                             && sftp.stat(&p).map(|s| s.is_dir()).unwrap_or(false));
@@ -346,12 +355,17 @@ impl Backend {
                         let all = if opts.list_all { ftp.cwd(path).and_then(|_| ftp.list(Some("-a"))).ok() } else { None };
                         match all {
                             Some(lines) => lines,
+                            None if strict && opts.list_all => return Err(tf!(
+                                "Не удалось получить полный список файлов: {path}",
+                                "Could not list all files: {path}"
+                            )),
                             None => ftp.list(Some(path)).map_err(|e| e.to_string())?,
                         }
                             .iter()
                             .filter_map(|line| {
                                 let file = line.parse::<suppaftp::list::File>().ok();
                                 if file.is_none() && !line.starts_with("total ") {
+                                    incomplete = true;
                                     trace::line(format!("[FTP] LIST line not understood: {line}"), false);
                                 }
                                 file
@@ -385,6 +399,9 @@ impl Backend {
             }
         };
         let opts = LISTING.get();
+        if strict && incomplete {
+            return Err(tf!("Неполный список файлов: {path}", "Incomplete directory listing: {path}"));
+        }
         entries.retain(|e| e.name != "." && e.name != ".." && !(opts.hide_dotfiles && e.name.starts_with('.')));
         sort(&mut entries);
         Ok(entries)
@@ -484,7 +501,6 @@ impl Backend {
         &mut self,
         root: &str,
         files: &mut Vec<(String, u64)>,
-        times: &mut Vec<Option<u64>>,
     ) -> Result<(), String> {
         for entry in self.list(root)? {
             let path = join(root, &entry.name);
@@ -492,10 +508,9 @@ impl Backend {
                 continue;
             }
             if entry.is_dir {
-                self.walk(&path, files, times)?;
+                self.walk(&path, files)?;
             } else {
                 files.push((path, entry.size));
-                times.push(entry.mtime);
             }
         }
         Ok(())

@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use encoding_rs::Encoding;
 
-use crate::text::document::{Document, Eol, content_hash, decode, inflate};
+use crate::text::document::{Document, Eol, decode, inflate};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Owner {
@@ -168,20 +168,11 @@ impl Document {
         self.missing_ack = true;
     }
 
-    pub fn begin_upload(&mut self, data: &[u8]) -> Option<u64> {
-        self.pending_hash = Some(content_hash(data));
-        self.server_hash
-    }
-
-    pub fn finish_upload(&mut self, version: u64) {
+    pub fn finish_upload(&mut self, version: u64, saved: Option<u64>) {
         self.mark_saved(version);
-        if let Some(hash) = self.pending_hash.take() {
+        if let Some(hash) = saved {
             self.server_hash = Some(hash);
         }
-    }
-
-    pub fn forget_server_copy(&mut self) {
-        self.server_hash = None;
     }
 
     pub fn save_as_path(&mut self, path: PathBuf) -> Result<(), String> {

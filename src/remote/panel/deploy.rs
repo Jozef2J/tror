@@ -69,19 +69,14 @@ impl RemotePanel {
         } else {
             remote::join(&remote, &relative)
         };
-        let name = remote::file_name(&remote).to_owned();
-        self.walks
-            .insert(remote.clone(), Walk::Sync(folder.to_path_buf()));
-        self.send(
-            Cmd::Walk(remote),
-            tf!("Чтение папки {name}…", "Reading folder {name}…"),
-        );
+        self.start_sync(remote, folder.to_path_buf());
         true
     }
 
-    pub(super) fn deploy_exclude(&self) -> String {
-        self.deploy_profile()
-            .map(|p| p.deploy.exclude.clone())
-            .unwrap_or_default()
+    pub(super) fn start_sync(&mut self, remote: String, folder: PathBuf) {
+        self.sync = None;
+        let exclude = self.deploy_profile().map(|p| p.deploy.exclude.clone()).unwrap_or_default();
+        let dialog = crate::remote::sync::Dialog::new(remote, folder, exclude, self.no_times);
+        self.send(Cmd::Sync { dialog: Box::new(dialog), verify: false }, tr!("Сравнение папок…"));
     }
 }

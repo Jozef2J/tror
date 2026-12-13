@@ -95,36 +95,45 @@ impl Filter {
 
 pub type Files = BTreeMap<String, (u64, Option<u64>)>;
 
-pub fn local_files(root: &Path) -> Files {
-    let mut out = Files::new();
-    let mut stack = vec![(root.to_path_buf(), String::new())];
-    while let Some((dir, prefix)) = stack.pop() {
-        let Ok(list) = std::fs::read_dir(&dir) else {
-            continue;
+fn local_entries(dir: &Path) -> Result<Vec<super::Entry>, String> {
+    let error = |e: std::io::Error| format!("{}: {e}", dir.display());
+    let mut entries = Vec::new();
+    for item in std::fs::read_dir(dir).map_err(error)? {
+        let item = item.map_err(error)?;
+        let name = item.file_name().into_string().map_err(|_| {
+            tf!("Не удалось прочитать имя в {}", "Could not read a name in {}", dir.display())
+        })?;
+        let meta = item.metadata().map_err(error)?;
+        entries.push(super::Entry {
+            name,
+            is_dir: meta.is_dir(),
+            link: !meta.is_dir() && !meta.is_file(),
+            size: meta.len(),
+            mtime: meta.modified().ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|t| t.as_secs()),
+            ..Default::default()
+        });
+    }
+    Ok(entries)
+}
+
+fn index(entries: Vec<super::Entry>) -> Result<BTreeMap<String, super::Entry>, String> {
+    let mut by_name = BTreeMap::new();
+    for entry in entries {
+        let name = &entry.name;
+        if name.contains(['/', '\u{fffd}', '\r', '\n']) || local_path(Path::new(""), name).is_none() {
+            return Err(tf!("Небезопасное имя: {name}", "Unsafe name: {name}"));
+        }
+        let key = if cfg!(any(windows, target_os = "macos")) {
+            name.to_lowercase()
+        } else {
+            name.clone()
         };
-        for item in list.flatten() {
-            let name = item.file_name().to_string_lossy().into_owned();
-            let relative = if prefix.is_empty() {
-                name
-            } else {
-                format!("{prefix}/{name}")
-            };
-            let Ok(meta) = item.metadata() else {
-                continue;
-            };
-            if meta.is_dir() {
-                stack.push((item.path(), relative));
-            } else if meta.is_file() {
-                let mtime = meta
-                    .modified()
-                    .ok()
-                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                    .map(|d| d.as_secs());
-                out.insert(relative, (meta.len(), mtime));
-            }
+        if let Some(other) = by_name.insert(key, entry) {
+            return Err(tf!("Повтор имени: {}", "Duplicate name: {}", other.name));
         }
     }
-    out
+    Ok(by_name)
 }
 
 pub fn plan(
@@ -152,8 +161,8 @@ pub fn plan(
             None => {}
             Some(there) => {
                 let newer_here = match (here.1, there.1) {
-                    (Some(a), Some(b)) if a > b + 2 => Some(true),
-                    (Some(a), Some(b)) if b > a + 2 => Some(false),
+                    (Some(a), Some(b)) if a > b.saturating_add(2) => Some(true),
+                    (Some(a), Some(b)) if b > a.saturating_add(2) => Some(false),
                     _ => None,
                 };
                 let differs = here.0 != there.0 || (by_time && newer_here.is_some());
@@ -187,6 +196,7 @@ pub fn plan(
     plan
 }
 
+#[derive(Clone)]
 pub struct Dialog {
     pub remote_root: String,
     pub local_root: PathBuf,
@@ -201,6 +211,92 @@ pub struct Dialog {
 }
 
 impl Dialog {
+    pub fn new(remote_root: String, local_root: PathBuf, exclude: String, no_times: bool) -> Self {
+        Self {
+            local: Files::new(),
+            remote: Files::new(),
+            remote_root,
+            local_root,
+            mode: Mode::Both,
+            by_time: !no_times,
+            remove: false,
+            include: String::new(),
+            exclude,
+            no_times,
+        }
+    }
+
+    pub fn scan(
+        &self,
+        verify: bool,
+        hide_dotfiles: bool,
+        mut list: impl FnMut(&str) -> Result<Vec<super::Entry>, String>,
+    ) -> Result<Self, String> {
+        let mut local = Files::new();
+        let mut remote = Files::new();
+        let mut stack = vec![(String::new(), true, true)];
+        while let Some((prefix, here, there)) = stack.pop() {
+            let left = if here {
+                index(local_entries(&self.local_root.join(&prefix))?)?
+            } else {
+                BTreeMap::new()
+            };
+            let right = if there {
+                let path = if prefix.is_empty() {
+                    self.remote_root.clone()
+                } else {
+                    super::join(&self.remote_root, &prefix)
+                };
+                index(list(&path)?)?
+            } else {
+                BTreeMap::new()
+            };
+            let names: std::collections::BTreeSet<_> = left.keys().chain(right.keys()).collect();
+            for key in names {
+                let a = left.get(key);
+                let b = right.get(key);
+                if (hide_dotfiles && key.starts_with('.')) || a.is_some_and(|e| e.link) || b.is_some_and(|e| e.link) {
+                    continue;
+                }
+                if let (Some(a), Some(b)) = (a, b)
+                    && (a.is_dir != b.is_dir || a.name != b.name)
+                {
+                    return Err(tf!("Конфликт имён: {key}", "Name conflict: {key}"));
+                }
+                let Some(entry) = a.or(b) else { continue };
+                let relative = if prefix.is_empty() {
+                    entry.name.clone()
+                } else {
+                    format!("{prefix}/{}", entry.name)
+                };
+                if entry.is_dir {
+                    stack.push((relative, a.is_some(), b.is_some()));
+                } else {
+                    if let Some(e) = a {
+                        local.insert(relative.clone(), (e.size, e.mtime));
+                    }
+                    if let Some(e) = b {
+                        remote.insert(relative, (e.size, e.mtime));
+                    }
+                }
+            }
+        }
+        if verify && (self.local != local || self.remote != remote) {
+            return Err(tf!(
+                "Содержимое папок изменилось. Повторите сравнение перед синхронизацией.",
+                "Folder contents changed. Compare the folders again before syncing."
+            ));
+        }
+        Ok(Self {
+            local, remote,
+            mode: self.mode,
+            by_time: self.by_time,
+            remove: self.remove,
+            include: self.include.clone(),
+            ..Self::new(self.remote_root.clone(), self.local_root.clone(), self.exclude.clone(), self.no_times)
+        })
+    }
+
     pub fn plan(&self) -> Plan {
         let remove = self.remove && self.mode != Mode::Both;
         let filter = Filter::parse(&self.include, &self.exclude);
@@ -240,6 +336,50 @@ mod tests {
         list.iter()
             .map(|(name, size, time)| ((*name).to_owned(), (*size, Some(*time))))
             .collect()
+    }
+
+    #[test]
+    fn sync_never_treats_failed_or_incomplete_scans_as_empty() {
+        let root = std::env::temp_dir().join(format!("tror-sync-scan-{}", std::process::id()));
+        let mut dialog = Dialog::new("/site".into(), root.clone(), String::new(), false);
+        dialog.mode = Mode::Up;
+        dialog.remove = true;
+        assert!(dialog.scan(false, false, |_| Ok(vec![])).is_err());
+        std::fs::create_dir(&root).unwrap();
+        let file = super::super::Entry { name: "main.php".into(), ..Default::default() };
+        let mut preview = dialog.scan(false, false, |_| Ok(vec![file.clone()])).unwrap();
+        assert_eq!(preview.plan().remove_remote, ["main.php"]);
+        assert!(preview.scan(true, false, |_| Ok(vec![file.clone()])).is_ok());
+        assert!(preview.scan(true, false, |_| Err("LIST".into())).is_err());
+        assert!(preview.scan(true, false, |_| Ok(vec![])).is_err());
+        assert!(dialog.scan(false, false, |_| Ok(vec![file.clone(), file.clone()])).is_err());
+        let mut unsafe_file = file.clone();
+        unsafe_file.name = "../other".into();
+        assert!(dialog.scan(false, false, |_| Ok(vec![unsafe_file.clone()])).is_err());
+        std::fs::write(root.join("main.php"), b"local").unwrap();
+        assert!(preview.scan(true, false, |_| Ok(vec![file.clone()])).is_err());
+        preview.mode = Mode::Down;
+        preview = preview.scan(false, false, |_| Ok(vec![])).unwrap();
+        assert_eq!(preview.plan().remove_local, ["main.php"]);
+        std::fs::write(root.join("main.php"), b"new local").unwrap();
+        assert!(preview.scan(true, false, |_| Ok(vec![])).is_err());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn hidden_files_and_link_targets_are_skipped_on_both_sides() {
+        let root = std::env::temp_dir().join(format!("tror-sync-links-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join(".env"), b"private").unwrap();
+        std::fs::write(root.join("current"), b"keep").unwrap();
+        let mut dialog = Dialog::new("/site".into(), root.clone(), String::new(), false);
+        dialog.mode = Mode::Down;
+        dialog.remove = true;
+        let snapshot = dialog.scan(false, true, |_| Ok(vec![super::super::Entry {
+            name: "current".into(), is_dir: true, link: true, ..Default::default()
+        }])).unwrap();
+        assert_eq!(snapshot.plan(), Plan::default());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

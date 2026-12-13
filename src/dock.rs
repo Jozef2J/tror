@@ -1054,6 +1054,80 @@ mod tests {
         }
     }
 
+    #[test]
+    fn side_panels_and_separators_stay_aligned_when_only_width_changes() {
+        struct Probe(std::sync::Mutex<Vec<egui::Rect>>);
+
+        impl egui_stack::DockPainter for Probe {
+            fn separator(&self, _: &egui::Painter, part: &egui_stack::SeparatorPaint<'_>) {
+                self.0.lock().unwrap().push(part.rect);
+            }
+        }
+
+        struct Viewer;
+
+        impl egui_stack::TabViewer for Viewer {
+            type Tab = Pane;
+
+            fn id(&mut self, tab: &mut Pane) -> egui::Id {
+                egui::Id::unique(*tab)
+            }
+
+            fn title(&mut self, tab: &mut Pane) -> egui::WidgetText {
+                tab.title().into()
+            }
+
+            fn ui(&mut self, _: &mut egui::Ui, _: &mut Pane) {}
+        }
+
+        let pal = crate::theme::palette(true, 0, &Default::default());
+        for ppi in [1.0_f32, 1.25, 1.5, 1.75, 2.0] {
+            let ctx = egui::Context::default();
+            let probe = Probe(Default::default());
+            let mut dock = new();
+            sync(&mut dock, &[1]);
+            show(&mut dock, Pane::Hosts, &Vec::new());
+            let doc = dock.find_tab(&Pane::Doc(1)).unwrap().node;
+            dock.main_surface_mut().split_right(doc, 0.6, vec![Pane::Db]);
+            let mut sizes = Sizes {
+                known: vec![(Pane::Hosts, true, 320.0), (Pane::Db, true, 340.0)],
+                ..Default::default()
+            };
+            let mut fixed = None;
+            for step in (0..128).chain((0..128).rev()) {
+                let pixels = (1250.0 * ppi).round() + step as f32;
+                let mut input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(pixels / ppi, 800.0))),
+                    ..Default::default()
+                };
+                input.viewports.get_mut(&egui::ViewportId::ROOT).unwrap().native_pixels_per_point = Some(ppi);
+                let mut output = ctx.run_ui(input, |ui| {
+                    probe.0.lock().unwrap().clear();
+                    prepare_sizes(&mut dock, &mut sizes, ui.available_rect_before_wrap(), ppi);
+                    egui_stack::DockArea::new(&mut dock)
+                        .style(style(&pal, ui.style(), 0))
+                        .painter(&probe)
+                        .leaf_min_size(&|tabs: &[Pane]| leaf_min(tabs) - egui::vec2(0.0, 34.0))
+                        .leaf_rigid_size(&leaf_rigid)
+                        .show_inside(ui, &mut Viewer);
+                    finish_sizes(&mut dock, &mut sizes);
+                });
+                output.textures_delta.clear();
+                let widths = [Pane::Hosts, Pane::Db].map(|pane| (width(&dock, pane) * ppi).round() as i32);
+                assert_eq!(widths, *fixed.get_or_insert(widths), "{ppi}, {step}");
+                let tree = dock.main_surface();
+                let separators = probe.0.lock().unwrap();
+                assert_eq!(separators.len(), 2);
+                for node in tree.iter().filter_map(|n| n.get_linear()) {
+                    let a = tree[node.children()[0]].rect().unwrap();
+                    let b = tree[node.children()[1]].rect().unwrap();
+                    let gap = egui::Rect::from_min_max(a.right_top(), b.left_bottom());
+                    assert!(separators.contains(&gap), "{ppi}, {step}: {gap:?} vs {separators:?}");
+                }
+            }
+        }
+    }
+
     fn zones(dock: &DockState<Pane>) -> Vec<Vec<Pane>> {
         dock.iter_leaves()
             .map(|(_, leaf)| leaf.tabs().to_vec())

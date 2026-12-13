@@ -6,7 +6,6 @@ impl RemotePanel {
         let Some(dialog) = &mut self.sync else {
             return;
         };
-        let plan = dialog.plan();
         let mut go = false;
         let mut close = false;
         egui::Window::new(tr!("Синхронизация папки"))
@@ -83,6 +82,7 @@ impl RemotePanel {
                     .color(if one_way && dialog.remove { pal.warn } else { pal.faint }),
                 );
                 ui.add_space(6.0);
+                let plan = dialog.plan();
                 let bytes = |steps: &[crate::remote::sync::Step]| {
                     size_label(steps.iter().map(|s| s.size).sum::<u64>() as usize)
                 };
@@ -200,92 +200,97 @@ impl RemotePanel {
             let Some(dialog) = self.sync.take() else {
                 return;
             };
-            let count = plan.up.len() + plan.down.len();
-            if count > 0 {
-                self.push_log(
-                    tf!(
-                        "Синхронизация начата: {} ↔ {}, файлов: {count}",
-                        "Sync started: {} ↔ {}, files: {count}",
-                        dialog.local_root.display(),
-                        dialog.remote_root
-                    ),
-                    false,
-                );
-                let batch = self.batch();
-                batch.downloads |= !plan.down.is_empty();
-                batch.uploads |= !plan.up.is_empty();
-                batch.target = dialog.remote_root.clone();
-                batch.folder = Some(dialog.local_root.clone());
-                for step in plan.down.iter().chain(&plan.up) {
-                    batch.add(remote::join(&dialog.remote_root, &step.relative), step.size);
-                }
-            }
-            for relative in &plan.remove_local {
-                if let Some(local) = crate::remote::sync::local_path(&dialog.local_root, relative)
-                    && let Err(e) = std::fs::remove_file(&local)
-                {
-                    self.push_log(tf!("Не удалось удалить {relative}: {e}", "Could not delete {relative}: {e}"), true);
-                }
-            }
-            for relative in &plan.remove_remote {
-                let path = remote::join(&dialog.remote_root, relative);
-                self.send(Cmd::Delete { path, dir: false }, tf!("Удаление {relative}…", "Deleting {relative}…"));
-            }
-            if !plan.remove_local.is_empty() || !plan.remove_remote.is_empty() {
-                self.push_log(
-                    tf!(
-                        "Синхронизация: удалено на компьютере {}, на сервере {}",
-                        "Sync: deleted on the computer {}, on the server {}",
-                        plan.remove_local.len(),
-                        plan.remove_remote.len()
-                    ),
-                    false,
-                );
-            }
-            for step in &plan.down {
-                let Some(local) = crate::remote::sync::local_path(&dialog.local_root, &step.relative) else {
-                    self.push_log(tf!("Пропущено небезопасное имя: {}", "Skipped an unsafe name: {}", step.relative), true);
-                    continue;
-                };
-                if let Some(dir) = local.parent() {
-                    let _ = std::fs::create_dir_all(dir);
-                }
-                let path = remote::join(&dialog.remote_root, &step.relative);
-                if let Some(mtime) = step.mtime {
-                    self.sync_times.insert(local.clone(), mtime);
-                }
-                self.save_to.insert(path.clone(), local);
-                self.send(Cmd::Download(path), tf!("Синхронизация: {}…", "Sync: {}…", step.relative));
-            }
-            for step in &plan.up {
-                let Some(local) = crate::remote::sync::local_path(&dialog.local_root, &step.relative) else {
-                    continue;
-                };
-                match std::fs::read(&local) {
-                    Ok(data) => {
-                        let path = remote::join(&dialog.remote_root, &step.relative);
-                        self.send(
-                            Cmd::Upload {
-                                path: path.clone(),
-                                data,
-                                doc: None,
-                                expect: None,
-                            },
-                            tf!("Синхронизация: {}…", "Sync: {}…", step.relative),
-                        );
-                        if let Some(mtime) = step.mtime
-                            && !self.no_times
-                        {
-                            self.send(Cmd::Touch { path, mtime }, String::new());
-                        }
-                    }
-                    Err(e) => {
-                        self.push_log(tf!("Не удалось прочитать {}: {e}", "Could not read {}: {e}", step.relative), true)
-                    }
-                }
-            }
+            self.send(Cmd::Sync { dialog: Box::new(dialog), verify: true }, tr!("Сравнение папок…"));
         } else if close {
             self.sync = None;
+        }
+    }
+
+    pub(super) fn apply_sync(&mut self, dialog: crate::remote::sync::Dialog) {
+        let plan = dialog.plan();
+        let count = plan.up.len() + plan.down.len();
+        if count > 0 {
+            self.push_log(
+                tf!(
+                    "Синхронизация начата: {} ↔ {}, файлов: {count}",
+                    "Sync started: {} ↔ {}, files: {count}",
+                    dialog.local_root.display(),
+                    dialog.remote_root
+                ),
+                false,
+            );
+            let batch = self.batch();
+            batch.downloads |= !plan.down.is_empty();
+            batch.uploads |= !plan.up.is_empty();
+            batch.target = dialog.remote_root.clone();
+            batch.folder = Some(dialog.local_root.clone());
+            for step in plan.down.iter().chain(&plan.up) {
+                batch.add(remote::join(&dialog.remote_root, &step.relative), step.size);
+            }
+        }
+        for relative in &plan.remove_local {
+            if let Some(local) = crate::remote::sync::local_path(&dialog.local_root, relative)
+                && let Err(e) = std::fs::remove_file(&local)
+            {
+                self.push_log(tf!("Не удалось удалить {relative}: {e}", "Could not delete {relative}: {e}"), true);
+            }
+        }
+        for relative in &plan.remove_remote {
+            let path = remote::join(&dialog.remote_root, relative);
+            self.send(Cmd::Delete { path, dir: false }, tf!("Удаление {relative}…", "Deleting {relative}…"));
+        }
+        if !plan.remove_local.is_empty() || !plan.remove_remote.is_empty() {
+            self.push_log(
+                tf!(
+                    "Синхронизация: запланировано удалений на компьютере {}, на сервере {}",
+                    "Sync: planned deletions on the computer {}, on the server {}",
+                    plan.remove_local.len(),
+                    plan.remove_remote.len()
+                ),
+                false,
+            );
+        }
+        for step in &plan.down {
+            let Some(local) = crate::remote::sync::local_path(&dialog.local_root, &step.relative) else {
+                self.push_log(tf!("Пропущено небезопасное имя: {}", "Skipped an unsafe name: {}", step.relative), true);
+                continue;
+            };
+            if let Some(dir) = local.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            let path = remote::join(&dialog.remote_root, &step.relative);
+            if let Some(mtime) = step.mtime {
+                self.sync_times.insert(local.clone(), mtime);
+            }
+            self.save_to.insert(path.clone(), local);
+            self.send(Cmd::Download(path), tf!("Синхронизация: {}…", "Sync: {}…", step.relative));
+        }
+        for step in &plan.up {
+            let Some(local) = crate::remote::sync::local_path(&dialog.local_root, &step.relative) else {
+                continue;
+            };
+            match std::fs::read(&local) {
+                Ok(data) => {
+                    let path = remote::join(&dialog.remote_root, &step.relative);
+                    self.send(
+                        Cmd::Upload {
+                            path: path.clone(),
+                            data,
+                            doc: None,
+                            expect: None,
+                        },
+                        tf!("Синхронизация: {}…", "Sync: {}…", step.relative),
+                    );
+                    if let Some(mtime) = step.mtime
+                        && !self.no_times
+                    {
+                        self.send(Cmd::Touch { path, mtime }, String::new());
+                    }
+                }
+                Err(e) => {
+                    self.push_log(tf!("Не удалось прочитать {}: {e}", "Could not read {}: {e}", step.relative), true)
+                }
+            }
         }
     }
 }

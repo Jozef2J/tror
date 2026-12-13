@@ -653,8 +653,8 @@ impl TrorApp {
                 now,
             ),
             1 => {
-                self.docs[index].forget_server_copy();
-                self.save(index, now);
+                let confirmed = crate::text::document::content_hash(&conflict.server);
+                self.save_inner(index, now, false, Some(confirmed));
             }
             _ => self.notify(tr!("Сохранение отменено"), now),
         }

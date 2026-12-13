@@ -704,21 +704,22 @@ impl<Tab> DockArea<'_, Tab> {
         fade_style: Option<&Style>,
     ) {
         let tree = &self.dock_state[path.surface];
-        // If either of the children is collapsed, we don't want the user to interact with the separator
-        if let (Node::Linear(linear), SeparatorOf::Linear(index)) = (&tree[path.node], separator_of)
-        {
-            let pair = [linear.children()[index], linear.children()[index + 1]];
-            if linear.dir == LinearDir::Vertical && pair.iter().any(|&c| tree[c].is_collapsed()) {
-                return;
-            }
-        }
-
-        let least = match (&tree[path.node], separator_of) {
+        let (least, gap) = match (&tree[path.node], separator_of) {
             (Node::Linear(linear), SeparatorOf::Linear(index)) => {
                 let pair = [linear.children()[index], linear.children()[index + 1]];
-                Some(pair.map(|child| self.node_rigid_size(path.surface, child, true)))
+                if linear.dir == LinearDir::Vertical && pair.iter().any(|&c| tree[c].is_collapsed()) {
+                    return;
+                }
+                let [Some(a), Some(b)] = pair.map(|child| tree[child].rect()) else {
+                    return;
+                };
+                let edges = match linear.dir {
+                    LinearDir::Horizontal => (a.right(), b.left()),
+                    LinearDir::Vertical => (a.bottom(), b.top()),
+                };
+                (Some(pair.map(|child| self.node_rigid_size(path.surface, child, true))), Some(edges))
             }
-            _ => None,
+            _ => (None, None),
         };
         let style = fade_style.unwrap_or_else(|| self.style.as_ref().unwrap());
         let pixels_per_point = ui.ctx().pixels_per_point();
@@ -761,12 +762,15 @@ impl<Tab> DockArea<'_, Tab> {
         let (start, end) = along(rect);
         let range = end - start;
         let mut separator = rect;
-        let midpoint = start + range * shares::boundary(shares, index);
-        set_along(
-            &mut separator,
-            midpoint - style.separator.width * 0.5,
-            midpoint + style.separator.width * 0.5,
-        );
+        let (min, max) = gap.unwrap_or_else(|| {
+            let midpoint = start + range * shares::boundary(shares, index);
+            let half = style.separator.width * 0.5;
+            (
+                map_to_pixel(midpoint - half, pixels_per_point, f32::round),
+                map_to_pixel(midpoint + half, pixels_per_point, f32::round),
+            )
+        });
+        set_along(&mut separator, min, max);
 
         let mut expand = Vec2::ZERO;
         if horizontal {
@@ -825,20 +829,6 @@ impl<Tab> DockArea<'_, Tab> {
         } else {
             (None, false)
         };
-
-        set_along(
-            &mut separator,
-            map_to_pixel(
-                midpoint - style.separator.width * 0.5,
-                pixels_per_point,
-                f32::round,
-            ),
-            map_to_pixel(
-                midpoint + style.separator.width * 0.5,
-                pixels_per_point,
-                f32::round,
-            ),
-        );
 
         painter.separator(
             ui.painter(),

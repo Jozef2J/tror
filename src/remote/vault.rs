@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+#[cfg(not(test))]
 const SERVICE: &str = "Tror";
 const CHUNK: usize = 2000;
 

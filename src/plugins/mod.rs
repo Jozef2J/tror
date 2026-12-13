@@ -740,6 +740,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
     fn context() -> Context {
         Context {
             file: "/tmp/a b.php".into(),
