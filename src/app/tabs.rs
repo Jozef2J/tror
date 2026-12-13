@@ -634,7 +634,7 @@ impl TabViewer for TrorApp {
                 app.settings.remember_console(app.console.recent());
             }
             Pane::FileHistory => {
-                side.show(ui, |ui| app.history.ui(ui, &pal, &mut app.docs, app.active, actions));
+                side.show(ui, |ui| app.history.ui(ui, &pal, &mut app.docs, &app.remotes, app.active, actions));
             }
             Pane::WorkLog => {
                 side.show(ui, |ui| {

@@ -375,7 +375,7 @@ impl Dialog {
                 if original.is_none_or(|(size, _)| *size != data.len() as u64) {
                     return Err(tf!("Файл изменился: {name}", "File changed: {name}"));
                 }
-                super::backup(&profile.name, &key, &data)
+                super::backup(profile, &key, &data, !on_server)
                     .map_err(|e| tf!("Не удалось сохранить копию {name}: {e}", "Could not back up {name}: {e}"))?;
             }
         }

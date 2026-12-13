@@ -654,3 +654,103 @@ fn ui_session_history_and_work_log() {
     h.run_steps(4);
     h.get_by_label("Подключите хост для просмотра журнала.");
 }
+
+#[test]
+#[ignore]
+fn ui_conflicts_wait_for_each_document() {
+    let _home = sandbox("conflicts");
+    let mut h = app();
+    let ctx = h.state().ctx.clone();
+    let app = h.state_mut();
+    let mut events = Vec::new();
+    for path in ["/one.php", "/two.php"] {
+        let id = app.next_id;
+        app.next_id += 1;
+        let mut d = Document::open_remote(id, "site", path, b"before".to_vec()).unwrap();
+        d.set_text("mine");
+        for _ in 0..2 {
+            events.push(PanelEvent::Conflict {
+                doc: (id, d.version),
+                profile: "site".into(),
+                path: path.into(),
+                server: b"theirs".to_vec(),
+            });
+        }
+        app.docs.push(d);
+    }
+    app.remote_events(&ctx, 0, events);
+    h.run_steps(4);
+    for name in ["one.php", "two.php"] {
+        h.get_by_label_contains(&format!("«{name}» изменился"));
+        h.get_by_label("Отмена").click();
+        h.run_steps(4);
+    }
+    assert!(h.query_by_label("Перезаписать").is_none());
+    for doc in h.state().docs.iter().filter(|d| d.remote.is_some()) {
+        assert!(doc.dirty());
+        assert_eq!(doc.text(), "mine");
+    }
+}
+
+#[test]
+#[ignore]
+fn ui_server_history_restores_only_the_buffer() {
+    use crate::remote::{Profile, JournalHost, backup};
+    let _home = sandbox("server-history");
+    let mut h = app();
+    let ctx = h.state().ctx.clone();
+    let app = h.state_mut();
+    let path = "/www/catalog.php";
+    let profile = Profile::new("Магазин".into());
+    let host = JournalHost::from(&profile);
+    backup(&profile, path, b"old", false).unwrap();
+    let latest = backup(&profile, path, b"last", false).unwrap();
+    backup(&profile, "/www/catalog.php~copy", b"unrelated", false).unwrap();
+    backup(&profile, path, b"local", true).unwrap();
+    let other = Profile { host: "other.example".into(), ..profile.clone() };
+    assert!(JournalHost::from(&other).backups(path).unwrap().is_empty());
+    assert!(host.backups("/www/../catalog.php").is_err());
+    let rows = host.backups(path).unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].text().unwrap(), "last");
+    let mut doc = Document::open_remote(app.next_id, &profile.name, path, b"current".to_vec()).unwrap();
+    let hash = doc.server_hash;
+    app.next_id += 1;
+    doc.set_text("unsaved");
+    app.remotes[0].store.profiles.push(profile);
+    app.docs.push(doc);
+    app.active = app.docs.len() - 1;
+    let active = app.active;
+    app.run(Action::Show(Pane::FileHistory), &ctx);
+    wait(&mut h, "версии с сервера", |h| h.query_by_label("Вернуть в редактор").is_some());
+    h.get_by_label("Вернуть в редактор").click();
+    h.run_steps(3);
+    let doc = &mut h.state_mut().docs[active];
+    assert_eq!(doc.text(), "last");
+    assert_eq!(doc.server_hash, hash);
+    assert!(doc.dirty());
+    doc.undo();
+    assert_eq!(doc.text(), "unsaved");
+    std::fs::remove_file(latest).unwrap();
+    assert!(rows[0].text().is_err());
+    assert_eq!(host.backups(path).unwrap().len(), 1);
+    assert_eq!(host.backups(path).unwrap()[0].text().unwrap(), "old");
+    h.get_by_label("Обновить").click();
+    h.run_steps(3);
+    wait(&mut h, "обновлённые версии", |h| h.query_by_label("Вернуть в редактор").is_some());
+    h.get_by_label("Вернуть в редактор").click();
+    h.run_steps(3);
+    assert_eq!(h.state().docs[active].text(), "old");
+    let old = crate::remote::backups_dir().unwrap().join("Магазин/www");
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::write(old.join("catalog.php~20250101-010203"), b"legacy").unwrap();
+    let rows = host.backups(path).unwrap();
+    assert_eq!(rows.len(), 2);
+    assert!(rows[1].legacy);
+    assert_eq!(rows[1].text().unwrap(), "legacy");
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&old, old.join("loop")).unwrap();
+        assert!(host.backups("/www/loop/catalog.php").is_err());
+    }
+}

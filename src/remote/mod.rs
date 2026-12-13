@@ -57,30 +57,170 @@ fn new_mode(dir: bool) -> Option<u32> {
 const IO_TIMEOUT_MS: u32 = 20_000;
 const KEEPALIVE: Duration = Duration::from_secs(25);
 
+pub fn backups_enabled() -> bool {
+    BACKUPS.load(Ordering::Relaxed) != 0
+}
+
 pub fn backups_dir() -> Option<PathBuf> {
     eframe::storage_dir("Tror").map(|dir| dir.join("backups"))
 }
 
-pub fn backup(profile: &str, path: &str, data: &[u8]) -> Result<PathBuf, String> {
-    let root = backups_dir().ok_or(tr!("нет папки данных программы"))?;
-    let host: String = profile
-        .chars()
-        .map(|c| if c.is_alphanumeric() || c == '-' || c == '.' { c } else { '_' })
-        .collect();
-    if matches!(host.as_str(), "." | ".." | "") {
-        return Err(tr!("небезопасное имя файла").to_owned());
+const STAMP: &str = "%Y%m%d-%H%M%S%.9f";
+pub const HISTORY_LIMIT: usize = 1024 * 1024;
+
+#[derive(Clone)]
+pub struct Backup {
+    path: PathBuf,
+    time: chrono::NaiveDateTime,
+    pub size: usize,
+    pub legacy: bool,
+}
+
+fn backup_directory(root: &Path, dir: &Path, create: bool) -> Result<bool, String> {
+    let relative = dir.strip_prefix(root).map_err(|_| tr!("небезопасное имя файла"))?;
+    let mut at = root.to_path_buf();
+    if create {
+        std::fs::create_dir_all(root).map_err(|e| e.to_string())?;
     }
-    let file = crate::remote::sync::local_path(&root.join(host), path.trim_start_matches('/'))
+    for part in std::iter::once(std::ffi::OsStr::new("")).chain(relative.iter()) {
+        if !part.is_empty() {
+            at.push(part);
+        }
+        match at.symlink_metadata() {
+            Ok(m) if m.is_dir() => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if !create {
+                    return Ok(false);
+                }
+                if let Err(e) = std::fs::create_dir(&at)
+                    && (e.kind() != std::io::ErrorKind::AlreadyExists || !at.symlink_metadata().is_ok_and(|m| m.is_dir()))
+                {
+                    return Err(e.to_string());
+                }
+            }
+            _ => return Err(tr!("небезопасное имя файла").into()),
+        }
+    }
+    Ok(true)
+}
+
+impl JournalHost {
+    fn folder(&self, local: bool, legacy: bool) -> Result<String, String> {
+        use sha2::{Digest, Sha256};
+        let name: String = self.name.chars()
+            .map(|c| if c.is_alphanumeric() || c == '-' || c == '.' { c } else { '_' })
+            .collect();
+        if matches!(name.as_str(), "." | ".." | "") {
+            return Err(tr!("небезопасное имя файла").into());
+        }
+        if legacy {
+            return Ok(name);
+        }
+        let mut digest = Sha256::new();
+        for field in [&self.name, &self.host, &self.user] {
+            digest.update((field.len() as u64).to_le_bytes());
+            digest.update(field.as_bytes());
+        }
+        digest.update(self.port.to_le_bytes());
+        digest.update([self.protocol as u8, local as u8]);
+        let key: String = digest.finalize().iter().take(12).map(|b| format!("{b:02x}")).collect();
+        Ok(format!("{}~{key}", name.chars().take(36).collect::<String>()))
+    }
+
+    pub fn backups(&self, path: &str) -> Result<Vec<Backup>, String> {
+        let root = backups_dir().ok_or(tr!("нет папки данных программы"))?;
+        let mut copies = Vec::new();
+        for legacy in [false, true] {
+            let folder = self.folder(false, legacy)?;
+            let relative = path.trim_start_matches('/');
+            if legacy && (folder.contains('_') || relative.starts_with("sync-local/")) {
+                continue;
+            }
+            let file = sync::local_path(&root.join(folder), relative).ok_or(tr!("небезопасное имя файла"))?;
+            let dir = file.parent().ok_or(tr!("нет каталога"))?;
+            if !backup_directory(&root, dir, false)? {
+                continue;
+            }
+            let name = file_name(path);
+            for item in std::fs::read_dir(dir).map_err(|e| e.to_string())? {
+                let item = item.map_err(|e| e.to_string())?;
+                let filename = item.file_name();
+                let Some((base, stamp)) = filename.to_str().and_then(|n| n.rsplit_once('~')) else { continue };
+                if base != name {
+                    continue;
+                }
+                let Ok(time) = chrono::NaiveDateTime::parse_from_str(stamp, STAMP)
+                    .or_else(|_| chrono::NaiveDateTime::parse_from_str(stamp, "%Y%m%d-%H%M%S"))
+                else { continue };
+                let Ok(meta) = item.metadata() else { continue };
+                if meta.is_file() {
+                    copies.push(Backup { path: item.path(), size: meta.len() as usize, time, legacy });
+                    if copies.len() > 200 {
+                        copies.sort_by_key(|c| std::cmp::Reverse(c.time));
+                        copies.truncate(100);
+                    }
+                }
+            }
+        }
+        copies.sort_by_key(|c| std::cmp::Reverse(c.time));
+        copies.truncate(100);
+        Ok(copies)
+    }
+}
+
+impl Backup {
+    pub fn label(&self) -> String {
+        self.time.format("%d.%m.%Y · %H:%M:%S%.3f").to_string()
+    }
+
+    pub fn text(&self) -> Result<String, String> {
+        let root = backups_dir().ok_or(tr!("нет папки данных программы"))?;
+        let dir = self.path.parent().ok_or(tr!("нет каталога"))?;
+        if !backup_directory(&root, dir, false)? || !self.path.symlink_metadata().is_ok_and(|m| m.is_file() && m.len() == self.size as u64) {
+            return Err(tr!("Копия недоступна. Обновите список.").into());
+        }
+        let mut data = Vec::new();
+        let limit = HISTORY_LIMIT as u64 + 1;
+        std::fs::File::open(&self.path).map_err(|e| e.to_string())?.take(limit)
+            .read_to_end(&mut data).map_err(|e| e.to_string())?;
+        if data.len() > HISTORY_LIMIT {
+            return Err(tr!("Для восстановления в редакторе откройте файл и копию до 1 МБ.").into());
+        }
+        if data.len() != self.size {
+            return Err(tr!("Копия недоступна. Обновите список.").into());
+        }
+        if data.starts_with(&[0x1f, 0x8b]) {
+            let mut plain = Vec::new();
+            flate2::read::MultiGzDecoder::new(data.as_slice()).take(limit)
+                .read_to_end(&mut plain).map_err(|e| e.to_string())?;
+            if plain.len() > HISTORY_LIMIT {
+                return Err(tr!("Для восстановления в редакторе откройте файл и копию до 1 МБ.").into());
+            }
+            data = plain;
+        }
+        let decoded = crate::text::document::decode(data, None)?;
+        Ok(decoded.text)
+    }
+}
+
+pub fn backup(profile: &Profile, path: &str, data: &[u8], local: bool) -> Result<PathBuf, String> {
+    let root = backups_dir().ok_or(tr!("нет папки данных программы"))?;
+    let host = JournalHost::from(profile).folder(local, false)?;
+    let file = sync::local_path(&root.join(host), path.trim_start_matches('/'))
         .ok_or(tr!("небезопасное имя файла"))?;
     let dir = file.parent().ok_or(tr!("нет каталога"))?.to_path_buf();
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let name = file
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S%.9f");
+    backup_directory(&root, &dir, true)?;
+    let name = file_name(path);
+    let stamp = chrono::Local::now().format(STAMP);
     let target = dir.join(format!("{name}~{stamp}"));
-    let mut file = std::fs::File::create_new(&target).map_err(|e| e.to_string())?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&target).map_err(|e| e.to_string())?;
     if let Err(e) = file.write_all(data).and_then(|_| file.sync_all()) {
         drop(file);
         let _ = std::fs::remove_file(&target);
@@ -90,11 +230,14 @@ pub fn backup(profile: &str, path: &str, data: &[u8]) -> Result<PathBuf, String>
     let mut old: Vec<PathBuf> = std::fs::read_dir(&dir)
         .map_err(|e| e.to_string())?
         .flatten()
-        .filter(|e| e.file_name().to_string_lossy().rsplit_once('~').is_some_and(|(base, _)| base == name))
+        .filter(|e| e.file_name().to_string_lossy().rsplit_once('~').is_some_and(|(base, stamp)| {
+            base == name && chrono::NaiveDateTime::parse_from_str(stamp, STAMP).is_ok()
+        }))
         .map(|e| e.path())
         .collect();
+    old.retain(|p| *p != target);
     old.sort();
-    let extra = old.len().saturating_sub(BACKUPS.load(Ordering::Relaxed).max(1));
+    let extra = old.len().saturating_sub(BACKUPS.load(Ordering::Relaxed).saturating_sub(1));
     for path in &old[..extra] {
         let _ = std::fs::remove_file(path);
     }
@@ -395,8 +538,8 @@ fn execute(
                 if original.is_none() {
                     original = Some(crate::text::document::content_hash(&server));
                 }
-                if server != *data && BACKUPS.load(Ordering::Relaxed) != 0 {
-                    backup(&profile.name, path, &server).map_err(|e| {
+                if server != *data && backups_enabled() {
+                    backup(profile, path, &server, false).map_err(|e| {
                         tf!("Не удалось сохранить копию {path}: {e}", "Could not back up {path}: {e}")
                     })?;
                 }
@@ -807,6 +950,7 @@ fn serve(
             if let Err(e) = &result {
                 log(format!("{tag} {e}"), true);
             }
+            let retry = !alive || matches!(cmd, Cmd::List(_) | Cmd::Download(_) | Cmd::Stat(_) | Cmd::Walk(_) | Cmd::Sync { .. });
             backend.abandon();
             if !RECONNECT.load(Ordering::Relaxed) {
                 send(Event::Closed(tr!("соединение потеряно").into()));
@@ -821,11 +965,19 @@ fn serve(
                     if fingerprint.is_some() {
                         known = fingerprint;
                     }
-                    log(format!("{tag} reconnected, retrying"), false);
-                    if sftp && !quiet {
-                        trace::client(describe(&cmd));
+                    if hangup.load(Ordering::Relaxed) {
+                        break;
                     }
-                    result = watch.guard(|| execute(&mut backend, &profile, &cmd, &progress));
+                    if retry {
+                        log(format!("{tag} reconnected, retrying"), false);
+                        if sftp && !quiet {
+                            trace::client(describe(&cmd));
+                        }
+                        result = watch.guard(|| execute(&mut backend, &profile, &cmd, &progress));
+                    } else {
+                        log(format!("{tag} reconnected, write not repeated"), true);
+                        result = Err(tr!("Связь прервалась. Проверьте результат на сервере перед повтором операции.").to_owned());
+                    }
                 }
                 Err(e) => {
                     log(format!("{tag} reconnect failed: {e}"), true);
@@ -1085,4 +1237,69 @@ mod live_keys {
         let wrong = shell_with("p_rsa_v3.ppk", "nope").unwrap_err();
         assert!(wrong.contains("неверная парольная фраза"), "{wrong}");
     }
+}
+
+#[test]
+fn lost_ftp_confirmation_does_not_repeat_the_write() {
+    use std::io::{BufRead, BufReader};
+    use std::net::TcpListener;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        let mut writes = 0;
+        for attempt in 0..2 {
+            let (mut control, _) = listener.accept().unwrap();
+            control.set_read_timeout(Some(Duration::from_secs(8))).unwrap();
+            let reader = BufReader::new(control.try_clone().unwrap());
+            let data = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = data.local_addr().unwrap().port();
+            let passive = format!("227 Passive (127,0,0,1,{},{})", port / 256, port % 256);
+            control.write_all(b"220 Ready\r\n").unwrap();
+            for line in reader.lines() {
+                let line = line.unwrap();
+                let response = match line.split_whitespace().next().unwrap() {
+                    "USER" => "230 Ready",
+                    "PWD" => "257 \"/\"",
+                    "PASV" => &passive,
+                    "STOR" => {
+                        control.write_all(b"150 Opening\r\n").unwrap();
+                        let mut bytes = vec![];
+                        data.accept().unwrap().0.read_to_end(&mut bytes).unwrap();
+                        assert_eq!(bytes, b"example");
+                        writes += 1;
+                        if attempt == 0 {
+                            break;
+                        }
+                        "226 OK"
+                    }
+                    "QUIT" => break,
+                    _ => "200 OK",
+                };
+                writeln!(control, "{response}\r").unwrap();
+            }
+        }
+        writes
+    });
+    let profile = Profile {
+        protocol: Protocol::Ftp,
+        host: "127.0.0.1".into(),
+        port,
+        ..Default::default()
+    };
+    let conn = connect(&profile, None, || {});
+    conn.tx.send(Cmd::Upload {
+        path: "/index.php".into(),
+        data: b"example".to_vec(),
+        doc: None,
+        expect: None,
+    }).unwrap();
+    let result = loop {
+        match conn.rx.recv_timeout(Duration::from_secs(10)).unwrap() {
+            Event::Connected { .. } | Event::Log(..) | Event::Progress { .. } => {}
+            other => break other,
+        }
+    };
+    drop(conn);
+    assert_eq!(server.join().unwrap(), 1);
+    assert!(matches!(result, Event::Failed { path, .. } if path == "/index.php"));
 }

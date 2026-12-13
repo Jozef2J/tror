@@ -1,5 +1,6 @@
 use super::*;
 pub(in crate::app) mod journal;
+mod server;
 use crate::widgets::{self, primary};
 use similar::{ChangeTag, TextDiff};
 use std::collections::BTreeMap;
@@ -32,6 +33,7 @@ impl History {
 #[derive(Default)]
 pub(in crate::app) struct Session {
     files: BTreeMap<u64, History>,
+    server: server::ServerHistory,
 }
 
 fn caption(ui: &mut Ui, pal: &Palette, label: impl Into<String>) {
@@ -161,6 +163,7 @@ impl Session {
         ui: &mut Ui,
         pal: &Palette,
         docs: &mut [Document],
+        panels: &[RemotePanel],
         active: usize,
         actions: &mut Vec<Action>,
     ) {
@@ -170,7 +173,15 @@ impl Session {
             .auto_shrink(false)
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                self.history(ui, pal, docs.get_mut(active), actions);
+                let mut doc = docs.get_mut(active);
+                if let Some(d) = doc.as_deref_mut()
+                    && d.remote.is_some()
+                {
+                    self.server.show(ui, pal, d, panels, actions);
+                } else {
+                    self.server = Default::default();
+                    self.history(ui, pal, doc, actions);
+                }
             });
     }
 

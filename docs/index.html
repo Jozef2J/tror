@@ -106,7 +106,9 @@ brew install trorpad           # Linux</code></pre>
         <figcaption>A connected server: double-click a file to edit it, drag files to and from the project or your desktop.</figcaption>
       </figure>
       <h3>Editing files on the server</h3>
-      <p>A file opened from the server is saved back with <kbd>Ctrl+S</kbd>. Before saving, TrorPad checks whether someone changed the file on the server after you opened it; if so, it offers to compare the versions or overwrite. The previous server version is kept as a local backup (<b>File → Server backups</b>). The new version is uploaded under a temporary name and then renamed, so a dropped connection does not leave a half-written file.</p>
+      <p>When you press <kbd>Ctrl+S</kbd>, TrorPad checks for changes on the server. If the file changed, you can compare versions, confirm an overwrite or cancel. Conflicts appear one file at a time. If the connection drops during a write, check the server before retrying. The file may be incomplete.</p>
+      <p>With backups enabled, TrorPad saves the previous server version on your computer before overwriting it. Open the server file and choose <b>View → File history</b>. Select a backup by date and size, check the changes and click <b>Restore in editor</b>. Restoration keeps the current encoding and line endings. Use <kbd>Ctrl+Z</kbd> to undo or <kbd>Ctrl+S</kbd> to save to the server.</p>
+      <p>The panel lists up to 100 backups. Restoring text requires both the file and the backup to be at most 1 MB. For larger files or old backups with an ambiguous profile name, choose <b>Connections → Server backups</b>. Check older copies before using them.</p>
       <h3>Transfers</h3>
       <ul>
         <li>Drag files and folders between the server, the project and the desktop. Large transfers show a window with progress, pause and cancel.</li>
