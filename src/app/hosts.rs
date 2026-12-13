@@ -140,7 +140,15 @@ impl TrorApp {
                     server,
                 } => {
                     self.close_after_upload.remove(&doc.0);
-                    self.conflict = Some(Conflict {
+                    if self.conflicts.iter().any(|c| c.doc == doc.0 && c.profile == profile && c.path == path) {
+                        continue;
+                    }
+                    let queued = self.conflicts.iter().map(|c| c.server.len()).sum::<usize>();
+                    if self.conflicts.len() >= 16 || (!self.conflicts.is_empty() && queued.saturating_add(server.len()) > 64 * 1024 * 1024) {
+                        self.notify(tf!("Конфликт в {path}. Повторите сохранение после разбора остальных файлов.", "Conflict in {path}. Save again after resolving the other files."), now);
+                        continue;
+                    }
+                    self.conflicts.push_back(Conflict {
                         profile,
                         doc: doc.0,
                         path,
@@ -195,10 +203,17 @@ impl TrorApp {
                 }
                 PanelEvent::Uploaded { doc, path, change } => {
                     let saved = change.as_ref().map(|change| change.after);
+                    let profile = change.as_ref().map(|s| s.host.name.as_str());
+                    let target = self.docs.iter().position(|d| {
+                        d.id == doc.0 && d.remote.as_ref().is_some_and(|(host, file)| {
+                            *file == path && profile.is_none_or(|name| name == host)
+                        })
+                    });
                     if let Some(change) = change {
                         self.journal.uploaded(*change, &path, doc.0);
                     }
-                    if let Some(i) = self.docs.iter().position(|d| d.id == doc.0) {
+                    if let Some(i) = target {
+                        self.conflicts.retain(|c| c.doc != doc.0);
                         self.docs[i].finish_upload(doc.1, saved);
                         if self.close_after_upload.remove(&doc.0) == Some(doc.1) && !self.docs[i].dirty() {
                             self.remove_doc(i);

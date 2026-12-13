@@ -460,7 +460,7 @@ impl Backend {
                     done += chunk.len() as u64;
                     progress(done, total);
                 }
-                Ok(())
+                file.close().map_err(|e| e.to_string())
             }
             Backend::Ftp(ftp) => {
                 let mut reader = Counting {
@@ -490,9 +490,13 @@ impl Backend {
             return Err(first);
         }
         let mut current = String::new();
+        let mut created = false;
         for part in dir.split('/').filter(|p| !p.is_empty()) {
             current = format!("{current}/{part}");
-            let _ = self.mkdir(&current);
+            created = self.mkdir(&current).is_ok();
+        }
+        if !created {
+            return Err(first);
         }
         self.write(path, data, progress)
     }

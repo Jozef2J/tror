@@ -601,12 +601,18 @@ impl TrorApp {
     }
 
     pub(super) fn conflict_modal(&mut self, ctx: &egui::Context) {
-        let Some(conflict) = &self.conflict else {
-            return;
-        };
-        let Some(index) = self.docs.iter().position(|d| d.id == conflict.doc) else {
-            self.conflict = None;
-            return;
+        let (conflict, index) = loop {
+            let Some(conflict) = self.conflicts.front() else {
+                return;
+            };
+            if let Some(index) = self.docs.iter().position(|d| {
+                d.id == conflict.doc && d.remote.as_ref().is_some_and(|(profile, path)| {
+                    *profile == conflict.profile && *path == conflict.path
+                })
+            }) {
+                break (conflict, index);
+            }
+            self.conflicts.pop_front();
         };
         let now = ctx.input(|i| i.time);
         let pal = self.palette();
@@ -618,9 +624,13 @@ impl TrorApp {
             ));
             ui.add_space(4.0);
             ui.label(
-                RichText::new(tr!("При перезаписи версия с сервера сохранится в резервные копии."))
-                    .small()
-                    .color(pal.subtext),
+                if !crate::remote::backups_enabled() {
+                    RichText::new(tr!("Резервные копии отключены. При перезаписи текущая версия на сервере будет потеряна."))
+                        .small().color(pal.warn)
+                } else {
+                    RichText::new(tr!("При перезаписи версия с сервера сохранится в резервные копии."))
+                        .small().color(pal.subtext)
+                },
             );
             ui.add_space(10.0);
             ui.horizontal(|ui| {
@@ -641,7 +651,7 @@ impl TrorApp {
         let Some(choice) = choice else {
             return;
         };
-        let Some(conflict) = self.conflict.take() else {
+        let Some(conflict) = self.conflicts.pop_front() else {
             return;
         };
         match choice {
