@@ -155,6 +155,23 @@ impl DbPanel {
         action
     }
 
+    pub(super) fn enter_profile(&mut self, profile: &DbProfile) {
+        self.profile = profile.name.clone();
+        self.database = profile.database.clone();
+        self.production = profile.production;
+        self.read_only = profile.read_only;
+        self.session_key = access::scope(profile);
+        if !self.read_only
+            && let Some((texts, index)) = self.drafts.remove(&self.session_key)
+        {
+            for sql in texts {
+                self.new_query_tab();
+                self.sql = sql;
+            }
+            self.switch_tab(index);
+        }
+    }
+
     pub(super) fn save_drafts(&mut self) {
         if self.read_only || self.session_key.is_empty() {
             return;

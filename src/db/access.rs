@@ -37,23 +37,6 @@ pub(super) fn scope(profile: &DbProfile) -> String {
 }
 
 impl DbPanel {
-    pub(super) fn enter_profile(&mut self, profile: &DbProfile) {
-        self.profile = profile.name.clone();
-        self.database = profile.database.clone();
-        self.production = profile.production;
-        self.read_only = profile.read_only;
-        self.session_key = scope(profile);
-        if !self.read_only
-            && let Some((texts, index)) = self.drafts.remove(&self.session_key)
-        {
-            for sql in texts {
-                self.new_query_tab();
-                self.sql = sql;
-            }
-            self.switch_tab(index);
-        }
-    }
-
     pub(super) fn production_label(&self) -> Option<String> {
         if !self.production {
             return None;
