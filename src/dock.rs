@@ -1101,7 +1101,7 @@ mod tests {
                     ..Default::default()
                 };
                 input.viewports.get_mut(&egui::ViewportId::ROOT).unwrap().native_pixels_per_point = Some(ppi);
-                let _ = ctx.run_ui(input, |ui| {
+                let mut output = ctx.run_ui(input, |ui| {
                     probe.0.lock().unwrap().clear();
                     prepare_sizes(&mut dock, &mut sizes, ui.available_rect_before_wrap(), ppi);
                     egui_stack::DockArea::new(&mut dock)
@@ -1112,6 +1112,7 @@ mod tests {
                         .show_inside(ui, &mut Viewer);
                     finish_sizes(&mut dock, &mut sizes);
                 });
+                output.textures_delta.clear();
                 let widths = [Pane::Hosts, Pane::Db].map(|pane| (width(&dock, pane) * ppi).round() as i32);
                 assert_eq!(widths, *fixed.get_or_insert(widths), "{ppi}, {step}");
                 let tree = dock.main_surface();
