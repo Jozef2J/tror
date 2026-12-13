@@ -175,7 +175,7 @@ impl Session {
                 ui.set_width(ui.available_width());
                 let mut doc = docs.get_mut(active);
                 if let Some(d) = doc.as_deref_mut()
-                    && d.remote.is_some()
+                    && d.is_remote()
                 {
                     self.server.show(ui, pal, d, panels, actions);
                 } else {

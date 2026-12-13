@@ -84,6 +84,11 @@ impl Document {
         self.remote.is_some()
     }
 
+    pub fn can_encode(&self, text: &str) -> bool {
+        matches!(self.encoding.name(), "UTF-8" | "UTF-16LE" | "UTF-16BE")
+            || !self.encoding.encode(text).2
+    }
+
     pub fn is_new(&self) -> bool {
         self.path.is_none() && self.remote.is_none()
     }

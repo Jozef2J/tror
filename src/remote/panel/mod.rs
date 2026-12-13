@@ -423,6 +423,10 @@ impl RemotePanel {
         self.conn.as_ref().filter(|_| self.connected).map(|conn| &conn.journal_host)
     }
 
+    pub fn backup_host(&self, name: &str) -> Option<remote::JournalHost> {
+        self.store.find::<Profile>(name).map(remote::JournalHost::from)
+    }
+
     pub fn connected_profile(&self) -> Option<&str> {
         self.connected
             .then(|| self.conn.as_ref().map(|c| c.profile.as_str()))

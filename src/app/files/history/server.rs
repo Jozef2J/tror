@@ -1,5 +1,5 @@
 use super::*;
-use crate::remote::{Backup, HISTORY_LIMIT, JournalHost, Profile};
+use crate::remote::{Backup, HISTORY_LIMIT, JournalHost};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 enum Loaded {
@@ -80,7 +80,7 @@ impl ServerHistory {
         ui.add(egui::Label::new(RichText::new(&source).size(12.0).color(pal.subtext)).truncate()).on_hover_text(source);
         ui.separator();
         let host = panels.iter().filter_map(RemotePanel::journal_host).find(|h| h.name == *profile).cloned()
-            .or_else(|| panels.iter().find_map(|p| p.store.find::<Profile>(profile)).map(JournalHost::from));
+            .or_else(|| panels.iter().find_map(|p| p.backup_host(profile)));
         let Some(host) = host else {
             *self = Self::default();
             caption(ui, pal, tr!("Профиль сервера не найден."));
@@ -134,7 +134,7 @@ impl ServerHistory {
         let current = doc.text();
         changes(ui, pal, &current, text);
         ui.add_space(6.0);
-        let supported = matches!(doc.encoding.name(), "UTF-8" | "UTF-16LE" | "UTF-16BE") || !doc.encoding.encode(text).2;
+        let supported = doc.can_encode(text);
         if !supported {
             ui.colored_label(pal.warn, tr!("В этой кодировке часть символов потеряется. Сначала смените кодировку файла."));
         }
