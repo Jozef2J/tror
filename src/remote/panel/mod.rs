@@ -136,6 +136,10 @@ struct Batch {
     total: u64,
     bytes: u64,
     sizes: HashMap<String, u64>,
+    upload_times: HashMap<String, u64>,
+    cleanup: Option<Box<remote::sync::Dialog>>,
+    cleaning: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    cleanup_failed: bool,
     failed: HashSet<String>,
     walking: usize,
     cancelled: bool,
@@ -143,6 +147,12 @@ struct Batch {
     finished: Option<std::time::Duration>,
     open: bool,
     drag: bool,
+}
+
+impl Drop for Batch {
+    fn drop(&mut self) {
+        self.stop_cleanup();
+    }
 }
 
 impl Batch {
@@ -158,6 +168,10 @@ impl Batch {
             total: 0,
             bytes: 0,
             sizes: HashMap::new(),
+            upload_times: HashMap::new(),
+            cleanup: None,
+            cleaning: None,
+            cleanup_failed: false,
             failed: HashSet::new(),
             walking: 0,
             cancelled: false,
@@ -172,6 +186,13 @@ impl Batch {
         self.files += 1;
         self.total += size;
         self.sizes.insert(path, size);
+    }
+
+    fn stop_cleanup(&mut self) {
+        self.cleanup = None;
+        if let Some(flag) = &self.cleaning {
+            flag.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
     }
 
     fn noun(&self) -> &'static str {
@@ -711,11 +732,10 @@ impl RemotePanel {
             self.pump();
             return;
         }
-        let touch = matches!(self.running.as_ref().map(|t| &t.cmd), Some(Cmd::Touch { .. }));
         if self
             .running
             .as_ref()
-            .is_some_and(|t| t.path() == path || (touch && remote::parent(t.path()) == path))
+            .is_some_and(|t| t.path() == path)
             && let Some(mut transfer) = self.running.take()
             && let Some(error) = error
         {
@@ -779,7 +799,19 @@ impl RemotePanel {
         }
     }
 
+    fn stop_sync(&mut self) {
+        self.sync = None;
+        if let Some(batch) = &mut self.batch
+            && (batch.cleanup.is_some() || batch.cleaning.is_some())
+        {
+            batch.stop_cleanup();
+            batch.cleaning = None;
+            batch.lost = true;
+        }
+    }
+
     fn disconnect(&mut self) {
+        self.stop_sync();
         self.conn = None;
         self.lanes.clear();
         self.lanes_refused = false;
@@ -799,13 +831,14 @@ impl RemotePanel {
         self.progress = None;
         self.relay.clear();
         self.walks.clear();
-        self.sync = None;
+        self.sync_times.clear();
+        self.save_to.clear();
         self.host_key = None;
         self.attrs = None;
     }
 
     fn connect(&mut self, ctx: &egui::Context) {
-        self.sync = None;
+        self.stop_sync();
         let Some((profile, known)) = self.selected_profile() else {
             return;
         };
@@ -1334,7 +1367,13 @@ impl RemotePanel {
                     {
                         batch.done += 1;
                         batch.bytes += size;
-                        if !batch.sizes.keys().any(|p| remote::parent(p) == dir) {
+                        let refresh = !batch.sizes.keys().any(|p| remote::parent(p) == dir);
+                        if !batch.cancelled && !self.no_times
+                            && let Some(mtime) = batch.upload_times.remove(&path)
+                        {
+                            self.send(Cmd::Touch { path, mtime }, String::new());
+                        }
+                        if refresh {
                             self.refresh_dir(&dir);
                         }
                         continue;
@@ -1348,6 +1387,30 @@ impl RemotePanel {
                     self.refresh_dir(&dir);
                 }
                 Event::Progress { done, total } => self.progress = Some((done, total)),
+                Event::Touched(path) => {
+                    self.finished();
+                    self.settle(&path, None);
+                    self.refresh_dir(&remote::parent(&path));
+                }
+                Event::SyncCleaned { root, removed, error } => {
+                    self.finished();
+                    if let Some(batch) = &mut self.batch {
+                        batch.cleaning = None;
+                        batch.cleanup_failed = error.is_some();
+                    }
+                    if removed > 0 {
+                        out.push(PanelEvent::LocalChanged);
+                        self.refresh_dir(&root);
+                    }
+                    let failed = error.is_some();
+                    let text = if let Some(e) = error {
+                        tf!("Синхронизация прервана. Удалено файлов: {removed}. {e}", "Sync stopped. Files deleted: {removed}. {e}")
+                    } else {
+                        tf!("Синхронизация завершена. Удалено файлов: {removed}", "Sync finished. Files deleted: {removed}")
+                    };
+                    self.push_log(text.clone(), failed);
+                    out.push(PanelEvent::Toast(text));
+                }
                 Event::NoTimes(path) => {
                     self.finished();
                     self.settle(&path, None);
@@ -1466,7 +1529,6 @@ impl RemotePanel {
                 }
                 Event::Changed(dir) => {
                     self.finished();
-                    self.settle(&dir, None);
                     if dir != self.cwd && self.batch.as_ref().is_none_or(|b| b.finished.is_some()) {
                         self.push_log(tf!("Изменён каталог {dir}", "Folder changed {dir}"), false);
                     }
@@ -1494,6 +1556,12 @@ impl RemotePanel {
                     out.push(PanelEvent::Toast(tf!("Ошибка сервера: {e}", "Server error: {e}")));
                 }
                 Event::Failed { path, error } => {
+                    if let Some(batch) = &mut self.batch
+                        && batch.cleanup.take().is_some()
+                    {
+                        batch.cleanup_failed = true;
+                        self.push_log(tr!("Удаление пропущено. Повторите сравнение папок.").to_owned(), true);
+                    }
                     self.new_files.remove(&path);
                     self.finished();
                     self.push_log(tf!("Не удалось: {path}: {error}", "Failed: {path}: {error}"), true);
@@ -1650,6 +1718,64 @@ impl RemotePanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancelled_mirror_keeps_local_extras_until_downloads_finish() {
+        let root = std::env::temp_dir().join(format!("tror-cancel-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let extra = root.join("old.txt");
+        std::fs::write(&extra, b"preserve").unwrap();
+        let mut dialog = remote::sync::Dialog::new("/site".into(), root.clone(), String::new(), false);
+        dialog.mode = remote::sync::Mode::Down;
+        dialog.remove = true;
+        dialog.local.insert("old.txt".into(), (8, None));
+        dialog.remote.insert("new.txt".into(), (4, None));
+        let mut panel = RemotePanel::new(9);
+        panel.connected = true;
+        panel.paused = true;
+        panel.apply_sync(dialog);
+        let before_cancel = extra.exists();
+        panel.cancel_batch();
+        panel.batch_tick();
+        let after_cancel = std::fs::read(&extra);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(before_cancel);
+        assert_eq!(after_cancel.unwrap(), b"preserve");
+        assert!(panel.transfers.is_empty());
+    }
+
+    #[test]
+    fn missing_upload_source_cancels_pending_server_deletions() {
+        let mut panel = RemotePanel::new(9);
+        let mut dialog = remote::sync::Dialog::new("/site".into(), std::env::temp_dir(), String::new(), false);
+        dialog.mode = remote::sync::Mode::Up;
+        dialog.remove = true;
+        dialog.local.insert(format!("tror-not-here-{}", std::process::id()), (3, None));
+        dialog.remote.insert("old.txt".into(), (4, None));
+        panel.connected = true;
+        panel.apply_sync(dialog);
+        panel.batch_tick();
+        let batch = panel.batch.as_ref().unwrap();
+        assert_eq!(batch.failed.len(), 1);
+        assert!(batch.finished.is_some() && batch.cleanup.is_none() && batch.cleaning.is_none());
+        assert_eq!(panel.pending, 0);
+    }
+
+    #[test]
+    fn mirror_without_transfers_is_still_cancelled_on_disconnect() {
+        let mut panel = RemotePanel::new(9);
+        let mut dialog = remote::sync::Dialog::new("/site".into(), PathBuf::new(), String::new(), false);
+        dialog.mode = remote::sync::Mode::Up;
+        dialog.remove = true;
+        dialog.remote.insert("old.txt".into(), (4, None));
+        panel.connected = true;
+        panel.apply_sync(dialog);
+        assert!(panel.batch.as_ref().unwrap().cleanup.is_some());
+        panel.disconnect();
+        panel.batch_tick();
+        let batch = panel.batch.as_ref().unwrap();
+        assert!(batch.lost && batch.finished.is_some() && batch.cleanup.is_none());
+    }
 
     #[test]
     fn disconnect_discards_pending_sync() {

@@ -209,7 +209,14 @@ impl RemotePanel {
     pub(super) fn apply_sync(&mut self, dialog: crate::remote::sync::Dialog) {
         let plan = dialog.plan();
         let count = plan.up.len() + plan.down.len();
-        if count > 0 {
+        let prune = !plan.remove_local.is_empty() || !plan.remove_remote.is_empty();
+        if self.batch.as_ref().is_some_and(|b| b.finished.is_none() && (prune || b.cleanup.is_some() || b.cleaning.is_some())) {
+            let message = tr!("Дождитесь завершения текущей передачи и повторите сравнение.").to_owned();
+            self.push_log(message.clone(), true);
+            self.notice = Some(message);
+            return;
+        }
+        if count > 0 || prune {
             self.push_log(
                 tf!(
                     "Синхронизация начата: {} ↔ {}, файлов: {count}",
@@ -228,35 +235,18 @@ impl RemotePanel {
                 batch.add(remote::join(&dialog.remote_root, &step.relative), step.size);
             }
         }
-        for relative in &plan.remove_local {
-            if let Some(local) = crate::remote::sync::local_path(&dialog.local_root, relative)
-                && let Err(e) = std::fs::remove_file(&local)
-            {
-                self.push_log(tf!("Не удалось удалить {relative}: {e}", "Could not delete {relative}: {e}"), true);
-            }
-        }
-        for relative in &plan.remove_remote {
-            let path = remote::join(&dialog.remote_root, relative);
-            self.send(Cmd::Delete { path, dir: false }, tf!("Удаление {relative}…", "Deleting {relative}…"));
-        }
-        if !plan.remove_local.is_empty() || !plan.remove_remote.is_empty() {
-            self.push_log(
-                tf!(
-                    "Синхронизация: запланировано удалений на компьютере {}, на сервере {}",
-                    "Sync: planned deletions on the computer {}, on the server {}",
-                    plan.remove_local.len(),
-                    plan.remove_remote.len()
-                ),
-                false,
-            );
-        }
         for step in &plan.down {
             let Some(local) = crate::remote::sync::local_path(&dialog.local_root, &step.relative) else {
+                self.batch().failed.insert(remote::join(&dialog.remote_root, &step.relative));
                 self.push_log(tf!("Пропущено небезопасное имя: {}", "Skipped an unsafe name: {}", step.relative), true);
                 continue;
             };
-            if let Some(dir) = local.parent() {
-                let _ = std::fs::create_dir_all(dir);
+            if let Some(dir) = local.parent()
+                && let Err(e) = std::fs::create_dir_all(dir)
+            {
+                self.batch().failed.insert(remote::join(&dialog.remote_root, &step.relative));
+                self.push_log(tf!("Не удалось создать {}: {e}", "Could not create {}: {e}", dir.display()), true);
+                continue;
             }
             let path = remote::join(&dialog.remote_root, &step.relative);
             if let Some(mtime) = step.mtime {
@@ -267,6 +257,7 @@ impl RemotePanel {
         }
         for step in &plan.up {
             let Some(local) = crate::remote::sync::local_path(&dialog.local_root, &step.relative) else {
+                self.batch().failed.insert(remote::join(&dialog.remote_root, &step.relative));
                 continue;
             };
             match std::fs::read(&local) {
@@ -284,13 +275,18 @@ impl RemotePanel {
                     if let Some(mtime) = step.mtime
                         && !self.no_times
                     {
-                        self.send(Cmd::Touch { path, mtime }, String::new());
+                        self.batch().upload_times.insert(path, mtime);
                     }
                 }
                 Err(e) => {
+                    self.batch().failed.insert(remote::join(&dialog.remote_root, &step.relative));
                     self.push_log(tf!("Не удалось прочитать {}: {e}", "Could not read {}: {e}", step.relative), true)
                 }
             }
+        }
+
+        if prune {
+            self.batch().cleanup = Some(Box::new(dialog));
         }
     }
 }

@@ -297,6 +297,102 @@ impl Dialog {
         })
     }
 
+    fn matches_transfers(&self, fresh: &Self, plan: &Plan) -> bool {
+        let (source, target, current_source, current_target, copies) = match self.mode {
+            Mode::Up => (&self.local, &self.remote, &fresh.local, &fresh.remote, &plan.up),
+            Mode::Down => (&self.remote, &self.local, &fresh.remote, &fresh.local, &plan.down),
+            Mode::Both => return false,
+        };
+        if !self.remove || source != current_source {
+            return false;
+        }
+        let mut expected = target.clone();
+        for step in copies {
+            let Some(&(size, time)) = current_target.get(&step.relative) else {
+                return false;
+            };
+            if size != step.size {
+                return false;
+            }
+            expected.insert(step.relative.clone(), (size, time));
+        }
+        expected == *current_target
+    }
+
+    pub(super) fn clean(
+        &self,
+        backend: &mut super::Backend,
+        profile: &super::Profile,
+        cancelled: &std::sync::atomic::AtomicBool,
+        progress: &dyn Fn(u64, u64),
+        removed: &mut usize,
+    ) -> Result<(), String> {
+        use std::sync::atomic::Ordering;
+        let active = || {
+            if cancelled.load(Ordering::Relaxed) {
+                Err(tr!("Отменено").to_owned())
+            } else {
+                Ok(())
+            }
+        };
+        let rescan = |dialog: &Self, backend: &mut super::Backend, verify| {
+            dialog.scan(verify, profile.tune.hide_dotfiles, |dir| {
+                active()?;
+                progress(0, 1);
+                backend.list_entries(dir, true)
+            })
+        };
+        active()?;
+        let plan = self.plan();
+        let fresh = rescan(self, backend, false)?;
+        if !self.matches_transfers(&fresh, &plan) {
+            return Err(tr!("Папки изменились. Повторите сравнение перед удалением.").to_owned());
+        }
+        let local = |name: &str| {
+            local_path(&self.local_root, name).ok_or_else(|| tr!("небезопасное имя файла").to_owned())
+        };
+        for step in plan.up.iter().chain(&plan.down) {
+            active()?;
+            let path = super::join(&self.remote_root, &step.relative);
+            let server = backend.download(&path, progress)?;
+            let data = std::fs::read(local(&step.relative)?).map_err(|e| format!("{path}: {e}"))?;
+            if data != server || data.len() as u64 != step.size {
+                return Err(tf!("Переданный файл не совпадает с исходным: {path}", "Transferred file differs from source: {path}"));
+            }
+        }
+        let on_server = self.mode == Mode::Up;
+        let names = if on_server { &plan.remove_remote } else { &plan.remove_local };
+        if super::BACKUPS.load(Ordering::Relaxed) > 0 {
+            for name in names {
+                active()?;
+                let path = super::join(&self.remote_root, name);
+                let (data, original, key) = if on_server {
+                    (backend.download(&path, progress)?, self.remote.get(name), path)
+                } else {
+                    let bytes = std::fs::read(local(name)?).map_err(|e| format!("{name}: {e}"))?;
+                    (bytes, self.local.get(name), format!("sync-local/{}", path.trim_start_matches('/')))
+                };
+                if original.is_none_or(|(size, _)| *size != data.len() as u64) {
+                    return Err(tf!("Файл изменился: {name}", "File changed: {name}"));
+                }
+                super::backup(&profile.name, &key, &data)
+                    .map_err(|e| tf!("Не удалось сохранить копию {name}: {e}", "Could not back up {name}: {e}"))?;
+            }
+        }
+        rescan(&fresh, backend, true)?;
+        for name in names {
+            active()?;
+            if on_server {
+                backend.delete(&super::join(&self.remote_root, name), false).map_err(|e| format!("{name}: {e}"))?;
+            } else {
+                std::fs::remove_file(local(name)?).map_err(|e| format!("{name}: {e}"))?;
+            }
+            *removed += 1;
+            progress(*removed as u64, names.len() as u64);
+        }
+        Ok(())
+    }
+
     pub fn plan(&self) -> Plan {
         let remove = self.remove && self.mode != Mode::Both;
         let filter = Filter::parse(&self.include, &self.exclude);
@@ -336,6 +432,40 @@ mod tests {
         list.iter()
             .map(|(name, size, time)| ((*name).to_owned(), (*size, Some(*time))))
             .collect()
+    }
+
+    #[test]
+    fn mirror_cleanup_requires_exactly_the_planned_transfers() {
+        for mode in [Mode::Up, Mode::Down] {
+            let mut preview = Dialog::new("/site".into(), PathBuf::new(), String::new(), false);
+            preview.mode = mode;
+            preview.remove = true;
+            let snapshot = |source, target| {
+                let mut dialog = preview.clone();
+                (dialog.local, dialog.remote) = if mode == Mode::Up {
+                    (source, target)
+                } else {
+                    (target, source)
+                };
+                dialog
+            };
+            let source = files(&[("new", 5, 10)]);
+            let before = snapshot(source.clone(), files(&[("old", 4, 10)]));
+            let plan = before.plan();
+            let matches = |fresh| before.matches_transfers(&fresh, &plan);
+            assert!(!matches(before.clone()));
+            let after = files(&[("new", 5, 20), ("old", 4, 10)]);
+            assert!(matches(snapshot(source.clone(), after.clone())));
+            assert!(!matches(snapshot(files(&[("new", 5, 11)]), after)));
+            for target in [
+                files(&[("new", 3, 20), ("old", 4, 10)]),
+                files(&[("new", 5, 20), ("old", 4, 11)]),
+                files(&[("new", 5, 20), ("old", 4, 10), ("extra", 1, 1)]),
+                files(&[("new", 5, 20)]),
+            ] {
+                assert!(!matches(snapshot(source.clone(), target)));
+            }
+        }
     }
 
     #[test]
