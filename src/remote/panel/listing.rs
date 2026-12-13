@@ -117,6 +117,7 @@ impl RemotePanel {
         let mut fetch: Option<(Vec<(String, bool)>, PathBuf)> = None;
         let mut fetch_as: Option<(String, PathBuf)> = None;
         let mut moves: Vec<(String, String)> = Vec::new();
+        let mut sync = None;
         let mut walk: Vec<String> = Vec::new();
         let mut toggle: Option<String> = None;
         let mut attrs: Option<Vec<(String, bool)>> = None;
@@ -452,8 +453,7 @@ impl RemotePanel {
                                     .map(PathBuf::from)
                                     .or_else(|| crate::system::picker::files().pick_folder())
                             {
-                                self.walks.insert(dirs[0].clone(), Walk::Sync(folder));
-                                walk.push(dirs[0].clone());
+                                sync = Some((dirs[0].clone(), folder));
                             }
                             if !dirs.is_empty() && ui.button(tr!("Размер папки")).clicked() {
                                 for dir in &dirs {
@@ -640,6 +640,9 @@ impl RemotePanel {
         }
         if !moves.is_empty() {
             self.prompt = Some(Prompt::Move(moves));
+        }
+        if let Some((remote, folder)) = sync {
+            self.start_sync(remote, folder);
         }
         for path in walk {
             let name = remote::file_name(&path).to_owned();

@@ -194,11 +194,12 @@ impl TrorApp {
                     }
                 }
                 PanelEvent::Uploaded { doc, path, change } => {
+                    let saved = change.as_ref().map(|change| change.after);
                     if let Some(change) = change {
                         self.journal.uploaded(*change, &path, doc.0);
                     }
                     if let Some(i) = self.docs.iter().position(|d| d.id == doc.0) {
-                        self.docs[i].finish_upload(doc.1);
+                        self.docs[i].finish_upload(doc.1, saved);
                         if self.close_after_upload.remove(&doc.0) == Some(doc.1) && !self.docs[i].dirty() {
                             self.remove_doc(i);
                         }

@@ -67,7 +67,6 @@ pub enum PanelEvent {
 
 enum Walk {
     Size,
-    Sync(PathBuf),
     Download(PathBuf),
     Relay(u8, String),
 }
@@ -800,11 +799,13 @@ impl RemotePanel {
         self.progress = None;
         self.relay.clear();
         self.walks.clear();
+        self.sync = None;
         self.host_key = None;
         self.attrs = None;
     }
 
     fn connect(&mut self, ctx: &egui::Context) {
+        self.sync = None;
         let Some((profile, known)) = self.selected_profile() else {
             return;
         };
@@ -1358,7 +1359,17 @@ impl RemotePanel {
                         );
                     }
                 }
-                Event::Walked { root, files, times } => {
+                Event::Scanned { dialog, verified } => {
+                    self.finished();
+                    if self.connected && !dead {
+                        if verified {
+                            self.apply_sync(*dialog);
+                        } else {
+                            self.sync = Some(*dialog);
+                        }
+                    }
+                }
+                Event::Walked { root, files } => {
                     self.finished();
                     let name = remote::file_name(&root).to_owned();
                     let base = remote::parent(&root);
@@ -1370,28 +1381,6 @@ impl RemotePanel {
                     };
                     match self.walks.remove(&root) {
                         None => {}
-                        Some(Walk::Sync(folder)) => {
-                            let prefix = format!("{}/", root.trim_end_matches('/'));
-                            let remote = files
-                                .iter()
-                                .zip(&times)
-                                .filter_map(|((path, size), time)| {
-                                    Some((path.strip_prefix(&prefix)?.to_owned(), (*size, *time)))
-                                })
-                                .collect();
-                            self.sync = Some(crate::remote::sync::Dialog {
-                                local: crate::remote::sync::local_files(&folder),
-                                remote,
-                                remote_root: root.clone(),
-                                local_root: folder,
-                                mode: crate::remote::sync::Mode::Both,
-                                by_time: !self.no_times,
-                                remove: false,
-                                include: String::new(),
-                                exclude: self.deploy_exclude(),
-                                no_times: self.no_times,
-                            });
-                        }
                         Some(Walk::Size) => {
                             let bytes: u64 = files.iter().map(|(_, size)| size).sum();
                             let text = tf!("Папка {name}: файлов {}, {}", "Folder {name}: files {}, {}",
@@ -1661,6 +1650,14 @@ impl RemotePanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn disconnect_discards_pending_sync() {
+        let mut panel = RemotePanel::new(9);
+        panel.sync = Some(remote::sync::Dialog::new("/site".into(), PathBuf::new(), String::new(), false));
+        panel.disconnect();
+        assert!(panel.sync.is_none());
+    }
 
     fn wait(panel: &mut RemotePanel, mut done: impl FnMut(&RemotePanel) -> bool) {
         let start = std::time::Instant::now();

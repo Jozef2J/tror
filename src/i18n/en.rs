@@ -1010,6 +1010,7 @@ pub const EN: &[(&str, &str)] = &[
     ("Сетка 2×2", "2×2 grid"),
     ("Синий", "Blue"),
     ("Синхронизация папки", "Folder sync"),
+    ("Сравнение папок…", "Comparing folders…"),
     ("Синхронизировать с папкой на компьютере…", "Sync with a folder on the computer…"),
     ("Сирень", "Lilac"),
     ("Скачать в папку…", "Download to folder…"),

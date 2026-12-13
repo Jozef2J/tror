@@ -69,13 +69,7 @@ impl RemotePanel {
         } else {
             remote::join(&remote, &relative)
         };
-        let name = remote::file_name(&remote).to_owned();
-        self.walks
-            .insert(remote.clone(), Walk::Sync(folder.to_path_buf()));
-        self.send(
-            Cmd::Walk(remote),
-            tf!("Чтение папки {name}…", "Reading folder {name}…"),
-        );
+        self.start_sync(remote, folder.to_path_buf());
         true
     }
 
