@@ -1,12 +1,6 @@
 use super::*;
 
 impl RemotePanel {
-    pub(super) fn start_sync(&mut self, remote: String, folder: PathBuf) {
-        self.sync = None;
-        let dialog = crate::remote::sync::Dialog::new(remote, folder, self.deploy_exclude(), self.no_times);
-        self.send(Cmd::Sync { dialog: Box::new(dialog), verify: false }, tr!("Сравнение папок…"));
-    }
-
     pub(super) fn sync_dialog(&mut self, ctx: &egui::Context, pal: &Palette) {
         use crate::remote::sync::Mode;
         let Some(dialog) = &mut self.sync else {
