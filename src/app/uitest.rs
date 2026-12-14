@@ -844,3 +844,173 @@ fn ui_database_prod_requires_confirmation_before_running_sql() {
         .click();
     wait(&mut h, "вставка записи", |_| count() == 1);
 }
+
+#[test]
+#[ignore]
+fn ui_database_editor_runs_current_selection_or_whole_script() {
+    let path = sandbox("db-editor").join("shop.db");
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("CREATE TABLE goods(id INTEGER PRIMARY KEY, price INTEGER)")
+        .unwrap();
+    let total = || {
+        db.query_row("SELECT COALESCE(SUM(price),0) FROM goods", [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .unwrap()
+    };
+    let mut h = app();
+    let state = h.state_mut();
+    let mut store = crate::remote::Store::load(stored(state));
+    store
+        .replace(vec![crate::db::DbProfile {
+            name: "shop".into(),
+            kind: crate::db::DbKind::Sqlite,
+            file: path.to_string_lossy().into_owned(),
+            ..Default::default()
+        }])
+        .unwrap();
+    let floats = state.settings.floats.clone();
+    dock::show(&mut state.dock, Pane::Db, &floats);
+    h.run_steps(3);
+    h.get_by_label("Подключить «shop»").click();
+    wait(&mut h, "список таблиц", |h| {
+        h.query_by_label("goods").is_some()
+    });
+    let replace = |h: &mut Harness<'_, TrorApp>, sql: &str| {
+        h.get_by_role(egui::accesskit::Role::MultilineTextInput)
+            .click();
+        h.run_steps(2);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.event(egui::Event::Text(sql.into()));
+        h.run_steps(2);
+    };
+    replace(
+        &mut h,
+        "INSERT INTO goods(price) VALUES(1);\nINSERT INTO goods(price) VALUES(10);",
+    );
+    h.get_by_label("Текущий запрос").click();
+    wait(&mut h, "запрос под курсором", |_| {
+        total() == 10
+    });
+    h.run_steps(3);
+    h.get_by_role(egui::accesskit::Role::MultilineTextInput)
+        .click();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Enter);
+    wait(&mut h, "весь скрипт", |_| total() == 21);
+    h.run_steps(3);
+    replace(
+        &mut h,
+        "INSERT INTO goods(price) VALUES(100);\nINSERT INTO goods(price) VALUES(2);",
+    );
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Home);
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Enter);
+    wait(&mut h, "выделение", |_| total() == 23);
+    h.run_steps(3);
+    replace(&mut h, "insert into goods(price) values(:price)");
+    h.get_by_label("Формат").click();
+    h.run_steps(2);
+    assert!(
+        h.get_by_role(egui::accesskit::Role::MultilineTextInput)
+            .value()
+            .unwrap()
+            .starts_with("INSERT")
+    );
+    h.get_by_label("Выполнить").click();
+    h.run_steps(3);
+    h.get_by_label("Параметры запроса");
+    h.get_by_label(":price");
+    h.get_by_label("Отмена").click();
+    h.run_steps(3);
+    assert_eq!(total(), 23);
+    replace(&mut h, "SELECT * FROM goods ORDER BY pr");
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Space);
+    wait(&mut h, "имя столбца", |h| {
+        h.query_by_label("price").is_some()
+    });
+    h.get_by_label("price").click();
+    h.run_steps(2);
+    assert!(
+        h.get_by_role(egui::accesskit::Role::MultilineTextInput)
+            .value()
+            .unwrap()
+            .ends_with("price")
+    );
+}
+
+#[test]
+#[ignore]
+fn ui_database_editor_stops_and_resumes() {
+    let path = sandbox("db-cancel").join("shop.db");
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("CREATE TABLE goods(id INTEGER PRIMARY KEY)")
+        .unwrap();
+    let mut h = app();
+    let state = h.state_mut();
+    let mut store = crate::remote::Store::load(stored(state));
+    store
+        .replace(vec![crate::db::DbProfile {
+            name: "shop".into(),
+            kind: crate::db::DbKind::Sqlite,
+            file: path.to_string_lossy().into_owned(),
+            ..Default::default()
+        }])
+        .unwrap();
+    let floats = state.settings.floats.clone();
+    dock::show(&mut state.dock, Pane::Db, &floats);
+    h.run_steps(3);
+    h.get_by_label("Подключить «shop»").click();
+    wait(&mut h, "список таблиц", |h| {
+        h.query_by_label("goods").is_some()
+    });
+    h.get_by_role(egui::accesskit::Role::MultilineTextInput)
+        .click();
+    h.run_steps(2);
+    h.event(egui::Event::Text("WITH RECURSIVE seq(n) AS (SELECT 0 UNION ALL SELECT n+1 FROM seq WHERE n<100000000) SELECT sum(n) FROM seq".into()));
+    h.run_steps(2);
+    h.get_by_label("Выполнить").click();
+    wait(&mut h, "запуск", |h| {
+        h.query_by_label("Остановить").is_some()
+    });
+    h.get_by_label("Остановить").click();
+    wait(&mut h, "остановка", |h| {
+        h.query_by_label("Выполнить").is_some()
+    });
+    h.get_by_role(egui::accesskit::Role::MultilineTextInput)
+        .click();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.event(egui::Event::Text("INSERT INTO goods VALUES (:id)".into()));
+    h.run_steps(2);
+    h.get_by_label("Выполнить").click();
+    h.run_steps(3);
+    let row = h.get_by_label(":id").rect().center();
+    h.get_all_by_role(egui::accesskit::Role::TextInput)
+        .min_by(|a, b| {
+            a.rect()
+                .center()
+                .distance(row)
+                .total_cmp(&b.rect().center().distance(row))
+        })
+        .unwrap()
+        .click();
+    h.run_steps(2);
+    h.event(egui::Event::Text("42".into()));
+    h.run_steps(2);
+    let cancel = h.get_by_label("Отмена").rect().center();
+    h.get_all_by_label("Выполнить")
+        .min_by(|a, b| {
+            a.rect()
+                .center()
+                .distance(cancel)
+                .total_cmp(&b.rect().center().distance(cancel))
+        })
+        .unwrap()
+        .click();
+    wait(&mut h, "вставка значения", |_| {
+        db.query_row("SELECT id FROM goods", [], |r| r.get::<_, i64>(0))
+            .ok()
+            == Some(42)
+    });
+}
