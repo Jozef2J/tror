@@ -7,6 +7,36 @@ use eframe::egui::{
     text::{CCursor, CCursorRange},
 };
 
+impl Hints {
+    fn column_request(&self) -> Option<Cmd> {
+        self.table.clone().map(Cmd::Columns)
+    }
+
+    fn show(&self, ui: &mut Ui, pal: &Palette) -> Option<&str> {
+        let mut chosen = None;
+        egui::ScrollArea::horizontal()
+            .id_salt("sql_hints")
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Ctrl+Space").small().color(pal.faint));
+                    if self.items.is_empty() {
+                        ui.label(if self.table.is_some() {
+                            tr!("Загрузка…")
+                        } else {
+                            tr!("Ничего не найдено")
+                        });
+                    }
+                    for item in self.items.iter().take(16) {
+                        if ui.add(widgets::secondary(item, pal)).clicked() {
+                            chosen = Some(item.as_str());
+                        }
+                    }
+                });
+            });
+        chosen
+    }
+}
+
 impl DbPanel {
     fn history_menu(&mut self, ui: &mut Ui, pal: &Palette, font: &FontId) {
         let history = self.history.get_or_insert_with(|| {
@@ -61,37 +91,17 @@ impl DbPanel {
             .and_then(|s| s.tables.as_deref())
             .unwrap_or_default();
         self.hints = Hints::new(self.kind, &self.sql, at, &self.current, tables);
-        if let Some(source) = self.hints.as_ref().and_then(|h| h.table.clone()) {
-            self.send(Cmd::Columns(source));
+        if let Some(request) = self.hints.as_ref().and_then(Hints::column_request) {
+            self.send(request);
         }
     }
 
     fn hint_row(&mut self, ui: &mut Ui, pal: &Palette) -> Option<usize> {
         let hints = self.hints.as_ref()?;
-        let mut chosen = None;
-        egui::ScrollArea::horizontal()
-            .id_salt("sql_hints")
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Ctrl+Space").small().color(pal.faint));
-                    if hints.items.is_empty() {
-                        ui.label(if hints.table.is_some() {
-                            tr!("Загрузка…")
-                        } else {
-                            tr!("Ничего не найдено")
-                        });
-                    }
-                    for item in hints.items.iter().take(16) {
-                        if ui.add(widgets::secondary(item, pal)).clicked() {
-                            chosen = Some(hints.insert(&mut self.sql, item, self.kind));
-                        }
-                    }
-                });
-            });
-        if chosen.is_some() {
-            self.hints = None;
-        }
-        chosen
+        let item = hints.show(ui, pal)?;
+        let caret = hints.insert(&mut self.sql, item, self.kind);
+        self.hints = None;
+        Some(caret)
     }
 
     pub(in crate::db) fn sql_editor(&mut self, ui: &mut Ui, pal: &Palette, font: &FontId) {

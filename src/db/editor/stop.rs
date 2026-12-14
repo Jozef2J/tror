@@ -73,7 +73,7 @@ impl Execution {
         sql: &str,
     ) -> Result<Table, String> {
         let state = &self.stop.0;
-        let interrupt = engine.interrupt(profile, ssh);
+        let interrupt = interrupt(engine, profile, ssh);
         if let Ok(mut guard) = state.interrupt.lock() {
             *guard = Some(interrupt);
         }
@@ -92,69 +92,67 @@ impl Execution {
     }
 }
 
-impl Engine {
-    fn interrupt(&mut self, profile: &DbProfile, ssh: &Ssh) -> Interrupt {
-        match self {
-            Self::Lite(connection) => {
-                let handle = connection.get_interrupt_handle();
-                Box::new(move || {
-                    handle.interrupt();
-                    true
-                })
-            }
-            Self::Pg(client) if ssh.is_none() => {
-                let cancel = client.cancel_token();
-                let tls = profile.tls;
-                let any = profile.tls_any_cert;
-                Box::new(move || {
-                    if tls {
-                        let Ok(connector) = native_tls::TlsConnector::builder()
-                            .danger_accept_invalid_certs(any)
-                            .danger_accept_invalid_hostnames(any)
-                            .build()
-                        else {
-                            return false;
-                        };
-                        cancel
-                            .cancel_query(postgres_native_tls::MakeTlsConnector::new(connector))
-                            .is_ok()
-                    } else {
-                        cancel.cancel_query(postgres::NoTls).is_ok()
-                    }
-                })
-            }
-            _ => {
-                let command = match self {
-                    Self::My(connection) => format!("KILL QUERY {}", connection.connection_id()),
-                    Self::Pg(client) => {
-                        let Ok(pid) = client
-                            .query_one("SELECT pg_backend_pid()", &[])
-                            .and_then(|row| row.try_get::<_, i32>(0))
-                        else {
-                            return Box::new(|| false);
-                        };
-                        format!("SELECT pg_cancel_backend({pid})")
-                    }
-                    _ => return Box::new(|| false),
+fn interrupt(engine: &mut Engine, profile: &DbProfile, ssh: &Ssh) -> Interrupt {
+    match engine {
+        Engine::Lite(connection) => {
+            let handle = connection.get_interrupt_handle();
+            Box::new(move || {
+                handle.interrupt();
+                true
+            })
+        }
+        Engine::Pg(client) if ssh.is_none() => {
+            let cancel = client.cancel_token();
+            let tls = profile.tls;
+            let any = profile.tls_any_cert;
+            Box::new(move || {
+                if tls {
+                    let Ok(connector) = native_tls::TlsConnector::builder()
+                        .danger_accept_invalid_certs(any)
+                        .danger_accept_invalid_hostnames(any)
+                        .build()
+                    else {
+                        return false;
+                    };
+                    cancel
+                        .cancel_query(postgres_native_tls::MakeTlsConnector::new(connector))
+                        .is_ok()
+                } else {
+                    cancel.cancel_query(postgres::NoTls).is_ok()
+                }
+            })
+        }
+        _ => {
+            let command = match engine {
+                Engine::My(connection) => format!("KILL QUERY {}", connection.connection_id()),
+                Engine::Pg(client) => {
+                    let Ok(pid) = client
+                        .query_one("SELECT pg_backend_pid()", &[])
+                        .and_then(|row| row.try_get::<_, i32>(0))
+                    else {
+                        return Box::new(|| false);
+                    };
+                    format!("SELECT pg_cancel_backend({pid})")
+                }
+                _ => return Box::new(|| false),
+            };
+            let profile = profile.clone();
+            let ssh = ssh.clone();
+            Box::new(move || {
+                let Ok((mut control, _, _tunnel)) = link(&profile, &ssh) else {
+                    return false;
                 };
-                let profile = profile.clone();
-                let ssh = ssh.clone();
-                Box::new(move || {
-                    let Ok((mut control, _, _tunnel)) = link(&profile, &ssh) else {
-                        return false;
-                    };
-                    let Ok(result) = control.query(&command) else {
-                        return false;
-                    };
-                    matches!(control, Self::My(_))
-                        || result
-                            .rows
-                            .first()
-                            .and_then(|r| r.first())
-                            .and_then(Option::as_deref)
-                            == Some("t")
-                })
-            }
+                let Ok(result) = control.query(&command) else {
+                    return false;
+                };
+                matches!(control, Engine::My(_))
+                    || result
+                        .rows
+                        .first()
+                        .and_then(|r| r.first())
+                        .and_then(Option::as_deref)
+                        == Some("t")
+            })
         }
     }
 }
