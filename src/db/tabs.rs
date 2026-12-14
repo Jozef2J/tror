@@ -246,6 +246,7 @@ impl DbPanel {
         if index == self.active_tab {
             return;
         }
+        self.hints = None;
         let current = self.stash();
         if let Some(tab) = self.tabs.get_mut(self.active_tab) {
             tab.sheet = Some(current);
@@ -290,6 +291,8 @@ impl DbPanel {
         if index >= self.tabs.len() {
             return;
         }
+        self.editor_epoch = self.editor_epoch.wrapping_add(1);
+        self.hints = None;
         for slot in &mut self.pending {
             match *slot {
                 Some(i) if i == index => *slot = None,

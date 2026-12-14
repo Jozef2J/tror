@@ -4,7 +4,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
-    self, Align2, FontId, Key, Modifiers, RichText, ScrollArea, Sense, Stroke,
+    self, Align2, FontId, Key, RichText, ScrollArea, Sense, Stroke,
     TextEdit, Ui,
 };
 
@@ -15,6 +15,7 @@ use crate::system::trace;
 
 mod access;
 mod dialogs;
+mod editor;
 mod engine;
 mod grid;
 mod search;
@@ -32,7 +33,8 @@ use import::{Import, Job};
 use sql::*;
 
 enum Cmd {
-    Query(String, Option<Source>),
+    Query(String, Option<Source>, editor::Execution),
+    Columns(Source),
     Browse(String, Option<Source>),
     Databases,
     Tables(String),
@@ -103,6 +105,7 @@ type Hits = Vec<(String, u64, String)>;
 
 enum Event {
     Connected(String),
+    Columns(Source, Vec<String>),
     Databases(Vec<String>),
     Tables(String, Vec<String>),
     Result(Table, Option<Source>, Vec<String>),
@@ -248,17 +251,23 @@ fn serve(profile: DbProfile, ssh: Ssh, cmds: Receiver<Cmd>, events: Sender<Event
         }
         lost = false;
         let result = match cmd {
-            Cmd::Query(sql, source) | Cmd::Browse(sql, source) => {
+            Cmd::Query(ref sql, ref source, _) | Cmd::Browse(ref sql, ref source) => {
                 trace::client(format!("[DB] > {}", sql.trim()));
-                engine.query(&sql).map(|table| {
+                let result = if let Cmd::Query(_, _, request) = cmd {
+                    request.execute(&mut engine, &profile, &ssh, sql)
+                } else {
+                    engine.query(sql)
+                };
+                result.map(|table| {
                     trace::server(format!(
                         "[DB] {} rows, {} affected, {:.1} ms",
                         table.rows.len(),
                         table.affected,
                         table.elapsed.as_secs_f64() * 1000.0
                     ));
-                    if sql.get(..4).is_some_and(|w| w.eq_ignore_ascii_case("use "))
-                        || sql.get(..16).is_some_and(|w| w.eq_ignore_ascii_case("set search_path "))
+                    if !sql.contains(';') && editor::names(engine.kind(), sql).is_empty()
+                        && (sql.get(..4).is_some_and(|w| w.eq_ignore_ascii_case("use "))
+                        || sql.get(..16).is_some_and(|w| w.eq_ignore_ascii_case("set search_path ")))
                     {
                         used = Some(sql.clone());
                     }
@@ -266,8 +275,15 @@ fn serve(profile: DbProfile, ssh: Ssh, cmds: Receiver<Cmd>, events: Sender<Event
                         .as_ref()
                         .map(|s| engine.primary_key(s))
                         .unwrap_or_default();
-                    Event::Result(table, source, keys)
+                    Event::Result(table, source.clone(), keys)
                 })
+            }
+            Cmd::Columns(source) => {
+                let kind = engine.kind();
+                let schema = kind.quote(&source.schema);
+                let table = kind.quote(&source.table);
+                let sql = format!("SELECT * FROM {schema}.{table} LIMIT 0");
+                engine.query(&sql).map(|result| Event::Columns(source, result.columns))
             }
             Cmd::Databases => engine.databases().map(Event::Databases),
             Cmd::Tables(db) => engine.tables(&db).map(|tables| Event::Tables(db, tables)),
@@ -387,6 +403,12 @@ pub struct DbPanel {
     guard: bool,
     null: String,
     risky: Option<String>,
+    parameters: Option<String>,
+    parameter_epoch: u64,
+    hints: Option<editor::Hints>,
+    editor_epoch: u64,
+    values: editor::Values,
+    running: Option<(editor::Stop, Instant)>,
     store: Store,
     store_seen: u64,
     selected: usize,
@@ -430,15 +452,6 @@ pub struct DbPanel {
     profile_filter: String,
 }
 
-fn unguarded(sql: &str) -> bool {
-    let words: Vec<String> = sql
-        .split(|c: char| !c.is_alphanumeric() && c != '_')
-        .filter(|w| !w.is_empty())
-        .map(str::to_lowercase)
-        .collect();
-    matches!(words.first().map(String::as_str), Some("update" | "delete")) && !words.iter().any(|w| w == "where")
-}
-
 impl DbPanel {
     pub fn new() -> Self {
         let path = eframe::storage_dir("Tror").map(|dir| dir.join("connections.json"));
@@ -466,7 +479,7 @@ impl DbPanel {
     }
 
     pub fn modal_open(&self) -> bool {
-        self.edits.confirm.is_some() || self.risky.is_some() || self.structure_modal()
+        self.edits.confirm.is_some() || self.parameters.is_some() || self.risky.is_some() || self.structure_modal()
     }
 
     fn send(&mut self, cmd: Cmd) {
@@ -487,7 +500,24 @@ impl DbPanel {
         if self.read_only || sql.is_empty() {
             return;
         }
-        if self.production || (self.guard && unguarded(&sql)) {
+        self.hints = None;
+        self.values = editor::names(self.kind, &sql).into_iter().map(|name| (name, Some(String::new()))).collect();
+        if self.values.is_empty() {
+            self.confirm_sql(sql);
+        } else {
+            if let Err(e) = editor::validate(self.kind, &sql, &self.values) {
+                self.values.clear();
+                self.status = e;
+                self.error = true;
+                return;
+            }
+            self.parameter_epoch = self.parameter_epoch.wrapping_add(1);
+            self.parameters = Some(sql);
+        }
+    }
+
+    fn confirm_sql(&mut self, sql: String) {
+        if self.production || (self.guard && editor::risky(self.kind, &sql)) {
             self.risky = Some(sql);
             return;
         }
@@ -495,11 +525,12 @@ impl DbPanel {
     }
 
     fn run_now(&mut self, sql: String) {
+        let values = std::mem::take(&mut self.values);
         if self.read_only || self.conn.is_none() {
             return;
         }
         self.status.clear();
-        let source = source_of(&sql, &self.current);
+        let source = if values.is_empty() { source_of(&sql, &self.current) } else { None };
         self.source = None;
         self.keys.clear();
         self.last_sql = sql.clone();
@@ -509,10 +540,13 @@ impl DbPanel {
                 History::load(eframe::storage_dir("Tror").map(|d| d.join("db_history.json")))
             })
             .push(&profile, &sql);
-        self.send(Cmd::Query(sql, source));
+        let request = editor::Execution::new(values);
+        self.running = Some((request.handle(), Instant::now()));
+        self.send(Cmd::Query(sql, source, request));
     }
 
     fn run_on(&mut self, sql: String, source: Option<Source>) {
+        self.hints = None;
         self.status.clear();
         self.source = None;
         self.keys.clear();
@@ -571,7 +605,11 @@ impl DbPanel {
 
     fn disconnect(&mut self) {
         self.save_drafts();
+        if let Some((stop, _)) = &self.running {
+            stop.request();
+        }
         *self = Self {
+            editor_epoch: self.editor_epoch.wrapping_add(1),
             store: std::mem::take(&mut self.store),
             store_seen: self.store_seen,
             history: self.history.take(),
@@ -594,7 +632,17 @@ impl DbPanel {
                 _ => self.pending.pop_front().flatten(),
             };
             self.busy = !self.pending.is_empty();
+            if matches!(event, Event::Error(_) | Event::Result(..))
+                && self.running.as_ref().is_some_and(|(stop, _)| stop.done() || !self.busy)
+            {
+                self.running = None;
+            }
             match event {
+                Event::Columns(source, columns) => {
+                    if let Some(hints) = &mut self.hints {
+                        hints.columns(source, columns);
+                    }
+                }
                 Event::Connected(version) => {
                     self.status = tf!("Подключено: {version}", "Connected: {version}");
                     self.error = false;
@@ -677,6 +725,7 @@ impl DbPanel {
                     self.structure.data = Some(*data);
                 }
                 Event::Error(e) => {
+                    self.hints = None;
                     self.status = e;
                     self.error = true;
                     self.structure.loading = None;
@@ -1220,94 +1269,6 @@ impl DbPanel {
         }
     }
 
-    fn sql_editor(&mut self, ui: &mut Ui, pal: &Palette, font: &FontId) {
-        let run_key = ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
-        let mut run_now = false;
-        let editor_id = egui::Id::unique("tror_db_sql").with((&self.session_key, self.active_tab));
-        let frame = egui::Frame::new()
-            .fill(pal.crust)
-            .stroke(Stroke::new(1.0, pal.border))
-            .corner_radius(8.0)
-            .inner_margin(egui::Margin { left: 8, right: 8, top: 6, bottom: 6 })
-            .show(ui, |ui| {
-                let output = TextEdit::multiline(&mut self.sql)
-                    .id(editor_id)
-                    .font(font.clone())
-                    .frame(egui::Frame::NONE)
-                    .hint_text(RichText::new(tr!("SQL-запрос — Ctrl+Enter для выполнения (выделенный фрагмент выполняется отдельно)")).color(pal.faint))
-                    .desired_rows(3)
-                    .desired_width(f32::INFINITY)
-                    .show(ui);
-                let selected = output
-                    .cursor_range
-                    .map(|range| range.as_sorted_char_range())
-                    .filter(|range| !range.is_empty())
-                    .map(|range| {
-                        self.sql
-                            .chars()
-                            .skip(range.start.0)
-                            .take(range.end.0 - range.start.0)
-                            .collect::<String>()
-                    });
-                ui.horizontal(|ui| {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let label = if self.busy { tr!("Выполняется…") } else { tr!("Выполнить") };
-                        let run = ui
-                            .add_enabled(!self.busy, crate::widgets::primary(label, pal))
-                            .lit(ui)
-                            .on_hover_text("Ctrl+Enter")
-                            .clicked();
-                        if self.busy {
-                            let (rect, _) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), Sense::hover());
-                            let turn = (self.now * 3.0) as f32;
-                            for i in 0..6 {
-                                let a = turn + i as f32 * std::f32::consts::PI / 3.0;
-                                let d = egui::vec2(a.cos(), a.sin());
-                                ui.painter().line_segment([rect.center() + d * 1.5, rect.center() + d * 6.0], Stroke::new(2.0, pal.accent));
-                            }
-                            ui.ctx().request_repaint();
-                        }
-                        let history = self.history.get_or_insert_with(|| {
-                            History::load(eframe::storage_dir("Tror").map(|d| d.join("db_history.json")))
-                        });
-                        let recent: Vec<String> = history.recent(&self.session_key).take(40).map(str::to_owned).collect();
-                        let clock = crate::widgets::icon_button(ui, pal, crate::widgets::Icon::History);
-                        egui::Popup::menu(&clock)
-                            .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
-                            .show(|ui| {
-                                ui.set_min_width(360.0);
-                                ui.set_max_width(520.0);
-                                if recent.is_empty() {
-                                    ui.label(RichText::new(tr!("История пока пуста")).color(pal.faint));
-                                }
-                                egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
-                                    for sql in &recent {
-                                        let line: String = sql.split_whitespace().collect::<Vec<_>>().join(" ");
-                                        let short: String = line.chars().take(90).collect();
-                                        let label = if short.len() < line.len() { format!("{short}…") } else { short };
-                                        if ui
-                                            .add(egui::Button::new(RichText::new(label).font(font.clone())).truncate())
-                                            .on_hover_text(sql)
-                                            .clicked()
-                                        {
-                                            self.sql.clone_from(sql);
-                                        }
-                                    }
-                                });
-                            });
-                        if (run || (run_key && output.response.has_focus())) && !self.busy {
-                            run_now = true;
-                        }
-                    });
-                });
-                selected
-            });
-        if run_now {
-            let selected = frame.inner;
-            self.run(selected.unwrap_or_else(|| self.sql.clone()));
-        }
-    }
-
     fn main(&mut self, ui: &mut Ui, pal: &Palette, font_size: f32) {
         ui.add_space(4.0);
         self.tab_strip(ui, pal);
@@ -1456,11 +1417,11 @@ mod tests {
 
     #[test]
     fn statements_without_where_are_caught() {
-        assert!(unguarded("DELETE FROM users"));
-        assert!(unguarded("update goods set price = 0"));
-        assert!(!unguarded("UPDATE goods SET price = 0 WHERE id = 5"));
-        assert!(!unguarded("select * from users"));
-        assert!(!unguarded("delete from `users` where `id`=1"));
+        assert!(editor::risky(DbKind::MySql, "DELETE FROM users"));
+        assert!(editor::risky(DbKind::MySql, "update goods set price = 0"));
+        assert!(!editor::risky(DbKind::MySql, "UPDATE goods SET price = 0 WHERE id = 5"));
+        assert!(!editor::risky(DbKind::MySql, "select * from users"));
+        assert!(!editor::risky(DbKind::MySql, "delete from `users` where `id`=1"));
     }
 
     #[test]
@@ -1764,12 +1725,12 @@ mod idle {
         let (events, rx) = channel();
         std::thread::spawn(move || serve(profile, None, cmds, events, &|| {}));
         assert!(matches!(rx.recv().unwrap(), Event::Connected(_)));
-        tx.send(Cmd::Query("USE demo".into(), None)).unwrap();
+        tx.send(Cmd::Query("USE demo".into(), None, Default::default())).unwrap();
         assert!(matches!(rx.recv().unwrap(), Event::Result(..)));
-        tx.send(Cmd::Query("SELECT v FROM x".into(), None)).unwrap();
+        tx.send(Cmd::Query("SELECT v FROM x".into(), None, Default::default())).unwrap();
         assert!(matches!(rx.recv().unwrap(), Event::Result(..)));
         std::thread::sleep(Duration::from_secs(9));
-        tx.send(Cmd::Query("SELECT v FROM x".into(), None)).unwrap();
+        tx.send(Cmd::Query("SELECT v FROM x".into(), None, Default::default())).unwrap();
         match rx.recv().unwrap() {
             Event::Result(t, ..) => assert_eq!(t.rows[0][0].as_deref(), Some("a")),
             Event::Error(e) => panic!("{e}"),
@@ -1799,7 +1760,7 @@ mod idle_pg {
         std::thread::spawn(move || serve(profile, None, cmds, events, &|| {}));
         assert!(matches!(rx.recv().unwrap(), Event::Connected(_)));
         std::thread::sleep(Duration::from_secs(9));
-        tx.send(Cmd::Query("SELECT v FROM x".into(), None)).unwrap();
+        tx.send(Cmd::Query("SELECT v FROM x".into(), None, Default::default())).unwrap();
         match rx.recv().unwrap() {
             Event::Result(t, ..) => assert_eq!(t.rows[0][0].as_deref(), Some("a")),
             Event::Error(e) => panic!("{e}"),
