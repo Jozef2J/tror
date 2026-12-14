@@ -87,7 +87,7 @@ mod tests {
         assert_eq!(panel.risky.as_deref(), Some("SELECT 1"));
         let sql = panel.risky.take().unwrap();
         panel.run_now(sql);
-        assert!(matches!(cmds.try_recv(), Ok(Cmd::Query(sql, _)) if sql == "SELECT 1"));
+        assert!(matches!(cmds.try_recv(), Ok(Cmd::Query(sql, _, _)) if sql == "SELECT 1"));
         panel.read_only = true;
         panel.run("SELECT 2".into());
         panel.run_now("UPDATE goods SET price=12".into());
@@ -232,7 +232,7 @@ mod tests {
             "WITH x AS (SELECT 1) DELETE FROM goods",
             "CALL change_price()",
         ] {
-            tx.send(Cmd::Query(sql.into(), None)).unwrap();
+            tx.send(Cmd::Query(sql.into(), None, Default::default())).unwrap();
             assert!(matches!(next(), Event::Error(e) if e == tr!("Только просмотр")));
         }
         for cmd in [
