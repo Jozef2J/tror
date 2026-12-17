@@ -206,6 +206,12 @@ impl RemotePanel {
                     );
                     let mut right = view.right().min(rect.right()) - 6.0;
                     let info = entry.as_ref();
+                    let linked = info.is_some_and(|e| e.link);
+                    if linked {
+                        let corner = egui::pos2(rect.left() + indent + 6.0, rect.center().y + 6.0);
+                        painter.arrow(corner, egui::vec2(6.0, -6.0), egui::Stroke::new(1.7, pal.accent));
+                        response.clone().on_hover_text(tr!("Символьная ссылка"));
+                    }
                     crate::widgets::column_cell(
                         &painter,
                         rect,
@@ -324,6 +330,10 @@ impl RemotePanel {
                                 .filter(|(_, dir)| *dir)
                                 .map(|(p, _)| p.clone())
                                 .collect();
+                            if linked && !is_dir && chosen.len() == 1 && ui.button(tr!("Открыть как папку")).clicked() {
+                                go = Some(path.clone());
+                                ui.close();
+                            }
                             if !files.is_empty() && ui.button(tr!("Открыть")).clicked() {
                                 download.extend(files.iter().cloned());
                             }

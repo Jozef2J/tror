@@ -130,6 +130,35 @@ fn mlsd_parse(line: &str) -> Result<suppaftp::list::File, suppaftp::list::ParseE
     suppaftp::list::ListParser::parse_mlsd(&format!("{}{}{}", &line[..value_at], &value[value.len() - 4..], &line[value_end..]))
 }
 
+fn list_file(line: &str) -> Option<suppaftp::list::File> {
+    let parsed = line.parse::<suppaftp::list::File>().ok();
+    if !line.starts_with('l') || parsed.as_ref().is_some_and(|f| f.is_symlink() && !f.name().contains(" -> ")) {
+        return parsed;
+    }
+    let (mut prefix, _) = line.split_once(" -> ")?;
+    for _ in 0..8 {
+        prefix = prefix.split_once(char::is_whitespace)?.1.trim_start();
+    }
+    if prefix.is_empty() || prefix.contains(['/', '\r', '\n']) {
+        return None;
+    }
+    mlsd_entry(&format!("type=link; {prefix}")).ok()
+}
+
+fn merge_links(files: &mut Vec<suppaftp::list::File>, lines: &[String]) -> std::collections::HashSet<String> {
+    let mut names: std::collections::HashSet<_> = files.iter().map(|f| f.name().to_owned()).collect();
+    let mut links = std::collections::HashSet::new();
+    for line in lines.iter().filter(|l| l.starts_with('l')) {
+        if let Some(link) = list_file(line).filter(|f| f.is_symlink()) {
+            links.insert(link.name().to_owned());
+            if names.insert(link.name().to_owned()) {
+                files.push(link);
+            }
+        }
+    }
+    links
+}
+
 fn listing_for(profile: &Profile) {
     let ftp = profile.protocol != Protocol::Sftp;
     LISTING.set(Listing {
@@ -306,13 +335,20 @@ impl Backend {
                         return None;
                     };
                     let name = name.to_string_lossy().into_owned();
-                    let is_dir = stat.is_dir()
-                        || (stat.file_type().is_symlink()
-                            && sftp.stat(&p).map(|s| s.is_dir()).unwrap_or(false));
+                    let stat = if stat.perm.unwrap_or_default() & 0o170000 == 0 {
+                        sftp.lstat(&p).unwrap_or(stat)
+                    } else {
+                        stat
+                    };
+                    let link = stat.file_type().is_symlink();
+                    let is_dir = stat.is_dir() || (link && match sftp.stat(&p) {
+                        Ok(target) if target.perm.unwrap_or_default() & 0o170000 != 0 => target.is_dir(),
+                        _ => sftp.opendir(&p).is_ok(),
+                    });
                     Some(Entry {
                         name,
                         is_dir,
-                        link: stat.file_type().is_symlink(),
+                        link,
                         size: stat.size.unwrap_or(0),
                         mtime: stat.mtime,
                         perm: stat.perm.map(|p| p & 0o7777),
@@ -344,13 +380,22 @@ impl Backend {
                             trace::client("[FTP] MLSD not supported, using LIST");
                             opts.mlsd = Some(false);
                         }
+                        Err(suppaftp::FtpError::UnexpectedResponse(r)) if matches!(r.status.code(), 500..=504 | 550) => {
+                            trace::client("[FTP] MLSD unavailable here, using LIST");
+                        }
                         Err(e) => return Err(e.to_string()),
                     }
                     LISTING.set(opts);
                 }
                 let shift = if files.is_some() { 0 } else { opts.shift };
+                let mut links = std::collections::HashSet::new();
                 let files = match files {
-                    Some(files) => files,
+                    Some(mut files) => {
+                        if let Ok(lines) = ftp.list(Some(path)) {
+                            links = merge_links(&mut files, &lines);
+                        }
+                        files
+                    }
                     None => {
                         let all = if opts.list_all { ftp.cwd(path).and_then(|_| ftp.list(Some("-a"))).ok() } else { None };
                         match all {
@@ -363,7 +408,7 @@ impl Backend {
                         }
                             .iter()
                             .filter_map(|line| {
-                                let file = line.parse::<suppaftp::list::File>().ok();
+                                let file = list_file(line);
                                 if file.is_none() && !line.starts_with("total ") {
                                     incomplete = true;
                                     trace::line(format!("[FTP] LIST line not understood: {line}"), false);
@@ -373,29 +418,34 @@ impl Backend {
                             .collect()
                     }
                 };
-                let link_dirs: Vec<bool> = files
-                    .iter()
-                    .map(|f| f.is_symlink() && ftp.cwd(crate::remote::join(path, f.name())).is_ok())
-                    .collect();
-                files.into_iter().zip(link_dirs).map(|(f, link_dir)| Entry {
-                    name: f.name().to_owned(),
-                    is_dir: f.is_directory() || link_dir,
-                    link: f.is_symlink(),
-                    size: f.size() as u64,
-                    mtime: f
-                        .modified()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .ok()
-                        .map(|d| d.as_secs())
-                        .filter(|secs| *secs > 0)
-                        .map(|secs| secs.saturating_add_signed(-shift)),
-                    perm: ftp_mode(&f),
-                    owner: match (f.uid(), f.gid()) {
-                        (Some(u), Some(g)) => format!("{u}:{g}"),
-                        _ => String::new(),
-                    },
-                })
-                .collect()
+                let mut moved = false;
+                let entries = files.into_iter().map(|f| {
+                    let link = f.is_symlink() || links.contains(f.name());
+                    let link_dir = link && !f.is_directory() && ftp.cwd(join(path, f.name())).is_ok();
+                    moved |= link_dir;
+                    Entry {
+                        name: f.name().to_owned(),
+                        is_dir: f.is_directory() || link_dir,
+                        link,
+                        size: f.size() as u64,
+                        mtime: f
+                            .modified()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .ok()
+                            .map(|d| d.as_secs())
+                            .filter(|secs| *secs > 0)
+                            .map(|secs| secs.saturating_add_signed(-shift)),
+                        perm: ftp_mode(&f),
+                        owner: match (f.uid(), f.gid()) {
+                            (Some(u), Some(g)) => format!("{u}:{g}"),
+                            _ => String::new(),
+                        },
+                    }
+                }).collect();
+                if moved {
+                    let _ = ftp.cwd(path);
+                }
+                entries
             }
         };
         let opts = LISTING.get();
@@ -555,8 +605,11 @@ impl Backend {
         match self {
             Backend::Sftp { sftp, .. } => sftp
                 .lstat(Path::new(path))
-                .is_ok_and(|s| s.file_type().is_symlink()),
-            Backend::Ftp(_) => false,
+                .ok().is_none_or(|s| s.file_type().is_symlink()),
+            Backend::Ftp(_) => self.list(&parent(path))
+                .ok()
+                .and_then(|entries| entries.into_iter().find(|e| e.name == file_name(path)))
+                .is_none_or(|entry| entry.link),
         }
     }
 
@@ -640,7 +693,9 @@ impl Backend {
         changed: &mut usize,
     ) -> Result<(), String> {
         let is_dir = self.stat(path).map(|a| a.is_dir).unwrap_or(false);
-        let recursive = recursive && !self.is_link(path);
+        if recursive && self.is_link(path) {
+            return Ok(());
+        }
         if !recursive || (is_dir && dirs) || (!is_dir && files) {
             self.chmod_one(path, mode)?;
             *changed += 1;
@@ -833,6 +888,21 @@ mod tests {
     }
 
     #[test]
+    fn list_recovers_hidden_links_and_keeps_mlsd_directory_metadata() {
+        let mut files = vec![mlsd_entry("type=dir; shop").unwrap()];
+        let lines = [
+            "lrwxrwxrwx 1 root root 8 Dec 01 12:00 shop -> /var/www".to_owned(),
+            "lrwxrwxrwx 1 root root 8 Dec 01 12:00 my shop -> /other path".to_owned(),
+            "drwxr-xr-x 1 root root 8 Dec 01 12:00 extra".to_owned(),
+        ];
+        let links = merge_links(&mut files, &lines);
+        assert!(links.contains("shop") && links.contains("my shop"));
+        assert!(files[0].is_directory());
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[1].name(), "my shop");
+    }
+
+    #[test]
     fn mlsd_symlinks_are_kept() {
         let link = mlsd_entry("modify=20261204131003;perm=adfrw;size=16;type=OS.unix=symlink;UNIX.mode=0777; shop").unwrap();
         assert_eq!(link.name(), "shop");
@@ -846,6 +916,23 @@ mod tests {
         assert!(setgid.is_directory());
         assert_eq!(setgid.name(), "mod-tmp");
         assert!(mlsd_entry("type=file;UNIX.mode=0644; a").unwrap().is_file());
+    }
+
+    #[test]
+    #[ignore]
+    fn live_restricted_sftp_lists_links_without_target_stat() {
+        let session = {
+            let mut session = ssh2::Session::new().unwrap();
+            session.set_tcp_stream(TcpStream::connect("127.0.0.1:22124").unwrap());
+            session.set_timeout(5000);
+            session.handshake().unwrap();
+            session.userauth_password("sftpu", "pw").unwrap();
+            session
+        };
+        let mut backend = Backend::sftp(session, None).unwrap();
+        let entries = backend.list("/ftpsite/www").unwrap();
+        assert!(entries.iter().any(|e| e.name == "shop2" && e.link && e.is_dir));
+        assert!(entries.iter().any(|e| e.name == "link.php" && e.link && !e.is_dir));
     }
 
     #[test]

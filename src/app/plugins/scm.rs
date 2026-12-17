@@ -636,7 +636,7 @@ pub(super) fn show(
                     }
                     let tab = text(node, "tab");
                     let tabs = list(node, "tabs");
-                    if !tabs.is_empty() {
+                    if !tabs.is_empty() && node["pinned"] != true {
                         super::forge::tabs(ui, pal, &tabs, &tab, out);
                         ui.add_space(8.0);
                     }

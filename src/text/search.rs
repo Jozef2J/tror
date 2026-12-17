@@ -141,7 +141,7 @@ pub fn unescape(text: &str) -> String {
     out
 }
 
-pub fn escape(text: &str) -> String {
+fn escape(text: &str) -> String {
     let mut out = String::new();
     for c in text.chars() {
         match c {
@@ -155,6 +155,64 @@ pub fn escape(text: &str) -> String {
     out
 }
 
+fn visible_spaces(text: &str) -> String {
+    text.chars().map(|ch| match ch {
+        ' ' => '·',
+        '\t' => '→',
+        '\n' => '↵',
+        '\r' => '←',
+        c => c,
+    }).collect()
+}
+
+fn search_field(ui: &mut egui::Ui, text: &mut String, salt: &str, width: f32, hint: &str) -> egui::Response {
+    use egui::TextBuffer;
+    let id = ui.make_persistent_id(salt);
+    let mut inserted = false;
+    if ui.memory(|m| m.has_focus(id))
+        && let Some(mut state) = egui::text_edit::TextEditState::load(ui.ctx(), id)
+    {
+        ui.input_mut(|input| {
+            input.events.retain(|event| {
+                let value = match event {
+                    egui::Event::Paste(s) if s.contains(['\n', '\r']) => s.replace("\r\n", "\n").replace('\r', "\n"),
+                    egui::Event::Key { key: KeyCode::Enter, pressed: true, modifiers, .. } if modifiers.alt => "\n".into(),
+                    _ => return true,
+                };
+                let range = state.cursor.char_range().unwrap_or_else(|| {
+                    egui::text::CCursorRange::one(egui::text::CCursor::new(text.chars().count()))
+                });
+                let mut cursor = text.delete_selected(&range);
+                text.insert_text_at(&mut cursor, &value, usize::MAX);
+                state.cursor.set_char_range(Some(egui::text::CCursorRange::one(cursor)));
+                inserted = true;
+                false
+            });
+        });
+        if inserted {
+            state.store(ui.ctx(), id);
+        }
+    }
+    let mut layout = |ui: &egui::Ui, text: &dyn TextBuffer, _: f32| {
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        ui.fonts_mut(|f| f.layout_no_wrap(visible_spaces(text.as_str()), font, ui.visuals().text_color()))
+    };
+    let mut response = ui.add(TextEdit::singleline(text)
+        .id(id)
+        .frame(egui::Frame::NONE)
+        .margin(egui::Margin::ZERO)
+        .min_size(egui::vec2(0.0, 20.0))
+        .align(egui::Align2::LEFT_CENTER)
+        .hint_text(hint)
+        .layouter(&mut layout)
+        .desired_width(width))
+        .on_hover_text(tr!("· пробел, → табуляция, ↵ перенос строки (Alt+Enter)"));
+    if inserted {
+        response.mark_changed();
+    }
+    response
+}
+
 impl SearchState {
     pub fn open(&mut self, replace: bool, selected: Option<String>) {
         self.open = true;
@@ -163,13 +221,11 @@ impl SearchState {
         self.focus_query = true;
         self.select_query = true;
         self.last_replaced = None;
-        if let Some(selected) = selected {
-            if !selected.contains(['\n', '\r', '\t']) {
-                self.query = selected;
-            } else if !self.regex {
-                self.query = escape(&selected);
-                self.extended = true;
-            }
+        if let Some(selected) = selected.filter(|s| !s.is_empty()) {
+            self.regex = false;
+            self.extended = false;
+            self.word = false;
+            self.query = selected;
         }
     }
 
@@ -348,19 +404,10 @@ impl SearchState {
                         ui.add_sized(egui::vec2((shown + 6.0).min(110.0), 24.0), egui::Label::new(info.small()).truncate());
                     }
                     let width = ui.available_width().max(0.0);
-                    let text_w = (width - 10.0 - 3.0 * 25.0).max(0.0);
+                    let text_w = (width - 10.0 - 4.0 * 25.0).max(0.0);
                     ui.allocate_ui_with_layout(egui::vec2(width, BAR_FIELD), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     field(ui, width, &mut |ui| {
-                        let query = ui.add(
-                            TextEdit::singleline(&mut s.query)
-                                .id_salt("tror_find_query")
-                                .frame(egui::Frame::NONE)
-                    .margin(egui::Margin::ZERO)
-                    .min_size(egui::vec2(0.0, 20.0))
-                    .align(egui::Align2::LEFT_CENTER)
-                                .hint_text(tr!("Найти"))
-                                .desired_width(text_w),
-                        );
+                        let query = search_field(ui, &mut s.query, "tror_find_query", text_w, tr!("Найти"));
                         if std::mem::take(&mut s.focus_query) {
                             query.request_focus();
                         }
@@ -374,7 +421,20 @@ impl SearchState {
                         }
                         changed |= tiny(ui, &mut s.case, "Aa", tr!("Учитывать регистр"));
                         changed |= tiny(ui, &mut s.word, "ab", tr!("Слово целиком"));
-                        changed |= tiny(ui, &mut s.regex, ".*", tr!("Регулярное выражение"));
+                        if tiny(ui, &mut s.regex, ".*", tr!("Регулярное выражение")) {
+                            s.extended = false;
+                            changed = true;
+                        }
+                        if tiny(ui, &mut s.extended, r"\n", tr!("Расширенный режим: \\n, \\r, \\t, \\0, \\xFF, \\uFFFF")) {
+                            s.regex = false;
+                            if s.extended && s.query.contains(['\t', '\n', '\r']) {
+                                s.query = escape(&s.query);
+                            }
+                            if s.extended && s.replacement.contains(['\t', '\n', '\r']) {
+                                s.replacement = escape(&s.replacement);
+                            }
+                            changed = true;
+                        }
                     });
                     });
                     });
@@ -406,16 +466,7 @@ impl SearchState {
                     ui.allocate_ui_with_layout(egui::vec2(width, BAR_FIELD), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     field(ui, width, &mut |ui| {
                         let hint = if s.regex { "$1, ${name}" } else { tr!("Заменить на") };
-                        let replace = ui.add(
-                            TextEdit::singleline(&mut s.replacement)
-                                .id_salt("tror_find_replacement")
-                                .frame(egui::Frame::NONE)
-                    .margin(egui::Margin::ZERO)
-                    .min_size(egui::vec2(0.0, 20.0))
-                    .align(egui::Align2::LEFT_CENTER)
-                                .hint_text(hint)
-                                .desired_width(ui.available_width()),
-                        );
+                        let replace = search_field(ui, &mut s.replacement, "tror_find_replacement", ui.available_width(), hint);
                         if std::mem::take(&mut s.replace_mode) {
                             replace.request_focus();
                         }
@@ -448,14 +499,6 @@ impl SearchState {
                             {
                                 s.pending = Some(Pending::DeleteAll);
                                 ui.close();
-                            }
-                            if ui
-                                .checkbox(&mut s.extended, tr!("Расширенный режим: \\n, \\t, \\xFF"))
-                                .on_hover_text(tr!("Расширенный режим: \\n, \\r, \\t, \\0, \\xFF, \\uFFFF"))
-                                .changed()
-                            {
-                                s.pending = Some(Pending::FromAnchor);
-                                s.last_replaced = None;
                             }
                         });
                 });
@@ -776,6 +819,20 @@ mod tests {
         assert_eq!(d.sel, (0, 4));
         step(&mut s, &mut d, Pending::Prev);
         assert_eq!(d.sel, (10, 14));
+    }
+
+    #[test]
+    fn selected_whitespace_is_literal_in_both_fields() {
+        for needle in [" ", "\n", "\n  ", " \n\t\n", r"\n", "a.b"] {
+            let mut s = SearchState { regex: true, word: true, extended: true, ..Default::default() };
+            let mut d = Document::from_text(&format!("x{needle}y{needle}z"));
+            s.open(false, Some(needle.into()));
+            assert_eq!(s.query, needle);
+            assert!(!s.regex && !s.extended && !s.word);
+            s.replacement = "\n ".into();
+            step(&mut s, &mut d, Pending::ReplaceAll);
+            assert_eq!(d.text(), "x\n y\n z");
+        }
     }
 
     #[test]

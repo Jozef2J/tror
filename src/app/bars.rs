@@ -10,11 +10,15 @@ impl TrorApp {
         let mut y = screen.bottom() - 44.0;
         let mut close = None;
         for (index, (text, ok, _)) in self.popups.iter().enumerate().rev() {
-            let width = (screen.width() * 0.5).clamp(260.0, 520.0);
+            let width = (screen.width() * 0.5).clamp(260.0, 520.0).min(screen.width() - 32.0);
+            let available = y - screen.top() - 12.0;
+            if width < 60.0 || available < 42.0 {
+                break;
+            }
             let font = FontId::proportional(13.0);
             let galley =
                 ctx.fonts_mut(|f| f.layout(text.clone(), font.clone(), pal.text, width - 46.0));
-            let height = galley.size().y + 22.0;
+            let height = (galley.size().y + 22.0).min(available);
             y -= height;
             let rect = Rect::from_min_size(
                 egui::pos2(screen.right() - width - 16.0, y),
@@ -66,7 +70,7 @@ impl TrorApp {
                             Stroke::new(1.5, color),
                         );
                     }
-                    painter.galley(rect.left_top() + egui::vec2(34.0, 11.0), galley, pal.text);
+                    painter.with_clip_rect(rect.shrink(4.0)).galley(rect.left_top() + egui::vec2(34.0, 11.0), galley, pal.text);
                     if response.clicked() {
                         close = Some(index);
                     }

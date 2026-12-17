@@ -165,6 +165,7 @@ brew install trorpad           # Linux</code></pre>
       <ul>
         <li>Opens files of 50 MB and more without delay and highlights about 200 languages.</li>
         <li>Search and replace in a file (<kbd>Ctrl+F</kbd>, <kbd>Ctrl+H</kbd>) or across the project (<kbd>Ctrl+Shift+F</kbd>), with regular expressions. Before replacing on disk, TrorPad keeps copies so the change can be undone.</li>
+        <li>Select text and press <kbd>Ctrl+F</kbd>. Spaces appear as ·, tabs as → and line breaks as ↵. Use <kbd>Alt+Enter</kbd> in either field to insert a line break. No regular expression is needed.</li>
         <li>Several cursors: <kbd>Ctrl</kbd>-click, <kbd>Ctrl+Alt+↓</kbd>, or <kbd>Alt</kbd>-drag for a column. <kbd>Tab</kbd> and <kbd>Shift+Tab</kbd> indent every selected line.</li>
         <li>Folding, bookmarks (<kbd>Ctrl+F2</kbd>, <kbd>F2</kbd>), named macros (<kbd>Ctrl+Shift+R</kbd>), file comparison.</li>
         <li>The visual editor (<kbd>Ctrl+Shift+E</kbd>) edits HTML, PHP and Twig pages as formatted text and leaves PHP and Twig blocks untouched. Text pasted from Word or Google Docs keeps its structure and loses colors and fonts.</li>
@@ -206,6 +207,7 @@ brew install trorpad           # Linux</code></pre>
     <section id="git">
       <h2>Installing Git</h2>
       <p>The <b>Git</b> plugin (install it from <b>Plugins → Manage plugins… → Catalog</b>) adds a Git panel: changes, commits, branches, pull and push, and marks of changed lines next to the line numbers.</p>
+      <p>In Git 2.6, right-click a tab and choose “Open in a separate panel”. Drag its title to an edge or another tab. All Git panels share the current repository.</p>
       <p>To work with GitHub or GitLab, paste a <b>personal access token</b> into the Git panel — it also says where to create one and which permissions to give. The token is kept in the system password store, and the plugin never sees it. Then the panel lists all your repositories: <b>Open</b> downloads a copy to <b>Documents/TrorPad/repos</b> (you can change the folder in the plugin settings), and <b>Edit on GitHub</b> opens files straight from the site, with no copy and no Git on your computer. Saved files wait to be sent, and <b>Commit</b> sends them as one commit — by default to a new branch with a pull request. An open repository has <b>Changes</b>, <b>Requests</b>, <b>Issues</b> and <b>Builds</b> tabs. Pull and push use the same token.</p>
       <p>You can connect several tokens — say, a personal account and a work one. All of them are saved; the <b>⋯</b> menu of the repository list has <b>Switch</b>, <b>Connect another token…</b>, <b>Sign out</b> (the token stays, and the sign-in screen lists it under <b>Saved connections</b> to sign back in with one click) and <b>Delete token…</b>. More in the <a href="https://github.com/Jozef2J/trorpad-plugins/tree/main/plugins/git">Git plugin guide</a>.</p>
       <p>A copy on disk needs Git installed on your computer. If TrorPad says Git is not installed:</p>

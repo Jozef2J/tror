@@ -6,9 +6,13 @@ impl TrorApp {
             let visual = self.visual.get(&doc.id).map(|v| v.selection_text());
             let range = doc.selection();
             match visual {
-                Some(text) => (!text.is_empty() && text.chars().count() < 200).then_some(text),
-                None => (!range.is_empty() && range.len() < 200).then(|| doc.selected_text()),
+                Some(text) => (!text.is_empty()).then_some(text),
+                None => (!range.is_empty()).then(|| doc.selected_text()),
             }
+        });
+        let picked = picked.or_else(|| {
+            (self.find.files && !self.find_files.query().is_empty())
+                .then(|| self.find_files.query().to_owned())
         });
         self.find.files = false;
         self.find.focus = true;
@@ -216,8 +220,6 @@ impl TrorApp {
                 }
             }
             Action::Quit => ctx.send_viewport_cmd(ViewportCommand::Close),
-            Action::Find if self.find.files => self.find_mode(false),
-            Action::Find if self.search.open => self.run(Action::CloseSearch, ctx),
             Action::Find => self.open_search(false),
             Action::Replace => self.open_search(true),
             Action::FindNext => {

@@ -417,12 +417,21 @@ impl TrorApp {
             return;
         };
         let key = dock::plugin_key(worker.id(), &def.id);
-        let pane = Pane::Plugin(key);
-        let shown = dock::has(&self.dock, pane);
-        self.settings.show(&mut self.dock, pane);
-        if !shown {
+        if self.show_plugin_pane(key) {
             self.plugin_panel_opened(key);
         }
+    }
+
+    fn show_plugin_pane(&mut self, key: u64) -> bool {
+        let pane = Pane::Plugin(key);
+        if self.settings.is_detached(pane) {
+            let viewport = egui::ViewportId::from_hash_of(("tror_window", pane));
+            self.ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Focus);
+            return false;
+        }
+        let shown = dock::has(&self.dock, pane);
+        self.settings.show(&mut self.dock, pane);
+        !shown
     }
 
     pub(in crate::app) fn open_plugin_settings(&mut self, plugin: usize) {
@@ -437,7 +446,10 @@ impl TrorApp {
     }
 
     pub(in crate::app) fn plugin_pane(&mut self, ui: &mut Ui, key: u64, pal: &Palette) {
-        if key == dock::plugin_key("git","git") {
+        let git = self.plugin_panels.get(&key)
+            .and_then(|p| self.plugins.worker(p.plugin))
+            .is_some_and(|worker| worker.id() == "git");
+        if git {
             let roots = [self.project.root(), self.project2.root()];
             let old = self.git_second;
             if roots[1].is_none() {
@@ -473,7 +485,7 @@ impl TrorApp {
             super::chat::show(ui, pal, key, &panel.tree, &self.agent_feed, &mut out);
         } else if panel.tree["type"] == "scm" {
             let root = if self.git_second {self.project2.root()} else {self.project.root()};
-            let stale = key==dock::plugin_key("git","git") && panel.tree["root"].as_str().is_some_and(|r|Some(r)!=root.and_then(Path::to_str));
+            let stale = git && panel.tree["root"].as_str().is_some_and(|r|Some(r)!=root.and_then(Path::to_str));
             if stale {
                 if ui.button(tr!("Обновить")).clicked() { out.push(("refresh".into(),json!({}))); }
             } else {
@@ -508,6 +520,14 @@ impl TrorApp {
         let (plugin, name) = (panel.plugin, panel.panel.clone());
         let target = self.active_target();
         for (mut id, mut value) in out {
+            if id == "dock_tab" {
+                if let Some(worker) = self.plugins.worker(plugin)
+                    && let Some(index) = worker.panels().iter().position(|p| value["panel"] == p.id)
+                {
+                    self.queued.push(Action::PluginPanel(plugin, index));
+                }
+                continue;
+            }
             if id == "secret" {
                 let key = value["key"].as_str().unwrap_or_default().to_owned();
                 let saved = match self.plugins.worker(plugin) {
@@ -553,16 +573,18 @@ impl TrorApp {
                 });
             }
             Effect::Panel(id, tree) => {
-                if let Some(panel) = self
-                    .plugin_panels
-                    .get_mut(&dock::plugin_key(&plugin_id, &id))
+                let key = dock::plugin_key(&plugin_id, &id);
+                if tree["pinned"] == true && !dock::has(&self.dock, Pane::Plugin(key))
+                    && !self.settings.is_detached(Pane::Plugin(key))
                 {
+                    let event = json!({"method":"event","params":{"name":"panel_closed","panel":id}});
+                    self.plugin_send(plugin, event, self.active_target());
+                } else if let Some(panel) = self.plugin_panels.get_mut(&key) {
                     panel.tree = tree;
                 }
             }
             Effect::ShowPanel(id) => {
-                self.settings
-                    .show(&mut self.dock, Pane::Plugin(dock::plugin_key(&plugin_id, &id)));
+                self.show_plugin_pane(dock::plugin_key(&plugin_id, &id));
             }
             _ => {}
         }

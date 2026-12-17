@@ -267,6 +267,51 @@ fn ui_settings_open_and_switch_page() {
 
 #[test]
 #[ignore]
+fn ui_numeric_field_filters_paste_and_clamps_on_blur() {
+    let mut h = Harness::builder().build_ui_state(|ui, lanes: &mut u8| {
+        let label = ui.label(tr!("Передач одновременно"));
+        tror_ui::numbers::number(ui, lanes, 1..=8, 60.0, false).labelled_by(label.id);
+    }, 1);
+    h.run_steps(2);
+    h.get_by_role(egui::accesskit::Role::TextInput).click();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.event(egui::Event::Paste("5xй".into()));
+    h.run_steps(2);
+    assert_eq!(*h.state(), 5);
+    h.event(egui::Event::Text("0".into()));
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
+    assert_eq!(*h.state(), 8);
+}
+
+#[test]
+#[ignore]
+fn ui_find_selected_line_break_and_spaces() {
+    let home = sandbox("find-whitespace");
+    let file = home.join("a.txt");
+    std::fs::write(&file, "a\r\n  b\r\n  c").unwrap();
+    let mut h = app();
+    h.state_mut().open_path(&file, 0.0);
+    h.run_steps(3);
+    let active = h.state().active;
+    h.state_mut().docs[active].sel = (4, 1);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::F);
+    h.run_steps(3);
+    assert_eq!(h.state().search.query, "\n  ");
+    h.get_by_label("Показать замену (Ctrl+H)").click();
+    h.run_steps(3);
+    h.key_press_modifiers(egui::Modifiers::ALT, egui::Key::Enter);
+    h.run_steps(2);
+    h.event(egui::Event::Text(" ".into()));
+    h.run_steps(2);
+    h.get_by_label("Заменить все").click();
+    h.run_steps(3);
+    assert_eq!(h.state().docs[active].text(), "a\n b\n c");
+}
+
+#[test]
+#[ignore]
 fn ui_find_and_replace_in_document() {
     let home = sandbox("find");
     let file = home.join("a.txt");
