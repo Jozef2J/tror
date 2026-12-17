@@ -417,12 +417,21 @@ impl TrorApp {
             return;
         };
         let key = dock::plugin_key(worker.id(), &def.id);
-        let pane = Pane::Plugin(key);
-        let shown = dock::has(&self.dock, pane);
-        self.settings.show(&mut self.dock, pane);
-        if !shown {
+        if self.show_plugin_pane(key) {
             self.plugin_panel_opened(key);
         }
+    }
+
+    fn show_plugin_pane(&mut self, key: u64) -> bool {
+        let pane = Pane::Plugin(key);
+        if self.settings.is_detached(pane) {
+            let viewport = egui::ViewportId::from_hash_of(("tror_window", pane));
+            self.ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Focus);
+            return false;
+        }
+        let shown = dock::has(&self.dock, pane);
+        self.settings.show(&mut self.dock, pane);
+        !shown
     }
 
     pub(in crate::app) fn open_plugin_settings(&mut self, plugin: usize) {
@@ -575,8 +584,7 @@ impl TrorApp {
                 }
             }
             Effect::ShowPanel(id) => {
-                self.settings
-                    .show(&mut self.dock, Pane::Plugin(dock::plugin_key(&plugin_id, &id)));
+                self.show_plugin_pane(dock::plugin_key(&plugin_id, &id));
             }
             _ => {}
         }

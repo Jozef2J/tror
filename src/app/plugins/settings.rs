@@ -111,13 +111,13 @@ fn inline(ui: &mut Ui, pal: &Palette, def: &SettingDef, value: &mut Value) {
             }
             return;
         }
-        ui.label(RichText::new(&def.title).color(pal.text));
+        let label = ui.label(RichText::new(&def.title).color(pal.text));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if !def.unit.is_empty() {
                 ui.label(RichText::new(&def.unit).color(pal.subtext));
             }
             let mut n = value.as_f64().unwrap_or(0.0);
-            if tror_ui::numbers::number(ui, &mut n, 0.0..=f64::MAX, 90.0, true)
+            if tror_ui::numbers::number(ui, &mut n, 0.0..=f64::MAX, 90.0, true).labelled_by(label.id)
                 .changed()
             {
                 *value = json!(n);
