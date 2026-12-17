@@ -1431,18 +1431,18 @@ fn advanced_tab(
         .min_col_width(LABEL_W)
         .show(ui, |ui| {
             ui.label(tr!("Таймаут, с"));
-            crate::widgets::number(ui, &mut tune.timeout, 0..=600, 60.0, false)
+            tror_ui::numbers::number(ui, &mut tune.timeout, 0..=600, 60.0, false)
                 .on_hover_text(tr!("0 — как в настройках"));
             ui.end_row();
             ui.label(tr!("Keepalive, с"));
-            crate::widgets::number(ui, &mut tune.keepalive, 0..=3600, 60.0, false)
+            tror_ui::numbers::number(ui, &mut tune.keepalive, 0..=3600, 60.0, false)
             .on_hover_text(tr!(
                 "Как часто проверять простаивающее соединение, чтобы сервер его не закрыл"
             ));
             ui.end_row();
             ui.label(tr!("Передач одновременно"));
             let mut lanes = tune.max_conn.max(1);
-            if crate::widgets::number(ui, &mut lanes, 1..=8, 60.0, false)
+            if tror_ui::numbers::number(ui, &mut lanes, 1..=8, 60.0, false)
                 .on_hover_text(tr!("Сколько файлов скачивать или загружать сразу; каждая передача сверх первой открывает своё соединение"))
                 .changed()
             {
@@ -1492,7 +1492,7 @@ fn advanced_tab(
                 });
                 ui.end_row();
                 ui.label(tr!("Сдвиг времени, ч"));
-                crate::widgets::number(ui, &mut tune.time_shift, -14..=14, 60.0, false)
+                tror_ui::numbers::number(ui, &mut tune.time_shift, -14..=14, 60.0, false)
                     .on_hover_text(tr!("На сколько часов время сервера в списке LIST отличается от вашего; MLSD передаёт время точно"));
                 ui.end_row();
             });

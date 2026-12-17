@@ -1,4 +1,4 @@
-use eframe::egui::{self, TextBuffer, TextEdit, Ui, text::CharIndex};
+use egui::{self, TextBuffer, TextEdit, Ui, text::CharIndex};
 
 struct Number {
     text: String,

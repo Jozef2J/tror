@@ -401,7 +401,7 @@ impl TrorApp {
             ui.set_width(260.0);
             crate::widgets::title(ui, pal, tr!("Перейти к строке"));
             ui.add_space(4.0);
-            let field = crate::widgets::digits(ui, input, f32::INFINITY, tr!("номер строки"), false);
+            let field = tror_ui::numbers::digits(ui, input, f32::INFINITY, tr!("номер строки"), false);
             field.request_focus();
             if ui.input(|i| i.key_pressed(Key::Enter)) {
                 go = true;

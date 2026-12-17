@@ -565,7 +565,9 @@ impl TrorApp {
             }
             Effect::Panel(id, tree) => {
                 let key = dock::plugin_key(&plugin_id, &id);
-                if tree["pinned"] == true && !self.pane_open(Pane::Plugin(key)) {
+                if tree["pinned"] == true && !dock::has(&self.dock, Pane::Plugin(key))
+                    && !self.settings.is_detached(Pane::Plugin(key))
+                {
                     let event = json!({"method":"event","params":{"name":"panel_closed","panel":id}});
                     self.plugin_send(plugin, event, self.active_target());
                 } else if let Some(panel) = self.plugin_panels.get_mut(&key) {

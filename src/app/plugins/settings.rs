@@ -117,7 +117,7 @@ fn inline(ui: &mut Ui, pal: &Palette, def: &SettingDef, value: &mut Value) {
                 ui.label(RichText::new(&def.unit).color(pal.subtext));
             }
             let mut n = value.as_f64().unwrap_or(0.0);
-            if crate::widgets::number(ui, &mut n, 0.0..=f64::MAX, 90.0, true)
+            if tror_ui::numbers::number(ui, &mut n, 0.0..=f64::MAX, 90.0, true)
                 .changed()
             {
                 *value = json!(n);

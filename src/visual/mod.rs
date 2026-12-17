@@ -1034,7 +1034,7 @@ impl Visual {
                     for (label, value) in [(tr!("Строк"), rows), (tr!("Столбцов"), cols)] {
                         ui.horizontal(|ui| {
                             ui.add_sized([110.0, 24.0], egui::Label::new(label));
-                            crate::widgets::digits(ui, value, f32::INFINITY, "", false);
+                            tror_ui::numbers::digits(ui, value, f32::INFINITY, "", false);
                         });
                     }
                     row(ui, tr!("Ширина"), width);

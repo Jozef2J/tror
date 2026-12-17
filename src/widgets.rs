@@ -237,8 +237,7 @@ pub fn wrapped_row<R>(ui: &mut Ui, margin: f32, add: impl FnOnce(&mut Ui) -> R) 
         .inner
 }
 
-mod numbers;
-pub use numbers::{digits, number};
+use tror_ui::numbers::{digits, number};
 
 pub fn port_field(ui: &mut Ui, port: &mut u16, width: f32) -> egui::Response {
     number(ui, port, 1..=65535, width, false)
