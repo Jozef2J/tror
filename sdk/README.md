@@ -81,7 +81,7 @@ Put `plugin.json` and the built file (renamed to `plugin.wasm`) into a zip and i
 | `domains` | Addresses the plugin calls over HTTP, e.g. `["api.github.com", "*.gitlab.com"]`. Any other address needs the user's permission once; the answer is remembered. |
 | `events` | Events the plugin subscribes to: `saved`, `opened`, `changed` (0.4 s after the last edit, once per version), `activeChanged`. |
 | `commands` | Menu items under **Plugins**. `key` is an optional shortcut. |
-| `panels` | Dockable panels. `dock`: `left` (default), `bottom` or `center`. |
+| `panels` | Dockable panels. Since 0.62, a browser tab can name a declared panel with the optional <code>panel</code> property. Its context menu opens that panel using the normal <code>panel_open</code> callback. A tree with <code>pinned: true</code> hides the tab strip. Publishing it after closing sends a <code>panel_closed</code> event with its panel ID. `dock`: `left` (default), `bottom` or `center`. |
 | `settings` | Typed settings (`text`, `bool`, `number`, `choice`, `secret`) edited in **Settings…** of the plugin; read with `host::setting`. A `secret` (token, API key) is kept in the OS credential store and never given to the plugin: `host::setting` returns only `true`/`false`, and TrorPad puts the value in place of `{secret:key}` in the URL, headers or body of `host::http`. |
 
 ## Permissions

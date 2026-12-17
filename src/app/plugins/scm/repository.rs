@@ -140,7 +140,7 @@ mod tests {
     fn repository_navigation_and_remote_actions() {
         for (width, dark) in [(220.0, true), (360.0, false), (680.0, true)] {
             let pal = crate::theme::palette(dark, 0, &Default::default());
-            let node = json!({"type":"remote","browser":true,"tab":"branches","branch":"main","branches":["main","feature/a"],"location":"GitHub","tabs":[{"id":"files","label":"Файлы"},{"id":"changes","label":"Изменения"},{"id":"graph","label":"Граф"},{"id":"branches","label":"Ветки"},{"id":"pulls","label":"Запросы"},{"id":"issues","label":"Задачи"},{"id":"runs","label":"Сборки"}]});
+            let node = json!({"type":"remote","browser":true,"tab":"branches","branch":"main","branches":["main","feature/a"],"location":"GitHub","tabs":[{"id":"files","label":"Файлы"},{"id":"changes","label":"Изменения"},{"id":"graph","label":"Граф","panel":"git-graph"},{"id":"branches","label":"Ветки"},{"id":"pulls","label":"Запросы"},{"id":"issues","label":"Задачи"},{"id":"runs","label":"Сборки"}]});
             let mut h = Harness::builder()
                 .with_size(egui::vec2(width, 600.0))
                 .build_ui_state(
@@ -151,6 +151,11 @@ mod tests {
                     Vec::new(),
                 );
             h.run_steps(3);
+            h.get_by_label("Граф").click_secondary();
+            h.run_steps(3);
+            h.get_by_label("Открыть в отдельной панели").click();
+            h.run_steps(3);
+            assert!(h.state().iter().any(|(k, v)| k == "dock_tab" && v["panel"] == "git-graph"));
             h.get_by_label("Сборки").click();
             h.run_steps(2);
             assert!(

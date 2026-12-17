@@ -208,151 +208,108 @@ impl RemotePanel {
         let mut action = None;
         let mut open = true;
         let drag = batch.drag;
-        let id = egui::ViewportId::from_hash_of(("tror_batch", self.id));
-        let height = self.batch_height.max(150.0);
-        let mut builder = egui::ViewportBuilder::default()
-            .with_title(title)
-            .with_decorations(false)
-            .with_resizable(false)
-            .with_taskbar(false)
-            .with_inner_size([408.0, height]);
-        if !self.batch_placed
-            && let Some(root) = ctx.input(|i| i.viewport().outer_rect)
-        {
-            builder = builder.with_position(root.center() - egui::vec2(204.0, height / 2.0));
-            self.batch_placed = true;
-        }
-        let mut used = height;
-        self.batch_title = Some(title);
         let paused = self.paused;
-        ctx.show_viewport_immediate(id, builder, |ui, _class| {
-            let ctx = ui.ctx().clone();
-            if ctx.input(|i| i.viewport().close_requested()) {
-                open = false;
-            }
-            egui::CentralPanel::default()
-                .frame(
-                    egui::Frame::new()
-                        .fill(pal.mantle)
-                        .stroke(egui::Stroke::new(1.0, pal.border))
-                        .inner_margin(egui::Margin::symmetric(14, 12)),
-                )
+        let bounds = ctx.content_rect();
+        crate::widgets::dialog(("tror_batch", self.id), pal).show(ctx, |ui| {
+            ui.set_width((bounds.width() - 56.0).clamp(1.0, 380.0));
+            egui::ScrollArea::vertical()
+                .max_height((bounds.height() - 56.0).max(1.0))
                 .show(ui, |ui| {
-                    let grip = ui.interact(
-                        ui.max_rect(),
-                        ui.scope_id().with("tror_batch_drag"),
-                        Sense::click_and_drag(),
-                    );
-                    if grip.drag_started() {
-                        ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                    if crate::widgets::window_header(ui, pal, title, true) {
+                        open = false;
                     }
-                    let content = ui
-                        .scope(|ui| {
-                            ui.set_width(380.0);
-                            if crate::widgets::window_header(ui, pal, title, true) {
-                                open = false;
-                            }
-                            ui.add_space(2.0);
-                        ui.spacing_mut().item_spacing.y = 6.0;
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(tf!("Куда: {target}", "To: {target}")).color(pal.subtext),
-                            )
-                            .truncate(),
-                        );
-                        let state = if let Some(spent) = finished {
-                            format!("{outcome} · {}", duration_label(spent))
-                        } else if cleaning {
-                            tr!("Проверка перед удалением…").to_owned()
-                        } else if walking {
-                            tr!("Подсчёт объёма…").to_owned()
-                        } else if paused {
-                            tr!("Пауза").to_owned()
-                        } else {
-                            running.clone().unwrap_or_else(|| tr!("Ожидание…").to_owned())
-                        };
-                        let success = finished.is_some() && outcome == tr!("Готово");
-                        let (state, tone) = if success && drag {
-                            (tr!("✓ Готово — отпустите файлы в нужном месте").to_owned(), crate::widgets::ok_color(ui))
-                        } else if success {
-                            (format!("✓ {state}"), crate::widgets::ok_color(ui))
-                        } else if finished.is_some() {
-                            (state, pal.warn)
-                        } else {
-                            (state, pal.text)
-                        };
-                        ui.add(egui::Label::new(RichText::new(state).color(tone)).truncate());
-                        ui.add(
-                            egui::ProgressBar::new(fraction)
-                                .desired_height(8.0)
-                                .fill(if success { tone } else { pal.accent })
-                                .corner_radius(4.0),
-                        );
-                        let volume = if total > 0 {
-                            tf!("{} из {} · {}%", "{} of {} · {}%",
-                                size_label(bytes as usize),
-                                size_label(total as usize),
-                                (fraction * 100.0) as u32
-                            )
-                        } else {
-                            size_label(bytes as usize)
-                        };
-                        ui.label(RichText::new(volume).small().color(pal.subtext));
-                        let mut line = tf!("Файлы: {done} из {files}", "Files: {done} of {files}");
-                        if failed > 0 {
-                            line.push_str(&tf!(" · ошибок: {failed}", " · errors: {failed}"));
+                    ui.add_space(2.0);
+                    ui.spacing_mut().item_spacing.y = 6.0;
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(tf!("Куда: {target}", "To: {target}")).color(pal.subtext),
+                        )
+                        .truncate(),
+                    );
+                    let state = if let Some(spent) = finished {
+                        format!("{outcome} · {}", duration_label(spent))
+                    } else if cleaning {
+                        tr!("Проверка перед удалением…").to_owned()
+                    } else if walking {
+                        tr!("Подсчёт объёма…").to_owned()
+                    } else if paused {
+                        tr!("Пауза").to_owned()
+                    } else {
+                        running.clone().unwrap_or_else(|| tr!("Ожидание…").to_owned())
+                    };
+                    let success = finished.is_some() && outcome == tr!("Готово");
+                    let (state, tone) = if success && drag {
+                        (tr!("✓ Готово — отпустите файлы в нужном месте").to_owned(), crate::widgets::ok_color(ui))
+                    } else if success {
+                        (format!("✓ {state}"), crate::widgets::ok_color(ui))
+                    } else if finished.is_some() {
+                        (state, pal.warn)
+                    } else {
+                        (state, pal.text)
+                    };
+                    ui.add(egui::Label::new(RichText::new(state).color(tone)).truncate());
+                    ui.add(
+                        egui::ProgressBar::new(fraction)
+                            .desired_height(8.0)
+                            .fill(if success { tone } else { pal.accent })
+                            .corner_radius(4.0),
+                    );
+                    let volume = if total > 0 {
+                        tf!("{} из {} · {}%", "{} of {} · {}%",
+                            size_label(bytes as usize),
+                            size_label(total as usize),
+                            (fraction * 100.0) as u32
+                        )
+                    } else {
+                        size_label(bytes as usize)
+                    };
+                    ui.label(RichText::new(volume).small().color(pal.subtext));
+                    let mut line = tf!("Файлы: {done} из {files}", "Files: {done} of {files}");
+                    if failed > 0 {
+                        line.push_str(&tf!(" · ошибок: {failed}", " · errors: {failed}"));
+                    }
+                    if finished.is_none() && speed > 0.0 {
+                        line.push_str(&tf!(" · {}/с", " · {}/s", size_label(speed as usize)));
+                        if total > bytes && !walking {
+                            let left = (total - bytes) as f64 / speed;
+                            line.push_str(&tf!(" · осталось ~{}", " · about {} left",
+                                duration_label(std::time::Duration::from_secs_f64(left))
+                            ));
                         }
-                        if finished.is_none() && speed > 0.0 {
-                            line.push_str(&tf!(" · {}/с", " · {}/s", size_label(speed as usize)));
-                            if total > bytes && !walking {
-                                let left = (total - bytes) as f64 / speed;
-                                line.push_str(&tf!(" · осталось ~{}", " · about {} left",
-                                    duration_label(std::time::Duration::from_secs_f64(left))
-                                ));
+                    }
+                    let color = if failed > 0 { pal.warn } else { pal.subtext };
+                    ui.label(RichText::new(line).small().color(color));
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        if finished.is_none() {
+                            let label = if paused { tr!("Продолжить") } else { tr!("Остановить") };
+                            if !cleaning && ui.add(crate::widgets::primary(label, pal).min_size(crate::widgets::ACTION)).lit(ui).clicked() {
+                                action = Some(0);
+                            }
+                            if ui.add(crate::widgets::secondary(tr!("Отменить"), pal).min_size(crate::widgets::ACTION)).clicked() {
+                                action = Some(1);
+                            }
+                            if ui.add(crate::widgets::secondary(tr!("Скрыть"), pal).min_size(crate::widgets::ACTION)).clicked() {
+                                action = Some(2);
+                            }
+                        } else {
+                            if retry
+                                && ui.add(crate::widgets::primary(tr!("Повторить"), pal).min_size(crate::widgets::ACTION)).lit(ui).clicked()
+                            {
+                                action = Some(3);
+                            }
+                            if (folder.is_some() || remote_dir.is_some())
+                                && ui.add(crate::widgets::secondary(tr!("Открыть папку"), pal).min_size(crate::widgets::ACTION)).clicked()
+                            {
+                                action = Some(4);
+                            }
+                            if ui.add(crate::widgets::secondary(tr!("Закрыть"), pal).min_size(crate::widgets::ACTION)).clicked() {
+                                action = Some(5);
                             }
                         }
-                        let color = if failed > 0 { pal.warn } else { pal.subtext };
-                        ui.label(RichText::new(line).small().color(color));
-                        ui.add_space(4.0);
-                        ui.horizontal(|ui| {
-                            if finished.is_none() {
-                                let label = if paused { tr!("Продолжить") } else { tr!("Остановить") };
-                                if !cleaning && ui.add(crate::widgets::primary(label, pal).min_size(crate::widgets::ACTION)).lit(ui).clicked() {
-                                    action = Some(0);
-                                }
-                                if ui.add(crate::widgets::secondary(tr!("Отменить"), pal).min_size(crate::widgets::ACTION)).clicked() {
-                                    action = Some(1);
-                                }
-                                if ui.add(crate::widgets::secondary(tr!("Скрыть"), pal).min_size(crate::widgets::ACTION)).clicked() {
-                                    action = Some(2);
-                                }
-                            } else {
-                                if retry
-                                    && ui.add(crate::widgets::primary(tr!("Повторить"), pal).min_size(crate::widgets::ACTION)).lit(ui).clicked()
-                                {
-                                    action = Some(3);
-                                }
-                                if (folder.is_some() || remote_dir.is_some())
-                                    && ui.add(crate::widgets::secondary(tr!("Открыть папку"), pal).min_size(crate::widgets::ACTION)).clicked()
-                                {
-                                    action = Some(4);
-                                }
-                                if ui.add(crate::widgets::secondary(tr!("Закрыть"), pal).min_size(crate::widgets::ACTION)).clicked() {
-                                    action = Some(5);
-                                }
-                            }
-                        });
-
-                        })
-                        .response
-                        .rect;
-                    used = (content.height() + 24.0).round();
+                    });
                 });
         });
-        if (used - self.batch_height).abs() > 0.5 {
-            self.batch_height = used;
-            ctx.send_viewport_cmd_to(id, egui::ViewportCommand::InnerSize(egui::vec2(408.0, used)));
-        }
         if !open {
             action = Some(if finished.is_some() { 5 } else { 2 });
         }

@@ -283,10 +283,6 @@ pub struct RemotePanel {
     promise: Option<std::sync::Arc<crate::system::promise::Promise>>,
     pub drag_done: std::sync::Arc<std::sync::Mutex<Option<bool>>>,
     notice: Option<String>,
-    batch_height: f32,
-    batch_placed: bool,
-    batch_owned: bool,
-    batch_title: Option<&'static str>,
     drop_zone: Option<Rect>,
     drop_dirs: Vec<(Rect, String)>,
     external_hover: Option<String>,
@@ -390,10 +386,6 @@ impl RemotePanel {
             promise: None,
             drag_done: Default::default(),
             notice: None,
-            batch_height: 0.0,
-            batch_placed: false,
-            batch_owned: false,
-            batch_title: None,
             drop_zone: None,
             drop_dirs: Vec::new(),
             external_hover: None,
@@ -496,14 +488,6 @@ impl RemotePanel {
         {
             promise.fulfil(paths);
             self.out_drag = None;
-        }
-    }
-
-    pub fn adopt_window(&mut self, adopt: impl Fn(&str) -> bool) {
-        if let Some(title) = self.batch_title.take()
-            && !self.batch_owned
-        {
-            self.batch_owned = adopt(title);
         }
     }
 
@@ -1722,6 +1706,28 @@ impl RemotePanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn upload_dialog_stays_inside_the_editor_after_refocus() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        for (width, dark) in [(320.0, true), (920.0, false)] {
+            let pal = crate::theme::palette(dark, 0, &Default::default());
+            let mut panel = RemotePanel::new(9);
+            let batch = panel.batch();
+            batch.uploads = true;
+            batch.target = "/images/".repeat(12);
+            batch.add("image.png".into(), 300);
+            let mut h = Harness::builder().with_size(egui::vec2(width, 420.0))
+                .build_ui(move |ui| panel.batch_window(ui.ctx(), &pal));
+            h.run_steps(3);
+            for focused in [false, true] {
+                h.event(egui::Event::WindowFocused(focused));
+                h.run_steps(3);
+                let rect = h.get_by_label(tr!("Скрыть")).rect();
+                assert!(rect.left() >= 0.0 && rect.right() <= width && rect.bottom() <= 420.0);
+            }
+        }
+    }
 
     #[test]
     fn cancelled_mirror_keeps_local_extras_until_downloads_finish() {

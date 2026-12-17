@@ -257,7 +257,15 @@ impl eframe::App for TrorApp {
         for (text, ok) in crate::system::trace::take_popups() {
             self.popups.push((text, ok, now));
         }
+        let focused = ctx.input(|i| i.focused);
+        if !focused || self.popups_paused {
+            for (_, _, at) in &mut self.popups {
+                *at = now;
+            }
+        }
+        self.popups_paused = !focused;
         self.popups.retain(|(_, _, at)| now - at < 6.0);
+        self.popups.drain(..self.popups.len().saturating_sub(24));
         for index in 0..self.remotes.len() {
             let events = self.remotes[index].poll();
             self.remote_events(&ctx, index, events);
@@ -428,9 +436,6 @@ impl eframe::App for TrorApp {
                 .show_inside(ui, self);
         });
         actions.append(&mut self.queued);
-        for panel in &mut self.remotes {
-            panel.adopt_window(owner::adopt);
-        }
         if let Some((_, Pane::Doc(id))) = dock.find_active_focused()
             && let Some(index) = self.docs.iter().position(|d| d.id == *id)
             && index != self.active
@@ -834,8 +839,13 @@ impl TrorApp {
             }
             ProjectEvent::Toast(text) => self.notify(text, now),
             ProjectEvent::Opened(path) => {
-                let key=dock::plugin_key("git","git");
-                if second == self.git_second && self.pane_open(Pane::Plugin(key)) && self.plugin_panels.get(&key).is_some_and(|p|p.tree["root"].as_str()!=path.to_str()) {
+                if second == self.git_second
+                    && let Some((&key, _)) = self.plugin_panels.iter().find(|(key, p)| {
+                        self.pane_open(Pane::Plugin(**key))
+                            && self.plugins.worker(p.plugin).is_some_and(|w| w.id() == "git")
+                            && p.tree["root"].as_str() != path.to_str()
+                    })
+                {
                     self.plugin_panel_opened(key);
                 }
                 self.settings.remember_project(path, second);

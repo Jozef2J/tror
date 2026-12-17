@@ -237,34 +237,11 @@ pub fn wrapped_row<R>(ui: &mut Ui, margin: f32, add: impl FnOnce(&mut Ui) -> R) 
         .inner
 }
 
+mod numbers;
+pub use numbers::{digits, number};
+
 pub fn port_field(ui: &mut Ui, port: &mut u16, width: f32) -> egui::Response {
-    let id = ui
-        .scope_id()
-        .with(("tror_port", port as *const u16 as usize));
-    let mut text = ui
-        .data(|d| d.get_temp::<String>(id))
-        .unwrap_or_else(|| port.to_string());
-    let response = ui.add(
-        TextEdit::singleline(&mut text)
-            .desired_width(width)
-            .char_limit(5)
-            .hint_text(tr!("порт")),
-    );
-    let digits: String = text.chars().filter(char::is_ascii_digit).collect();
-    if digits != text {
-        text = digits;
-    }
-    if let Ok(value) = text.parse::<u32>()
-        && (1..=65535).contains(&value)
-    {
-        *port = value as u16;
-    }
-    if response.has_focus() {
-        ui.data_mut(|d| d.insert_temp(id, text));
-    } else {
-        ui.data_mut(|d| d.remove::<String>(id));
-    }
-    response
+    number(ui, port, 1..=65535, width, false)
 }
 
 pub fn dots_button(ui: &mut Ui, pal: &Palette) -> egui::Response {
@@ -564,11 +541,7 @@ pub fn perm_grid(ui: &mut Ui, pal: &Palette, mode: &mut u32, octal: &mut String)
     }
     ui.horizontal(|ui| {
         ui.label(tr!("Числом"));
-        let field = ui.add(
-            TextEdit::singleline(octal)
-                .desired_width(60.0)
-                .font(egui::TextStyle::Monospace),
-        );
+        let field = digits(ui, octal, 60.0, "", true);
         if field.changed()
             && let Some(value) = parse_mode(octal)
         {
@@ -751,40 +724,6 @@ mod tests {
     }
 }
 
-fn step_button(ui: &mut Ui, pal: &Palette, plus: bool, enabled: bool) -> bool {
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(24.0, 24.0), Sense::click());
-    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-    let lit = enabled && response.hovered();
-    ui.painter()
-        .rect_filled(rect, 6.0, if lit { pal.surface_hover } else { pal.surface });
-    let color = if !enabled {
-        pal.faint.gamma_multiply(0.5)
-    } else if lit {
-        pal.text
-    } else {
-        pal.subtext
-    };
-    let scale = ui.ctx().pixels_per_point();
-    let snap = |v: f32| (v * scale).round() / scale;
-    let thick = (1.5 * scale).round().max(1.0) / scale;
-    let arm = snap(4.0);
-    let x = snap(rect.center().x - thick / 2.0);
-    let y = snap(rect.center().y - thick / 2.0);
-    ui.painter().rect_filled(
-        Rect::from_min_size(egui::pos2(x - arm, y), egui::vec2(arm * 2.0 + thick, thick)),
-        0.0,
-        color,
-    );
-    if plus {
-        ui.painter().rect_filled(
-            Rect::from_min_size(egui::pos2(x, y - arm), egui::vec2(thick, arm * 2.0 + thick)),
-            0.0,
-            color,
-        );
-    }
-    enabled && response.clicked()
-}
-
 pub fn stepper(
     ui: &mut Ui,
     pal: &Palette,
@@ -794,49 +733,17 @@ pub fn stepper(
     step: f32,
     suffix: &str,
 ) -> bool {
-    let decimals = if step.fract() == 0.0 {
-        0
-    } else if (step * 10.0).fract().abs() < 1e-4 {
-        1
-    } else {
-        2
-    };
-    let snap = |v: f32| ((v / step).round() * step).clamp(min, max);
     let before = *value;
-    ui.horizontal(|ui| {
+    ui.push_id(key, |ui| ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        if step_button(ui, pal, false, *value > min + step * 0.01) {
-            *value = snap(*value - step);
-        }
-        let id = ui.scope_id().with(("tror_stepper", key));
-        let shown = format!("{:.*}", decimals, *value);
-        let mut text = ui
-            .data(|d| d.get_temp::<String>(id))
-            .unwrap_or_else(|| shown.clone());
-        let field = ui.add(
-            TextEdit::singleline(&mut text)
-                .desired_width(
-                    (format!("{:.*}", decimals, max).len() as f32 * 8.0 + 14.0).max(46.0),
-                )
-                .align(egui::Align2::CENTER_CENTER),
-        );
-        if field.has_focus() {
-            ui.data_mut(|d| d.insert_temp(id, text));
-        } else if field.lost_focus() {
-            if let Ok(parsed) = text.trim().replace(',', ".").parse::<f32>()
-                && parsed.is_finite()
-            {
-                *value = snap(parsed);
-            }
-            ui.data_mut(|d| d.remove::<String>(id));
-        }
-        if step_button(ui, pal, true, *value < max - step * 0.01) {
-            *value = snap(*value + step);
+        let field = number(ui, value, min..=max, 64.0, step.fract() != 0.0);
+        if field.lost_focus() {
+            *value = ((*value / step).round() * step).clamp(min, max);
         }
         if !suffix.is_empty() {
             ui.label(egui::RichText::new(suffix).color(pal.faint));
         }
-    });
+    }));
     (*value - before).abs() > f32::EPSILON
 }
 

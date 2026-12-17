@@ -1031,8 +1031,12 @@ impl Visual {
                 Dialog::Table { rows, cols, header, width, border } => {
                     crate::widgets::title(ui, pal, tr!("Таблица"));
                     ui.add_space(6.0);
-                    row(ui, tr!("Строк"), rows);
-                    row(ui, tr!("Столбцов"), cols);
+                    for (label, value) in [(tr!("Строк"), rows), (tr!("Столбцов"), cols)] {
+                        ui.horizontal(|ui| {
+                            ui.add_sized([110.0, 24.0], egui::Label::new(label));
+                            crate::widgets::digits(ui, value, f32::INFINITY, "", false);
+                        });
+                    }
                     row(ui, tr!("Ширина"), width);
                     row(ui, tr!("Рамка"), border);
                     ui.checkbox(header, tr!("Первая строка — заголовок"));

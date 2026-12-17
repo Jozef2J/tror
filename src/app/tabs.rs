@@ -986,7 +986,7 @@ impl TrorApp {
             let mut files = true;
             crate::widgets::segmented(ui, pal, &mut files, &[(false, tr!("Документ")), (true, tr!("Файлы"))], 90.0);
             if !files {
-                actions.push(Action::Find);
+                self.find_mode(false);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if crate::widgets::icon_button(ui, pal, Icon::Close).on_hover_text(tr!("Закрыть (Esc)")).clicked() {

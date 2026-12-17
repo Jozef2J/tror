@@ -257,6 +257,14 @@ fn tab_row(ui: &mut Ui, pal: &Palette, items: &[Value], current: &str, out: &mut
             } else {
                 response.on_hover_text(tip)
             };
+            if let Some(panel) = item["panel"].as_str() {
+                response.context_menu(|ui| {
+                    if ui.button(tr!("Открыть в отдельной панели")).clicked() {
+                        out.push(("dock_tab".into(), json!({"panel":panel})));
+                        ui.close();
+                    }
+                });
+            }
             if response.clicked() && !on {
                 out.push(("tab".into(), json!({"id": id})));
             }

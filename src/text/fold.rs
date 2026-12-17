@@ -71,6 +71,9 @@ impl Document {
             let next = self.short_line(line + 1).unwrap_or_default();
             return !next.trim_start().starts_with(CLOSE[kind]);
         }
+        if self.short_line(line).is_some_and(|s| crate::text::indent::closes_only(&s)) {
+            return false;
+        }
         let Some(base) = self.indent_at(line) else {
             return false;
         };
@@ -102,6 +105,9 @@ impl Document {
                     }
                 }
             }
+        }
+        if self.short_line(line).is_some_and(|s| crate::text::indent::closes_only(&s)) {
+            return None;
         }
         let base = self.indent_at(line)?;
         let mut end = line;
@@ -304,6 +310,8 @@ impl Document {
                         .map(|close| if closer[close] { close } else { close - 1 })
                         .filter(|end| *end > line)
                         .or(by_indent[line].filter(|_| ends[line].is_none()))
+                } else if closer[line] {
+                    None
                 } else {
                     by_indent[line].map(|end| self.closing_tail(line, end))
                 };
@@ -386,6 +394,16 @@ mod tests {
 
     fn doc(text: &str) -> Document {
         Document::from_text(text)
+    }
+
+    #[test]
+    fn closing_brace_with_missing_indent_cannot_start_a_fold() {
+        let mut d = Document::from_text("\tfunction a() {\n\t\twork();\n}\n\n\tfunction b() {\n\t\twork();\n\t}");
+        assert_eq!(d.block_around(2), Some((0, 2)));
+        assert_eq!(d.fold_end(2), None);
+        d.fold_all();
+        assert!(!d.is_folded(2));
+        assert!(d.is_folded(4));
     }
 
     #[test]
