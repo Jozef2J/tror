@@ -59,11 +59,11 @@ fn rollback_on_late_parse_error_and_reject_modified_file() {
     .unwrap();
     let plan = Script::open(f.path(), DbKind::Sqlite).unwrap();
     assert_eq!(plan.preview.len(), 20);
-    assert!(plan.execute(&mut db, &mut |_, _| {}).is_err());
+    assert!(execute(plan, &mut db, &mut |_, _| {}).is_err());
     assert!(db.query("SELECT * FROM t").unwrap().rows.is_empty());
     let plan = Script::open(f.path(), DbKind::Sqlite).unwrap();
     writeln!(f, "');").unwrap();
-    assert!(plan.execute(&mut db, &mut |_, _| {}).is_err());
+    assert!(execute(plan, &mut db, &mut |_, _| {}).is_err());
     let mut f = tempfile::NamedTempFile::new().unwrap();
     f.write_all(
         &encoding_rs::WINDOWS_1251
@@ -73,7 +73,7 @@ fn rollback_on_late_parse_error_and_reject_modified_file() {
     .unwrap();
     let plan = Script::open(f.path(), DbKind::Sqlite).unwrap();
     assert!(plan.legacy);
-    plan.execute(&mut db, &mut |_, _| {}).unwrap();
+    execute(plan, &mut db, &mut |_, _| {}).unwrap();
     assert_eq!(
         db.query("SELECT * FROM t").unwrap().rows[0][0].as_deref(),
         Some("Привет")
@@ -95,7 +95,7 @@ fn sqlite_dump_round_trip_over_row_and_cell_limits() {
     let plan = Script::open(&path, DbKind::Sqlite).unwrap();
     assert_eq!(plan.preview.len(), 20);
     let mut last = 0;
-    plan.execute(&mut db, &mut |n, _| {
+    execute(plan, &mut db, &mut |n, _| {
         assert!(n > last);
         last = n
     })
@@ -142,7 +142,7 @@ fn live_sql_dump() {
         let result = (|| -> Result<(), String> {
             save(&mut db, &src(schema), &path, &mut |_| {})?;
             db.query("DELETE FROM dump_test")?;
-            Script::open(&path, kind)?.execute(&mut db, &mut |_, _| {})?;
+            execute(Script::open(&path, kind)?, &mut db, &mut |_, _| {})?;
             let rows = db
                 .read_sql(&format!("SELECT note,{check},v FROM dump_test"), true)?
                 .rows;
@@ -187,8 +187,8 @@ fn large_script_uses_a_bounded_preview() {
     assert!(plan.size > 64 * 1024 * 1024);
     assert_eq!(plan.preview.len(), 20);
     assert!(plan.preview.iter().all(|s| s.chars().count() <= 301));
-    let event = plan.execute(&mut db, &mut |_, _| {}).unwrap();
-    assert!(matches!(event, Event::Imported(16384, 16384, _)));
+    let event = execute(plan, &mut db, &mut |_, _| {}).unwrap();
+    assert_eq!(event, (16384, 16384));
     assert_eq!(
         db.query("SELECT sum(length(v)) FROM sample").unwrap().rows[0][0].as_deref(),
         Some("67108864")
@@ -211,7 +211,7 @@ fn outer_transaction_is_applied_once_and_incomplete_dump_is_rolled_back() {
         )
         .unwrap();
         let plan = Script::open(f.path(), DbKind::Sqlite).unwrap();
-        assert_eq!(plan.execute(&mut db, &mut |_, _| {}).is_ok(), ok);
+        assert_eq!(execute(plan, &mut db, &mut |_, _| {}).is_ok(), ok);
         assert_eq!(db.query("SELECT * FROM t").unwrap().rows.len(), 1);
     }
 }

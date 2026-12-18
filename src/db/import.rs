@@ -124,7 +124,10 @@ pub(super) fn run(
     progress: &mut dyn FnMut(usize, usize),
 ) -> Result<Event, String> {
     let (statements, skipped, count) = match job {
-        Job::Sql(script) => return script.execute(engine, progress),
+        Job::Sql(script) => {
+            let (count, affected) = dump::execute(*script, engine, progress)?;
+            return Ok(Event::Imported(count, affected, Vec::new()));
+        }
         Job::Csv {
             table,
             header,
@@ -207,7 +210,7 @@ impl DbPanel {
             ui.add_space(10.0);
             ui.horizontal(|ui| {
                 let empty = match &import.job {
-                    Job::Sql(script) => script.preview.is_empty(),
+                    Job::Sql(_) => false,
                     Job::Csv { rows, .. } => rows.is_empty(),
                 };
                 if !empty && dialog_button(ui, pal, tr!("Выполнить"), true) {
