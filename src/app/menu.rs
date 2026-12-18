@@ -346,210 +346,217 @@ impl TrorApp {
                     actions.push(Action::ResetLayout);
                 }
             });
-            ui.menu_button(tr!("Подключения"), |ui| {
-                ui.set_min_width(280.0);
-                if item(ui, tr!("Все подключения…"), "", true) {
-                    crate::remote::ask_editor(crate::remote::Section::Hosts, None, false);
-                    ui.close();
-                }
-                ui.separator();
-                let label = if self.pane_open(Pane::Hosts) {
-                    tr!("Скрыть удалённые хосты")
-                } else {
-                    tr!("Удалённые хосты (SFTP/FTP)")
-                };
-                if item(ui, label, &key("hosts"), true) {
-                    actions.push(Action::Toggle(Pane::Hosts));
-                }
-                let extra: Vec<(Pane, String, String)> = self
-                    .hosts_panes()
-                    .into_iter()
-                    .skip(1)
-                    .filter(|pane| {
-                        let i = pane.host_index().unwrap_or(0);
-                        self.host_shown(i) || self.remotes[i].in_use()
-                    })
-                    .map(|pane| {
-                        let n = pane.host_index().unwrap_or(0) + 1;
-                        (
-                            pane,
-                            tf!("Подключение {n} (SFTP/FTP)", "Connection {n} (SFTP/FTP)"),
-                            tf!("Скрыть подключение {n}", "Hide connection {n}"),
-                        )
-                    })
-                    .collect();
-                for (pane, show, hide) in &extra {
-                    let label = if self.pane_open(*pane) { hide } else { show };
-                    if item(ui, label, "", true) {
-                        actions.push(Action::Toggle(*pane));
+            let mut sections = |ui: &mut Ui| {
+                ui.menu_button(tr!("Подключения"), |ui| {
+                    ui.set_min_width(280.0);
+                    if item(ui, tr!("Все подключения…"), "", true) {
+                        crate::remote::ask_editor(crate::remote::Section::Hosts, None, false);
+                        ui.close();
                     }
-                }
-                if self.remotes.len() < 16 && item(ui, tr!("Ещё одно подключение"), "", true)
-                {
-                    actions.push(Action::AddHosts);
-                }
-                ui.separator();
-                for (pane, show, hide, shortcut) in [
-                    (Pane::Console, tr!("Консоль (SSH, Telnet, Mosh)"), tr!("Скрыть консоль"), "console"),
-                    (Pane::Db, tr!("База данных"), tr!("Скрыть базу данных"), "db"),
-                    (Pane::Make, tr!("Makefile"), tr!("Скрыть Makefile"), "make"),
-                ] {
-                    let label = if self.pane_open(pane) { hide } else { show };
-                    if item(ui, label, &key(shortcut), true) {
-                        actions.push(Action::Toggle(pane));
-                    }
-                }
-                ui.separator();
-                let backups = crate::remote::backups_dir().filter(|d| d.is_dir());
-                if item(ui, tr!("Резервные копии с серверов"), "", backups.is_some())
-                    && let Some(dir) = backups
-                    && let Err(e) = crate::text::preview::open_folder(&dir)
-                {
-                    let now = ui.input(|i| i.time);
-                    self.notify(
-                        tf!(
-                            "Не удалось открыть папку: {e}",
-                            "Could not open the folder: {e}"
-                        ),
-                        now,
-                    );
-                }
-                if item(ui, tr!("Подключение ИИ-агентов…"), "", true) {
-                    actions.push(Action::Agents);
-                }
-            });
-            ui.menu_button(tr!("Инструменты"), |ui| {
-                ui.set_min_width(260.0);
-                let label = if self.pane_open(Pane::Diff) {
-                    tr!("Скрыть сравнение файлов")
-                } else {
-                    tr!("Сравнение файлов")
-                };
-                if item(ui, label, "", true) {
-                    actions.push(Action::Toggle(Pane::Diff));
-                }
-                if item(
-                    ui,
-                    tr!("Сравнить с другим файлом"),
-                    &key("compare"),
-                    has_doc,
-                ) {
-                    actions.push(Action::Compare);
-                }
-                if item(ui, tr!("Предпросмотр в браузере"), &key("preview"), has_doc)
-                {
-                    actions.push(Action::Preview);
-                }
-                ui.separator();
-                ui.menu_button(tr!("Макросы"), |ui| {
-                    ui.set_min_width(260.0);
-                    let record = if self.macros.recording {
-                        tr!("Остановить запись макроса")
+                    ui.separator();
+                    let label = if self.pane_open(Pane::Hosts) {
+                        tr!("Скрыть удалённые хосты")
                     } else {
-                        tr!("Записать макрос")
+                        tr!("Удалённые хосты (SFTP/FTP)")
                     };
-                    if item(ui, record, &key("macro_record"), has_doc) {
-                        actions.push(Action::MacroRecord);
+                    if item(ui, label, &key("hosts"), true) {
+                        actions.push(Action::Toggle(Pane::Hosts));
                     }
-                    let ready = has_doc && !self.macros.recording && !self.macros.events.is_empty();
-                    if item(ui, tr!("Выполнить макрос"), &key("macro_play"), ready) {
-                        actions.push(Action::MacroPlay);
+                    let extra: Vec<(Pane, String, String)> = self
+                        .hosts_panes()
+                        .into_iter()
+                        .skip(1)
+                        .filter(|pane| {
+                            let i = pane.host_index().unwrap_or(0);
+                            self.host_shown(i) || self.remotes[i].in_use()
+                        })
+                        .map(|pane| {
+                            let n = pane.host_index().unwrap_or(0) + 1;
+                            (
+                                pane,
+                                tf!("Подключение {n} (SFTP/FTP)", "Connection {n} (SFTP/FTP)"),
+                                tf!("Скрыть подключение {n}", "Hide connection {n}"),
+                            )
+                        })
+                        .collect();
+                    for (pane, show, hide) in &extra {
+                        let label = if self.pane_open(*pane) { hide } else { show };
+                        if item(ui, label, "", true) {
+                            actions.push(Action::Toggle(*pane));
+                        }
                     }
-                    if item(ui, tr!("Выполнить несколько раз…"), "", ready) {
-                        actions.push(Action::MacroDialog(false));
+                    if self.remotes.len() < 16 && item(ui, tr!("Ещё одно подключение"), "", true)
+                    {
+                        actions.push(Action::AddHosts);
                     }
-                    if item(ui, tr!("Сохранить макрос…"), "", ready) {
-                        actions.push(Action::MacroDialog(true));
+                    ui.separator();
+                    for (pane, show, hide, shortcut) in [
+                        (Pane::Console, tr!("Консоль (SSH, Telnet, Mosh)"), tr!("Скрыть консоль"), "console"),
+                        (Pane::Db, tr!("База данных"), tr!("Скрыть базу данных"), "db"),
+                        (Pane::Make, tr!("Makefile"), tr!("Скрыть Makefile"), "make"),
+                    ] {
+                        let label = if self.pane_open(pane) { hide } else { show };
+                        if item(ui, label, &key(shortcut), true) {
+                            actions.push(Action::Toggle(pane));
+                        }
                     }
-                    let saved = self.settings.macro_names();
-                    if !saved.is_empty() {
-                        ui.menu_button(tr!("Сохранённые макросы"), |ui| {
-                            ui.set_min_width(220.0);
-                            for (index, name) in saved.iter().enumerate() {
-                                ui.menu_button(name, |ui| {
-                                    ui.set_min_width(180.0);
-                                    if item(ui, tr!("Выполнить"), "", has_doc) {
-                                        actions.push(Action::MacroLoad(index, true));
-                                    }
-                                    if item(ui, tr!("Сделать текущим"), "", true) {
-                                        actions.push(Action::MacroLoad(index, false));
-                                    }
-                                    if item(ui, tr!("Удалить"), "", true) {
-                                        actions.push(Action::MacroDelete(index));
-                                    }
-                                });
-                            }
-                        });
+                    ui.separator();
+                    let backups = crate::remote::backups_dir().filter(|d| d.is_dir());
+                    if item(ui, tr!("Резервные копии с серверов"), "", backups.is_some())
+                        && let Some(dir) = backups
+                        && let Err(e) = crate::text::preview::open_folder(&dir)
+                    {
+                        let now = ui.input(|i| i.time);
+                        self.notify(
+                            tf!(
+                                "Не удалось открыть папку: {e}",
+                                "Could not open the folder: {e}"
+                            ),
+                            now,
+                        );
+                    }
+                    if item(ui, tr!("Подключение ИИ-агентов…"), "", true) {
+                        actions.push(Action::Agents);
                     }
                 });
-            });
-            ui.menu_button(tr!("Плагины"), |ui| {
-                ui.set_min_width(260.0);
-                for (index, plugin) in self.plugins.external() {
-                    let shortcut = crate::system::keys::shortcut_label(&plugin.shortcut);
-                    if item(ui, &plugin.name, &shortcut, true) {
-                        actions.push(Action::Plugin(index));
-                    }
-                }
-                for (index, plugin) in self.plugins.workers() {
-                    let enabled = plugin.broken().is_none();
-                    let mut entries = |ui: &mut Ui| {
-                        for (command, def) in plugin.commands().iter().enumerate() {
-                            let shortcut = crate::system::keys::shortcut_label(&def.key);
-                            if item(ui, &def.title, &shortcut, enabled) {
-                                actions.push(Action::PluginCommand(index, command));
-                            }
-                        }
-                        for (panel, def) in plugin.panels().iter().enumerate() {
-                            if item(ui, &def.title, "", enabled) {
-                                actions.push(Action::PluginPanel(index, panel));
-                            }
-                        }
-                        if !plugin.setting_defs().is_empty() && item(ui, tr!("Настройки…"), "", true)
-                        {
-                            actions.push(Action::PluginSettings(index));
-                        }
+                ui.menu_button(tr!("Инструменты"), |ui| {
+                    ui.set_min_width(260.0);
+                    let label = if self.pane_open(Pane::Diff) {
+                        tr!("Скрыть сравнение файлов")
+                    } else {
+                        tr!("Сравнение файлов")
                     };
-                    let count = plugin.commands().len()
-                        + plugin.panels().len()
-                        + usize::from(!plugin.setting_defs().is_empty());
-                    match count {
-                        0 => {}
-                        1 if plugin.setting_defs().is_empty() => entries(ui),
-                        _ => {
-                            ui.menu_button(plugin.name(), |ui| {
-                                ui.set_min_width(240.0);
-                                entries(ui);
+                    if item(ui, label, "", true) {
+                        actions.push(Action::Toggle(Pane::Diff));
+                    }
+                    if item(
+                        ui,
+                        tr!("Сравнить с другим файлом"),
+                        &key("compare"),
+                        has_doc,
+                    ) {
+                        actions.push(Action::Compare);
+                    }
+                    if item(ui, tr!("Предпросмотр в браузере"), &key("preview"), has_doc)
+                    {
+                        actions.push(Action::Preview);
+                    }
+                    ui.separator();
+                    ui.menu_button(tr!("Макросы"), |ui| {
+                        ui.set_min_width(260.0);
+                        let record = if self.macros.recording {
+                            tr!("Остановить запись макроса")
+                        } else {
+                            tr!("Записать макрос")
+                        };
+                        if item(ui, record, &key("macro_record"), has_doc) {
+                            actions.push(Action::MacroRecord);
+                        }
+                        let ready = has_doc && !self.macros.recording && !self.macros.events.is_empty();
+                        if item(ui, tr!("Выполнить макрос"), &key("macro_play"), ready) {
+                            actions.push(Action::MacroPlay);
+                        }
+                        if item(ui, tr!("Выполнить несколько раз…"), "", ready) {
+                            actions.push(Action::MacroDialog(false));
+                        }
+                        if item(ui, tr!("Сохранить макрос…"), "", ready) {
+                            actions.push(Action::MacroDialog(true));
+                        }
+                        let saved = self.settings.macro_names();
+                        if !saved.is_empty() {
+                            ui.menu_button(tr!("Сохранённые макросы"), |ui| {
+                                ui.set_min_width(220.0);
+                                for (index, name) in saved.iter().enumerate() {
+                                    ui.menu_button(name, |ui| {
+                                        ui.set_min_width(180.0);
+                                        if item(ui, tr!("Выполнить"), "", has_doc) {
+                                            actions.push(Action::MacroLoad(index, true));
+                                        }
+                                        if item(ui, tr!("Сделать текущим"), "", true) {
+                                            actions.push(Action::MacroLoad(index, false));
+                                        }
+                                        if item(ui, tr!("Удалить"), "", true) {
+                                            actions.push(Action::MacroDelete(index));
+                                        }
+                                    });
+                                }
                             });
                         }
+                    });
+                });
+                ui.menu_button(tr!("Плагины"), |ui| {
+                    ui.set_min_width(260.0);
+                    for (index, plugin) in self.plugins.external() {
+                        let shortcut = crate::system::keys::shortcut_label(&plugin.shortcut);
+                        if item(ui, &plugin.name, &shortcut, true) {
+                            actions.push(Action::Plugin(index));
+                        }
                     }
-                }
-                if self.plugins.count() == 0 {
-                    ui.weak(tr!("Плагинов пока нет"));
-                }
-                ui.separator();
-                if item(ui, tr!("Управление плагинами…"), "", true) {
-                    actions.push(Action::PluginsManage);
-                }
-                if item(ui, tr!("Открыть папку плагинов"), "", true) {
-                    actions.push(Action::PluginsFolder);
-                }
-                if item(ui, tr!("Перечитать"), "", true) {
-                    actions.push(Action::PluginsReload);
-                }
-            });
-            ui.menu_button(tr!("Справка"), |ui| {
-                ui.set_min_width(220.0);
-                if item(ui, tr!("Справка TrorPad"), &key("help"), true) {
-                    actions.push(Action::Help(false));
-                }
-                if item(ui, tr!("Проверить обновления"), "", true) {
-                    actions.push(Action::CheckUpdates);
-                }
-                if item(ui, tr!("Сообщить об ошибке"), "", true) {
-                    actions.push(Action::Help(true));
-                }
-            });
+                    for (index, plugin) in self.plugins.workers() {
+                        let enabled = plugin.broken().is_none();
+                        let mut entries = |ui: &mut Ui| {
+                            for (command, def) in plugin.commands().iter().enumerate() {
+                                let shortcut = crate::system::keys::shortcut_label(&def.key);
+                                if item(ui, &def.title, &shortcut, enabled) {
+                                    actions.push(Action::PluginCommand(index, command));
+                                }
+                            }
+                            for (panel, def) in plugin.panels().iter().enumerate() {
+                                if item(ui, &def.title, "", enabled) {
+                                    actions.push(Action::PluginPanel(index, panel));
+                                }
+                            }
+                            if !plugin.setting_defs().is_empty() && item(ui, tr!("Настройки…"), "", true)
+                            {
+                                actions.push(Action::PluginSettings(index));
+                            }
+                        };
+                        let count = plugin.commands().len()
+                            + plugin.panels().len()
+                            + usize::from(!plugin.setting_defs().is_empty());
+                        match count {
+                            0 => {}
+                            1 if plugin.setting_defs().is_empty() => entries(ui),
+                            _ => {
+                                ui.menu_button(plugin.name(), |ui| {
+                                    ui.set_min_width(240.0);
+                                    entries(ui);
+                                });
+                            }
+                        }
+                    }
+                    if self.plugins.count() == 0 {
+                        ui.weak(tr!("Плагинов пока нет"));
+                    }
+                    ui.separator();
+                    if item(ui, tr!("Управление плагинами…"), "", true) {
+                        actions.push(Action::PluginsManage);
+                    }
+                    if item(ui, tr!("Открыть папку плагинов"), "", true) {
+                        actions.push(Action::PluginsFolder);
+                    }
+                    if item(ui, tr!("Перечитать"), "", true) {
+                        actions.push(Action::PluginsReload);
+                    }
+                });
+                ui.menu_button(tr!("Справка"), |ui| {
+                    ui.set_min_width(220.0);
+                    if item(ui, tr!("Справка TrorPad"), &key("help"), true) {
+                        actions.push(Action::Help(false));
+                    }
+                    if item(ui, tr!("Проверить обновления"), "", true) {
+                        actions.push(Action::CheckUpdates);
+                    }
+                    if item(ui, tr!("Сообщить об ошибке"), "", true) {
+                        actions.push(Action::Help(true));
+                    }
+                });
+            };
+            if ui.available_width() < 530.0 {
+                ui.menu_button(tr!("Ещё"), sections);
+            } else {
+                sections(ui);
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 let theme_hint = if self.settings.look.dark {

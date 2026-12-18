@@ -156,7 +156,7 @@ impl DbPanel {
         let mut cancel = false;
         let kind = self.kind;
         let modal = dialog("tror_db_import", pal).show(ctx, |ui| {
-            ui.set_width(560.0);
+            ui.set_width((ctx.content_rect().width() - 52.0).clamp(120.0, 650.0));
             if let Some(label) = self.production_label() {
                 ui.colored_label(pal.warn, label);
             }
@@ -175,8 +175,7 @@ impl DbPanel {
                 ),
             };
             ui.label(RichText::new(note).color(pal.subtext).small());
-            if matches!(import.job, Job::Sql(_)) && kind == DbKind::MySql
-            {
+            if matches!(import.job, Job::Sql(_)) && kind == DbKind::MySql {
                 ui.label(
                     RichText::new(tr!("В MySQL команды CREATE, ALTER и DROP применяются сразу и при ошибке не отменяются."))
                         .color(pal.warn)
@@ -184,7 +183,7 @@ impl DbPanel {
                 );
             }
             ui.add_space(6.0);
-            ScrollArea::vertical().max_height(220.0).show(ui, |ui| match &import.job {
+            ScrollArea::vertical().max_height((ctx.content_rect().height() - 235.0).clamp(48.0, 220.0)).show(ui, |ui| match &import.job {
                 Job::Sql(script) => {
                     for statement in &script.preview {
                         ui.add(egui::Label::new(RichText::new(statement).monospace().size(12.0)).wrap());
@@ -208,7 +207,10 @@ impl DbPanel {
                 }
             });
             ui.add_space(10.0);
-            ui.horizontal(|ui| {
+            if matches!(import.job, Job::Sql(_)) {
+                ui.label(RichText::new(tr!("Перед запуском проверьте подключение и содержимое файла.")).color(pal.subtext).small());
+            }
+            ui.horizontal_wrapped(|ui| {
                 let empty = match &import.job {
                     Job::Sql(_) => false,
                     Job::Csv { rows, .. } => rows.is_empty(),

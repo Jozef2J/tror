@@ -19,6 +19,8 @@ Tror is a set of tools for people who build and maintain websites. Its first app
 - **Plugins:** WebAssembly plugins with an explicit permission model and a Rust SDK (see [`sdk/`](sdk/)).
 - **AI agents (MCP):** connect Claude Code, Claude Desktop, Cursor or another MCP client to open tabs and the project. File edits, servers, databases, commands and Git changes run only after you confirm them.
 
+**Table comparison and SQL files.** Right-click the first table and choose **Select structure for comparison**, then choose **Compare structure…** on another table, even in a different profile. TrorPad keeps one snapshot in memory and compares columns, indexes and foreign keys without applying changes. **Export data to SQL…** writes INSERT statements for all stored rows, independent of the current page and filter. Use a new file name. To restore, check the connection and the schema and table names in the preview. The target table must already exist. Import reads one statement at a time. Use plain SQL without client commands or PostgreSQL COPY data. MySQL can commit schema changes even if a later statement fails.
+
 ## Download
 
 Ready-made files are on the releases page: https://github.com/Jozef2J/tror/releases/latest

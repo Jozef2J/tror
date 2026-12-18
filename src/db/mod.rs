@@ -124,6 +124,7 @@ enum Event {
     Exported(usize),
     Imported(usize, u64, Vec<String>),
     Progress(usize, usize),
+    SqlProgress(usize, usize),
     Found(String, Hits, usize),
     Structure(Box<structure::Structure>),
     Error(String),
@@ -317,10 +318,11 @@ fn serve(profile: DbProfile, ssh: Ssh, cmds: Receiver<Cmd>, events: Sender<Event
             }
             Cmd::Import(job) => {
                 let mut tick = Instant::now();
+                let progress = if matches!(job, Job::Sql(_)) { Event::SqlProgress } else { Event::Progress };
                 import::run(&mut engine, job, &mut |done, total| {
                     if tick.elapsed() > Duration::from_millis(250) || done == total {
                         tick = Instant::now();
-                        send(Event::Progress(done, total));
+                        send(progress(done, total));
                     }
                 })
             }
@@ -519,7 +521,7 @@ impl DbPanel {
     }
 
     pub fn modal_open(&self) -> bool {
-        self.edits.field.is_some() || self.edits.confirm.is_some() || self.parameters.is_some() || self.risky.is_some() || self.structure_modal()
+        self.comparison.is_some() || self.import.is_some() || self.edits.field.is_some() || self.edits.confirm.is_some() || self.parameters.is_some() || self.risky.is_some() || self.structure_modal()
     }
 
     fn send(&mut self, cmd: Cmd) {
@@ -674,7 +676,7 @@ impl DbPanel {
         let events: Vec<Event> = conn.rx.try_iter().collect();
         for event in events {
             let target = match &event {
-                Event::Connected(_) | Event::Exporting(_) | Event::Progress(..) | Event::Closed(_) => None,
+                Event::Connected(_) | Event::Exporting(_) | Event::SqlProgress(..) | Event::Progress(..) | Event::Closed(_) => None,
                 _ => self.pending.pop_front().flatten(),
             };
             self.busy = !self.pending.is_empty();
@@ -755,6 +757,7 @@ impl DbPanel {
                 Event::Snapshot(snapshot, compare) => {
                     self.error = false;
                     if compare {
+                        self.status.clear();
                         self.comparison = self.snapshot.as_ref().map(|left| left.compare(snapshot));
                     } else {
                         self.status = tf!("Структура сохранена для сравнения — {}", "Structure selected for comparison — {}", snapshot.label);
@@ -767,6 +770,10 @@ impl DbPanel {
                 Event::Exported(count) => {
                     self.error = false;
                     self.status = tf!("Экспорт завершён. Строк — {count}", "Export complete. Rows — {count}");
+                }
+                Event::SqlProgress(done, total) => {
+                    self.status = tf!("Импорт SQL · {} из {}", "SQL import · {} of {}",
+                        crate::widgets::size_label(done), crate::widgets::size_label(total));
                 }
                 Event::Progress(done, total) => {
                     self.status = tf!("Идёт импорт: {done} из {total}", "Importing: {done} of {total}");
@@ -1211,6 +1218,8 @@ impl DbPanel {
 
     fn tree(&mut self, ui: &mut Ui, pal: &Palette) {
         let refresh = false;
+        let mut snapshot = None;
+        let mut export = None;
         let mut csv_into: Option<(String, String)> = None;
         let kind = self.kind;
         ui.add_space(6.0);
@@ -1301,6 +1310,23 @@ impl DbPanel {
                                         show = Some((schema.name.clone(), table.clone()));
                                         ui.close();
                                     }
+                                    ui.separator();
+                                    let source = || Source { schema: schema.name.clone(), table: table.clone() };
+                                    if ui.add_enabled(!self.busy, egui::Button::new(tr!("Запомнить структуру"))).clicked() {
+                                        snapshot = Some((source(), false));
+                                        ui.close();
+                                    }
+                                    let first = self.snapshot.as_ref().map(|s| s.label.as_str());
+                                    if ui.add_enabled(!self.busy && first.is_some(), egui::Button::new(tr!("Сравнить структуру…")))
+                                        .on_hover_text(first.unwrap_or_default()).clicked() {
+                                        snapshot = Some((source(), true));
+                                        ui.close();
+                                    }
+                                    if ui.add_enabled(!self.busy, egui::Button::new(tr!("Экспорт данных в SQL…"))).clicked() {
+                                        export = Some(source());
+                                        ui.close();
+                                    }
+                                    ui.separator();
                                     for (label, sql) in &queries {
                                         if ui.button(*label).clicked() {
                                             run = Some((schema.name.clone(), sql.clone(), true));
@@ -1318,6 +1344,14 @@ impl DbPanel {
                     }
                 }
             });
+        if let Some((source, compare)) = snapshot {
+            self.status = tr!("Чтение структуры…").into();
+            self.error = false;
+            self.send(Cmd::Snapshot(source, compare));
+        }
+        if let Some(source) = export {
+            self.export_table(source);
+        }
         if let Some((schema, table)) = open {
             let sql = self.table_queries(&schema, &table)[0].1.clone();
             self.current = schema.clone();

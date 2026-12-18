@@ -133,6 +133,107 @@ impl Snapshot {
     }
 }
 
+impl Comparison {
+    pub(super) fn show(&self, ctx: &egui::Context, pal: &Palette) -> bool {
+        let mut close = false;
+        let rect = ctx.content_rect();
+        let modal = dialog("tror_db_compare", pal).show(ctx, |ui| {
+            ui.set_width((rect.width() - 52.0).clamp(120.0, 720.0));
+            crate::widgets::title(ui, pal, tr!("Сравнение структуры"));
+            if self.rows.is_empty() {
+                ui.colored_label(pal.subtext, tr!("Различий не найдено"));
+            } else {
+                let count = self.rows.len();
+                ui.colored_label(
+                    pal.subtext,
+                    tf!(
+                        "Показаны только отличия · {count}",
+                        "Differences only · {count}"
+                    ),
+                );
+            }
+            ui.add_space(6.0);
+            ScrollArea::vertical()
+                .max_height((rect.height() - 190.0).clamp(65.0, 450.0))
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    ui.columns(3, |cols| {
+                        for (col, label) in
+                            cols.iter_mut()
+                                .zip([tr!("Объект"), &self.left, &self.right])
+                        {
+                            col.add(
+                                egui::Label::new(RichText::new(label).strong().color(pal.accent))
+                                    .wrap(),
+                            );
+                        }
+                    });
+                    for diff in &self.rows {
+                        ui.separator();
+                        let color = match (&diff.left, &diff.right) {
+                            (None, _) => crate::widgets::ok_color(ui),
+                            (_, None) => crate::widgets::DANGER,
+                            _ => pal.warn,
+                        };
+                        ui.columns(3, |cols| {
+                            cols[0].add(
+                                egui::Label::new(RichText::new(&diff.name).color(pal.text)).wrap(),
+                            );
+                            let tag = match diff.object {
+                                Object::Column => tr!("Столбец"),
+                                Object::Index => tr!("Индекс"),
+                                Object::Relation => tr!("Связь"),
+                            };
+                            cols[0].label(RichText::new(tag).small().color(pal.subtext));
+                            for (col, val) in cols[1..].iter_mut().zip([&diff.left, &diff.right]) {
+                                let value = RichText::new(val.as_deref().unwrap_or("—"))
+                                    .monospace()
+                                    .color(if val.is_some() { color } else { pal.faint });
+                                col.add(egui::Label::new(value).wrap());
+                            }
+                        });
+                    }
+                });
+            ui.separator();
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new(tr!("Только сравнение. Данные и структура не меняются."))
+                        .small()
+                        .color(pal.subtext),
+                );
+                close = dialog_button(ui, pal, tr!("Закрыть"), false);
+            });
+        });
+        close || modal.should_close()
+    }
+}
+
+impl DbPanel {
+    pub(super) fn export_table(&mut self, source: Source) {
+        let name: String = source
+            .table
+            .chars()
+            .map(|ch| {
+                if ch.is_alphanumeric() || matches!(ch, '-' | '_') {
+                    ch
+                } else {
+                    '_'
+                }
+            })
+            .take(60)
+            .collect();
+        if let Some(path) = crate::system::picker::files()
+            .add_filter(tr!("SQL — команды INSERT"), &["sql"])
+            .set_file_name(format!("data-{name}.sql"))
+            .save_file()
+        {
+            self.status = tr!("Идёт экспорт…").into();
+            self.error = false;
+            self.send(Cmd::Export(source, path));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
