@@ -14,6 +14,7 @@ use crate::theme::Palette;
 use crate::system::trace;
 
 mod access;
+mod browse;
 mod dialogs;
 mod editor;
 mod engine;
@@ -36,9 +37,11 @@ enum Cmd {
     Query(String, Option<Source>, editor::Execution),
     Columns(Source),
     Browse(String, Option<Source>),
+    Page(Source, Browse),
+    Field(Box<browse::FieldRequest>),
     Databases,
     Tables(String),
-    Batch(Vec<String>, String, Option<Source>),
+    Batch(Vec<String>, String, Source, Option<Browse>, Vec<String>),
     Import(Job),
     Search(Find),
     Structure(Source),
@@ -108,6 +111,7 @@ enum Event {
     Columns(Source, Vec<String>),
     Databases(Vec<String>),
     Tables(String, Vec<String>),
+    Field(Box<browse::FieldRequest>, String),
     Result(Table, Option<Source>, Vec<String>),
     Imported(usize, u64, Vec<String>),
     Progress(usize, usize),
@@ -251,6 +255,8 @@ fn serve(profile: DbProfile, ssh: Ssh, cmds: Receiver<Cmd>, events: Sender<Event
         }
         lost = false;
         let result = match cmd {
+            Cmd::Page(source, spec) => engine.page(source, spec),
+            Cmd::Field(request) => engine.field(*request),
             Cmd::Query(ref sql, ref source, _) | Cmd::Browse(ref sql, ref source) => {
                 trace::client(format!("[DB] > {}", sql.trim()));
                 let result = if let Cmd::Query(_, _, request) = cmd {
@@ -258,7 +264,7 @@ fn serve(profile: DbProfile, ssh: Ssh, cmds: Receiver<Cmd>, events: Sender<Event
                 } else {
                     engine.query(sql)
                 };
-                result.map(|table| {
+                result.map(|mut table| {
                     trace::server(format!(
                         "[DB] {} rows, {} affected, {:.1} ms",
                         table.rows.len(),
@@ -273,7 +279,7 @@ fn serve(profile: DbProfile, ssh: Ssh, cmds: Receiver<Cmd>, events: Sender<Event
                     }
                     let keys = source
                         .as_ref()
-                        .map(|s| engine.primary_key(s))
+                        .map(|s| engine.describe_result(&mut table, s))
                         .unwrap_or_default();
                     Event::Result(table, source.clone(), keys)
                 })
@@ -347,14 +353,22 @@ fn serve(profile: DbProfile, ssh: Ssh, cmds: Receiver<Cmd>, events: Sender<Event
                 trace::server("[DB] structure changed");
                 engine.structure(&source).map(|s| Event::Structure(Box::new(s)))
             }),
-            Cmd::Batch(statements, refresh, source) => engine.batch(&statements).and_then(|affected| {
+            Cmd::Batch(statements, refresh, source, page, keys) => engine.save_table(&source, &keys, &statements).map(|affected| {
                 trace::server(format!("[DB] committed, {affected} rows affected"));
-                let table = engine.query(&refresh)?;
-                let keys = source
-                    .as_ref()
-                    .map(|s| engine.primary_key(s))
-                    .unwrap_or_default();
-                Ok(Event::Result(table, source, keys))
+                let refreshed = if let Some(page) = page {
+                    engine.page(source.clone(), page)
+                } else {
+                    engine.query(&refresh).map(|mut table| {
+                        let keys = engine.describe_result(&mut table, &source);
+                        Event::Result(table, Some(source), keys)
+                    })
+                };
+                refreshed.unwrap_or_else(|_| {
+                    let mut empty = Table::empty();
+                    empty.affected = affected;
+                    empty.info = tr!("Сохранено. Откройте таблицу заново.").into();
+                    Event::Result(empty, None, vec![])
+                })
             }),
         };
         last = Instant::now();
@@ -382,6 +396,8 @@ struct Edits {
     added: Vec<Vec<Option<String>>>,
     editing: Option<(usize, usize, String)>,
     confirm: Option<Vec<String>>,
+    field: Option<browse::Field>,
+    originals: BTreeMap<(usize, usize), String>,
 }
 
 impl Edits {
@@ -479,14 +495,14 @@ impl DbPanel {
     }
 
     pub fn modal_open(&self) -> bool {
-        self.edits.confirm.is_some() || self.parameters.is_some() || self.risky.is_some() || self.structure_modal()
+        self.edits.field.is_some() || self.edits.confirm.is_some() || self.parameters.is_some() || self.risky.is_some() || self.structure_modal()
     }
 
     fn send(&mut self, cmd: Cmd) {
         if self.read_only && !cmd.allowed_in_view() {
             return;
         }
-        let target = matches!(cmd, Cmd::Query(..) | Cmd::Browse(..) | Cmd::Batch(..)).then_some(self.active_tab);
+        let target = matches!(cmd, Cmd::Query(..) | Cmd::Browse(..) | Cmd::Batch(..) | Cmd::Page(..) | Cmd::Field(..)).then_some(self.active_tab);
         if let Some(conn) = &self.conn
             && conn.tx.send(cmd).is_ok()
         {
@@ -498,6 +514,11 @@ impl DbPanel {
     fn run(&mut self, sql: String) {
         let sql = sql.trim().trim_end_matches(';').trim().to_owned();
         if self.read_only || sql.is_empty() {
+            return;
+        }
+        if self.edits.count() > 0 || self.edits.editing.is_some() {
+            self.status = tr!("Сначала примените или отмените изменения таблицы").into();
+            self.error = true;
             return;
         }
         self.hints = None;
@@ -674,6 +695,11 @@ impl DbPanel {
                         schema.tables = Some(tables);
                     }
                 }
+                Event::Field(request, value) => {
+                    if target == Some(self.active_tab) && !self.pending.contains(&target) {
+                        self.field_loaded(*request, value);
+                    }
+                }
                 Event::Result(table, source, keys) => {
                     if let Some(tab) = target && !self.pending.contains(&Some(tab)) {
                         self.deliver(tab, table, source, keys, self.now);
@@ -771,7 +797,7 @@ impl DbPanel {
                     .map(|row| row[i].as_deref().map_or(4, |c| c.chars().count()))
                     .max()
                     .unwrap_or(0);
-                widest.max(name.chars().count()).clamp(4, 48) as f32
+                widest.max(name.chars().count() + 5).clamp(6, 48) as f32
             })
             .collect();
         self.picked = None;
@@ -1320,10 +1346,14 @@ impl DbPanel {
                 }
             });
         });
+        self.page_bar(ui, pal);
         if add_row && let Some(table) = &self.result {
             self.edits.added.push(vec![None; table.columns.len()]);
         }
-        if let (Some(to_file), Some(table)) = (export, &self.result) {
+        if export.is_some() && self.result.as_ref().is_some_and(|t| !t.previews.is_empty()) {
+            self.status = tr!("В результате есть неполные или двоичные поля. Экспорт недоступен.").into();
+            self.error = true;
+        } else if let (Some(to_file), Some(table)) = (export, &self.result) {
             if to_file {
                 let name = self
                     .source
@@ -1402,9 +1432,10 @@ impl DbPanel {
             self.edits = Edits::default();
         }
         if apply {
-            let statements = self.statements();
-            if !statements.is_empty() {
-                self.edits.confirm = Some(statements);
+            match self.statements() {
+                Ok(statements) if !statements.is_empty() => self.edits.confirm = Some(statements),
+                Err(e) => { self.status = e; self.error = true; }
+                _ => {}
             }
         }
     }
@@ -1443,6 +1474,7 @@ mod tests {
             info: String::new(),
             elapsed: Duration::ZERO,
             truncated: false,
+            ..Table::empty()
         };
         assert_eq!(
             csv(&table, ';'),
@@ -1631,12 +1663,12 @@ mod tests {
         panel.set_cell(0, 1, Some("Чайник".into()));
         panel.edits.deleted.push(0);
         panel.edits.added.push(vec![None, Some("Ложка".into()), Some("12".into())]);
-        let statements = panel.statements();
+        let statements = panel.statements().unwrap();
         assert_eq!(
             statements,
             vec![
-                "UPDATE \"main\".\"goods\" SET \"price\" = '150' WHERE \"id\" = '2'".to_owned(),
-                "DELETE FROM \"main\".\"goods\" WHERE \"id\" = '1'".to_owned(),
+                "UPDATE \"main\".\"goods\" SET \"price\" = '150' WHERE \"id\" = '2' AND \"price\" IS NULL".to_owned(),
+                "DELETE FROM \"main\".\"goods\" WHERE \"id\" = '1' AND CAST(\"title\" AS TEXT) COLLATE BINARY = 'Чайник' AND CAST(\"price\" AS TEXT) COLLATE BINARY = '990.5'".to_owned(),
                 "INSERT INTO \"main\".\"goods\" (\"title\", \"price\") VALUES ('Ложка', '12')".to_owned(),
             ]
         );

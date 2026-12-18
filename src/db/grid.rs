@@ -1,8 +1,31 @@
 use super::*;
 
+impl Table {
+    pub(super) fn key_values(&self, keys: &[String], row: usize) -> Option<Vec<(String, String)>> {
+        if keys.is_empty() {
+            return None;
+        }
+        keys.iter()
+            .map(|key| {
+                let col = self.columns.iter().position(|c| c == key)?;
+                if self.previews.contains_key(&(row, col)) {
+                    return None;
+                }
+                let value = self.rows.get(row)?.get(col)?.as_ref()?;
+                if value.contains('\0') {
+                    return None;
+                }
+                Some((key.clone(), value.clone()))
+            })
+            .collect()
+    }
+}
+
 impl DbPanel {
     pub(super) fn editable(&self) -> bool {
-        !self.read_only && self.source.is_some()
+        !self.read_only
+            && !self.busy
+            && self.source.is_some()
             && !self.keys.is_empty()
             && self
                 .result
@@ -10,26 +33,59 @@ impl DbPanel {
                 .is_some_and(|t| !t.columns.is_empty() && !t.truncated)
     }
 
-    pub(super) fn statements(&self) -> Vec<String> {
-        let (Some(table), Some(source)) = (&self.result, &self.source) else {
-            return Vec::new();
+    pub(super) fn statements(&self) -> Result<Vec<String>, String> {
+        let Some(table) = &self.result else {
+            return Ok(Vec::new());
         };
+        let Some(source) = &self.source else {
+            return Ok(Vec::new());
+        };
+        if !self.editable() {
+            return Err(tr!("Нет однозначного ключа строки").into());
+        }
         let kind = self.kind;
-        let full = format!("{}.{}", kind.quote(&source.schema), kind.quote(&source.table));
-        let key_index: Vec<usize> = self
-            .keys
-            .iter()
-            .filter_map(|k| table.columns.iter().position(|c| c == k))
-            .collect();
-        let condition = |row: &[Option<String>]| {
-            key_index
+        let full = source.qualified(kind);
+        let condition = |row: usize, cols: Vec<usize>| -> Result<String, String> {
+            let keys = table
+                .key_values(&self.keys, row)
+                .ok_or_else(|| tr!("Нет однозначного ключа строки").to_owned())?;
+            let mut terms = keys
                 .iter()
-                .map(|&i| match &row[i] {
-                    Some(value) => format!("{} = {}", kind.quote(&table.columns[i]), kind.literal(Some(value))),
-                    None => format!("{} IS NULL", kind.quote(&table.columns[i])),
-                })
-                .collect::<Vec<_>>()
-                .join(" AND ")
+                .map(|(k, v)| format!("{} = {}", kind.quote(k), kind.data(Some(v))))
+                .collect::<Vec<_>>();
+            for col in cols {
+                let name = &table.columns[col];
+                if self.keys.contains(name) {
+                    continue;
+                }
+                let old = if table.previews.contains_key(&(row, col)) {
+                    Some(
+                        self.edits
+                            .originals
+                            .get(&(row, col))
+                            .ok_or_else(|| {
+                                tr!("Нельзя проверить исходное значение поля").to_owned()
+                            })?
+                            .as_str(),
+                    )
+                } else {
+                    table.rows[row][col].as_deref()
+                };
+                terms.push(kind.unchanged(name, old));
+            }
+            Ok(terms.join(" AND "))
+        };
+        let checked = |col: usize, value: &Option<String>| -> Result<String, String> {
+            if let Some(v) = value {
+                if table.types.get(col) == Some(&FieldType::Binary) || v.contains('\0') {
+                    return Err(tr!("Двоичные данные в сетке не правятся").into());
+                }
+                if table.types.get(col) == Some(&FieldType::Json) {
+                    serde_json::from_str::<serde::de::IgnoredAny>(v)
+                        .map_err(|e| tf!("Ошибка JSON: {e}", "JSON error: {e}"))?;
+                }
+            }
+            Ok(kind.data(value.as_deref()))
         };
         let mut out = Vec::new();
         let mut by_row: BTreeMap<usize, Vec<(usize, &Option<String>)>> = BTreeMap::new();
@@ -39,29 +95,27 @@ impl DbPanel {
             }
         }
         for (row, changes) in by_row {
-            let Some(original) = table.rows.get(row) else {
-                continue;
-            };
-            let set: Vec<String> = changes
+            let set = changes
                 .iter()
                 .map(|(col, value)| {
-                    format!(
+                    Ok(format!(
                         "{} = {}",
                         kind.quote(&table.columns[*col]),
-                        kind.literal(value.as_deref())
-                    )
+                        checked(*col, value)?
+                    ))
                 })
-                .collect();
+                .collect::<Result<Vec<_>, String>>()?;
             out.push(format!(
                 "UPDATE {full} SET {} WHERE {}",
                 set.join(", "),
-                condition(original)
+                condition(row, changes.iter().map(|(col, _)| *col).collect())?
             ));
         }
         for row in &self.edits.deleted {
-            if let Some(original) = table.rows.get(*row) {
-                out.push(format!("DELETE FROM {full} WHERE {}", condition(original)));
-            }
+            out.push(format!(
+                "DELETE FROM {full} WHERE {}",
+                condition(*row, (0..table.columns.len()).collect())?
+            ));
         }
         for added in &self.edits.added {
             let pairs: Vec<(usize, &String)> = added
@@ -76,15 +130,21 @@ impl DbPanel {
                 });
                 continue;
             }
-            let columns: Vec<String> = pairs.iter().map(|(i, _)| kind.quote(&table.columns[*i])).collect();
-            let values: Vec<String> = pairs.iter().map(|(_, v)| kind.literal(Some(v))).collect();
+            let columns: Vec<String> = pairs
+                .iter()
+                .map(|(i, _)| kind.quote(&table.columns[*i]))
+                .collect();
+            let values = pairs
+                .iter()
+                .map(|(i, _)| checked(*i, &added[*i]))
+                .collect::<Result<Vec<_>, _>>()?;
             out.push(format!(
                 "INSERT INTO {full} ({}) VALUES ({})",
                 columns.join(", "),
                 values.join(", ")
             ));
         }
-        out
+        Ok(out)
     }
 
     pub(super) fn grid(&mut self, ui: &mut Ui, pal: &Palette, font: &FontId, font_size: f32) {
@@ -99,28 +159,77 @@ impl DbPanel {
         let row_h = (font_size * 1.7).round();
         let pad = 10.0;
         let widths: Vec<f32> = self.widths.iter().map(|w| w * char_w + pad * 2.0).collect();
-        let number_w = 6.0 * char_w + pad;
+        let number_w = 9.0 * char_w + pad;
         let total: f32 = number_w + widths.iter().sum::<f32>();
         let (header, _) =
             ui.allocate_exact_size(egui::vec2(ui.available_width(), row_h), Sense::hover());
         ui.painter().rect_filled(header, 0.0, pal.crust);
         let clip = ui.painter().with_clip_rect(header);
+        let mut sort = None;
+        let can_navigate = !self.busy
+            && self.edits.count() == 0
+            && self.edits.editing.is_none()
+            && self.source.is_some();
+        let page = table.page.as_deref();
         let mut x = header.left() + number_w - self.scroll_x;
         for (name, w) in table.columns.iter().zip(&widths) {
             let key = self.keys.contains(name);
+            if let Some(page) = page {
+                let area =
+                    egui::Rect::from_min_size(egui::pos2(x, header.top()), egui::vec2(*w, row_h))
+                        .intersect(header);
+                let order = page
+                    .spec
+                    .order
+                    .as_ref()
+                    .filter(|(column, _)| column == name);
+                if area.is_positive()
+                    && can_navigate
+                    && ui
+                        .interact(area, ui.scope_id().with(("db_sort", name)), Sense::click())
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text(tr!("Сортировать по столбцу"))
+                        .clicked()
+                {
+                    let mut spec = page.spec.clone();
+                    spec.offset = 0;
+                    spec.order = Some((name.clone(), order.is_some_and(|(_, desc)| !desc)));
+                    sort = Some(spec);
+                }
+                if let Some((_, desc)) = order {
+                    clip.text(
+                        egui::pos2(x + w - pad, header.center().y),
+                        Align2::RIGHT_CENTER,
+                        if *desc { "↓" } else { "↑" },
+                        font.clone(),
+                        pal.accent,
+                    );
+                }
+            }
             let mut text_x = x + pad;
             if key {
                 let cy = header.center().y;
                 let stroke = egui::Stroke::new(1.4, pal.accent);
                 clip.circle_stroke(egui::pos2(text_x + 3.5, cy), 3.0, stroke);
-                clip.line_segment([egui::pos2(text_x + 6.5, cy), egui::pos2(text_x + 12.0, cy)], stroke);
-                clip.line_segment([egui::pos2(text_x + 10.5, cy), egui::pos2(text_x + 10.5, cy + 3.0)], stroke);
+                clip.line_segment(
+                    [egui::pos2(text_x + 6.5, cy), egui::pos2(text_x + 12.0, cy)],
+                    stroke,
+                );
+                clip.line_segment(
+                    [
+                        egui::pos2(text_x + 10.5, cy),
+                        egui::pos2(text_x + 10.5, cy + 3.0),
+                    ],
+                    stroke,
+                );
                 text_x += 16.0;
             }
             clip.text(
                 egui::pos2(text_x, header.center().y),
                 Align2::LEFT_CENTER,
-                name.clone(),
+                name.chars()
+                    .take(((*w - 2.0 * pad) / char_w) as usize - 4)
+                    .collect::<String>(),
                 font.clone(),
                 if key { pal.accent } else { pal.text },
             );
@@ -138,16 +247,18 @@ impl DbPanel {
         let changed_color = pal.match_bg;
         ui.spacing_mut().item_spacing.y = 0.0;
         let out = ScrollArea::both()
-            .id_salt("tror_db_grid")
+            .id_salt(("tror_db_grid", self.active_tab, self.shown_at.to_bits()))
             .auto_shrink(false)
             .show_rows(ui, row_h, total_rows, |ui, range| {
                 for index in range {
                     let added = index >= base_rows;
-                    let row_values: Vec<Option<String>> = if added {
-                        self.edits.added[index - base_rows].clone()
+                    let row_values = if added {
+                        &self.edits.added[index - base_rows]
                     } else {
-                        table.rows[index].clone()
+                        &table.rows[index]
                     };
+                    let writable =
+                        editable && (added || table.key_values(&self.keys, index).is_some());
                     let (rect, response) = ui.allocate_exact_size(
                         egui::vec2(total.max(ui.available_width()), row_h),
                         Sense::click(),
@@ -166,7 +277,11 @@ impl DbPanel {
                     painter.text(
                         egui::pos2(rect.left() + number_w - pad, rect.center().y),
                         Align2::RIGHT_CENTER,
-                        if added { "+".to_owned() } else { (index + 1).to_string() },
+                        if added {
+                            "+".to_owned()
+                        } else {
+                            (page.map_or(0, |p| p.spec.offset) + index + 1).to_string()
+                        },
                         font.clone(),
                         pal.faint,
                     );
@@ -191,7 +306,8 @@ impl DbPanel {
                         if let Some(pos) = pointer
                             && cell.contains(pos)
                             && response.double_clicked()
-                            && editable
+                            && !self.busy
+                            && self.source.is_some()
                             && !deleted
                         {
                             start_edit = Some((index, col));
@@ -205,8 +321,8 @@ impl DbPanel {
                             painter.rect_filled(cell.shrink(1.0), 2.0, changed_color);
                         }
                         let value = match edited {
-                            Some(v) => v.clone(),
-                            None => row_values.get(col).cloned().flatten(),
+                            Some(v) => v,
+                            None => &row_values[col],
                         };
                         let editing_here = self
                             .edits
@@ -214,7 +330,8 @@ impl DbPanel {
                             .as_ref()
                             .is_some_and(|(r, c, _)| *r == index && *c == col);
                         if editing_here {
-                            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(cell.shrink(2.0)));
+                            let mut child =
+                                ui.new_child(egui::UiBuilder::new().max_rect(cell.shrink(2.0)));
                             if let Some((_, _, text)) = &mut self.edits.editing {
                                 let field = child.add(
                                     TextEdit::singleline(text)
@@ -240,9 +357,24 @@ impl DbPanel {
                                     egui::StrokeKind::Inside,
                                 );
                             }
-                            let (text, color) = match &value {
-                                Some(text) => (text.as_str(), if deleted { pal.faint } else { pal.text }),
-                                None => (if self.null.is_empty() { "NULL" } else { self.null.as_str() }, pal.faint),
+                            let (text, color) = match value {
+                                Some(text) if text.is_empty() => ("\"\"", pal.subtext),
+                                Some(text)
+                                    if !deleted && table.previews.contains_key(&(index, col)) =>
+                                {
+                                    (text.as_str(), pal.accent)
+                                }
+                                Some(text) => {
+                                    (text.as_str(), if deleted { pal.faint } else { pal.text })
+                                }
+                                None => (
+                                    if self.null.is_empty() {
+                                        "NULL"
+                                    } else {
+                                        self.null.as_str()
+                                    },
+                                    pal.faint,
+                                ),
                             };
                             let shown: String = text
                                 .chars()
@@ -271,7 +403,9 @@ impl DbPanel {
                         if let Some((r, c)) = picked
                             && r == index
                         {
-                            if ui.button(tr!("Копировать значение")).clicked() {
+                            if !table.previews.contains_key(&(r, c))
+                                && ui.button(tr!("Копировать значение")).clicked()
+                            {
                                 let value = if added {
                                     self.edits.added[r - base_rows][c].clone()
                                 } else {
@@ -284,18 +418,32 @@ impl DbPanel {
                                 copy = Some(value.unwrap_or_default());
                                 ui.close();
                             }
-                            if editable && !deleted {
-                                if ui.button(tr!("Изменить значение")).clicked() {
+                            if !self.busy && !deleted && self.source.is_some() {
+                                let can_edit = writable && !table.binary(r, c);
+                                if ui
+                                    .button(if can_edit {
+                                        tr!("Изменить значение")
+                                    } else {
+                                        tr!("Открыть значение")
+                                    })
+                                    .clicked()
+                                {
                                     start_edit = Some((r, c));
                                     ui.close();
                                 }
-                                if ui.button(tr!("Сделать NULL")).clicked() {
+                                if can_edit
+                                    && (!table.previews.contains_key(&(r, c))
+                                        || self.edits.originals.contains_key(&(r, c)))
+                                    && ui.button(tr!("Сделать NULL")).clicked()
+                                {
                                     set_null = Some((r, c));
                                     ui.close();
                                 }
                             }
                         }
-                        if ui.button(tr!("Копировать строку")).clicked() {
+                        if !table.previews.keys().any(|(r, _)| *r == index)
+                            && ui.button(tr!("Копировать строку")).clicked()
+                        {
                             copy = Some(
                                 row_values
                                     .iter()
@@ -305,7 +453,7 @@ impl DbPanel {
                             );
                             ui.close();
                         }
-                        if editable {
+                        if writable {
                             ui.separator();
                             let label = if added {
                                 tr!("Убрать новую строку")
@@ -324,26 +472,12 @@ impl DbPanel {
             });
         self.scroll_x = out.state.clamped_offset().x;
         self.picked = picked;
-        if let Some((row, col)) = start_edit {
-            let current = if row >= base_rows {
-                self.edits.added[row - base_rows][col].clone()
-            } else {
-                self.edits
-                    .cells
-                    .get(&(row, col))
-                    .cloned()
-                    .unwrap_or_else(|| table.rows[row][col].clone())
-            };
-            let long = current.as_ref().is_some_and(|v| v.chars().count() > MAX_CELL);
-            if long {
-                self.status = tr!("Значение длиннее 4000 символов показано не целиком — измените его запросом").into();
-                self.error = true;
-            } else if current.as_deref().is_some_and(|v| v.starts_with("[BLOB")) {
-                self.status = tr!("Двоичные данные в сетке не правятся").into();
-                self.error = true;
-            } else {
-                self.edits.editing = Some((row, col, current.unwrap_or_default()));
-            }
+        if let Some(spec) = sort
+            && let Some(source) = &self.source
+        {
+            self.send(Cmd::Page(source.clone(), spec));
+        } else if let Some(cell) = start_edit {
+            self.open_field(cell, 0);
         }
         if cancel_edit {
             self.edits.editing = None;
@@ -370,6 +504,7 @@ impl DbPanel {
             && ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Copy)))
             && let Some(table) = &self.result
             && r < table.rows.len()
+            && !table.previews.contains_key(&(r, c))
         {
             copy = Some(table.rows[r][c].clone().unwrap_or_default());
         }
@@ -388,7 +523,13 @@ impl DbPanel {
             }
             return;
         }
-        if table.rows[row][col] == value {
+        let original = self
+            .edits
+            .originals
+            .get(&(row, col))
+            .map(String::as_str)
+            .or(table.rows[row][col].as_deref());
+        if original == value.as_deref() {
             self.edits.cells.remove(&(row, col));
         } else {
             self.edits.cells.insert((row, col), value);
@@ -399,8 +540,38 @@ impl DbPanel {
         let name = if new {
             None
         } else {
-            self.store.get::<DbProfile>(self.selected).map(|p| p.name.clone())
+            self.store
+                .get::<DbProfile>(self.selected)
+                .map(|p| p.name.clone())
         };
         remote::ask_editor(remote::Section::Databases, name, new);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stale_cell_never_overwrites_another_edit() {
+        let mut engine = Engine::Lite(Box::new(rusqlite::Connection::open_in_memory().unwrap()));
+        engine.query("CREATE TABLE t(id INTEGER PRIMARY KEY, v TEXT COLLATE NOCASE); INSERT INTO t VALUES (1,'Tea')").unwrap();
+        let mut panel = DbPanel {
+            kind: DbKind::Sqlite,
+            source: Some(Source {
+                schema: "main".into(),
+                table: "t".into(),
+            }),
+            keys: vec!["id".into()],
+            result: Some(engine.query("SELECT * FROM t").unwrap()),
+            ..Default::default()
+        };
+        panel.set_cell(0, 1, Some("Coffee".into()));
+        engine.query("UPDATE t SET v = 'tea'").unwrap();
+        assert!(engine.save_rows(&panel.statements().unwrap()).is_err());
+        assert_eq!(
+            engine.query("SELECT v FROM t").unwrap().rows[0][0].as_deref(),
+            Some("tea")
+        );
     }
 }

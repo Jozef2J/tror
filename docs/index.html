@@ -135,6 +135,9 @@ brew install trorpad           # Linux</code></pre>
         <figcaption>Click a table to see its rows. Double-click a cell to change it; nothing is written until you apply the changes.</figcaption>
       </figure>
       <ul>
+        <li>Click a table to load 100 rows. Click a column heading to sort and click again to reverse the order. Choose a column and a condition, then click <b>Find</b>. Separate filters distinguish <b>NULL</b> from an empty string <code>""</code>. <b>Reset</b> clears the filter and sort order and returns to the first page.</li>
+        <li>Double-click long text or JSON to open the full field (up to 8 MiB). Fix any JSON errors and click <b>Done</b>. Binary data opens as read-only hex in 4096-byte blocks. Whole-page export and copy require complete text results.</li>
+        <li>Apply or discard changes before navigating to another page. Editing requires a complete primary key. A conflicting value rolls back the entire batch. Deleting a row requires all its fields to be verifiable.</li>
         <li><b>Run</b> and <kbd>Ctrl+Enter</kbd> execute the selection, or the entire tab if there is no selection. Place the cursor in a statement and click <b>Run current</b> to run it alone. For complex procedures or triggers, select the whole definition.</li>
         <li><b>Format</b> breaks SQL into lines and capitalizes keywords. <b>Hints</b> or <kbd>Ctrl+Space</kbd> show suggestions below the editor. Click a suggestion to insert it.</li>
         <li>Use named parameters such as <code>SELECT * FROM goods WHERE price &gt;= :min_price</code>. Run one parameterized statement at a time. Enter the value without quotes or check <b>NULL</b>. History keeps the template.</li>
