@@ -7,6 +7,12 @@ impl DbPanel {
             self.field_dialog(ctx, pal);
             return;
         }
+        if let Some(diff) = &self.comparison {
+            if diff.show(ctx, pal) {
+                self.comparison = None;
+            }
+            return;
+        }
         if self.read_only {
             return;
         }

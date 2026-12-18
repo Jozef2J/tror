@@ -159,6 +159,10 @@ fn pg_rule(code: &str) -> String {
 }
 
 impl Engine {
+    fn structure_query(&mut self, sql: &str) -> Result<Table, String> {
+        self.read_sql(sql, true)
+    }
+
     pub(super) fn structure(&mut self, source: &Source) -> Result<Structure, String> {
         let kind = self.kind();
         let full = format!(
@@ -172,10 +176,10 @@ impl Engine {
         };
         match self {
             Engine::My(_) => {
-                let schema = kind.literal(Some(&source.schema));
-                let name = kind.literal(Some(&source.table));
+                let schema = kind.data(Some(&source.schema));
+                let name = kind.data(Some(&source.table));
                 let filter = format!("TABLE_SCHEMA = {schema} AND TABLE_NAME = {name}");
-                let t = self.query(&format!(
+                let t = self.structure_query(&format!(
                     "SELECT COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT, COLUMN_KEY, EXTRA, COLUMN_COMMENT FROM information_schema.COLUMNS WHERE {filter} ORDER BY ORDINAL_POSITION"
                 ))?;
                 for row in &t.rows {
@@ -191,7 +195,7 @@ impl Engine {
                         extra,
                     });
                 }
-                let t = self.query(&format!(
+                let t = self.structure_query(&format!(
                     "SELECT INDEX_NAME, NON_UNIQUE, COLUMN_NAME FROM information_schema.STATISTICS WHERE {filter} ORDER BY INDEX_NAME = 'PRIMARY' DESC, INDEX_NAME, SEQ_IN_INDEX"
                 ))?;
                 for row in &t.rows {
@@ -207,7 +211,7 @@ impl Engine {
                         }),
                     }
                 }
-                let t = self.query(&format!(
+                let t = self.structure_query(&format!(
                     "SELECT k.CONSTRAINT_NAME, k.COLUMN_NAME, k.REFERENCED_TABLE_SCHEMA, k.REFERENCED_TABLE_NAME, k.REFERENCED_COLUMN_NAME, r.DELETE_RULE, r.UPDATE_RULE FROM information_schema.KEY_COLUMN_USAGE k JOIN information_schema.REFERENTIAL_CONSTRAINTS r ON r.CONSTRAINT_SCHEMA = k.CONSTRAINT_SCHEMA AND r.CONSTRAINT_NAME = k.CONSTRAINT_NAME AND r.TABLE_NAME = k.TABLE_NAME WHERE k.TABLE_SCHEMA = {schema} AND k.TABLE_NAME = {name} AND k.REFERENCED_TABLE_NAME IS NOT NULL ORDER BY k.CONSTRAINT_NAME, k.ORDINAL_POSITION"
                 ))?;
                 out.relations = group_relations(
@@ -232,13 +236,13 @@ impl Engine {
                         .collect(),
                 );
                 out.create = self
-                    .query(&format!("SHOW CREATE TABLE {full}"))?
+                    .structure_query(&format!("SHOW CREATE TABLE {full}"))?
                     .rows
                     .first()
                     .and_then(|row| row.get(1).cloned().flatten())
                     .unwrap_or_default();
                 out.rows = self
-                    .query(&format!(
+                    .structure_query(&format!(
                         "SELECT TABLE_ROWS FROM information_schema.TABLES WHERE {filter}"
                     ))
                     .ok()
@@ -246,8 +250,8 @@ impl Engine {
                     .map(|n| (n, true));
             }
             Engine::Pg(_) => {
-                let id = format!("{}::regclass", kind.literal(Some(&full)));
-                let t = self.query(&format!(
+                let id = format!("{}::regclass", kind.data(Some(&full)));
+                let t = self.structure_query(&format!(
                     "SELECT a.attname, format_type(a.atttypid, a.atttypmod) AS type, NOT a.attnotnull AS nullable, pg_get_expr(d.adbin, d.adrelid) AS def, col_description(a.attrelid, a.attnum) AS comment, a.attidentity AS ident FROM pg_attribute a LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum WHERE a.attrelid = {id} AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum"
                 ))?;
                 let keys = self.primary_key(source);
@@ -269,7 +273,7 @@ impl Engine {
                         name,
                     });
                 }
-                let t = self.query(&format!(
+                let t = self.structure_query(&format!(
                     "SELECT c.relname, ix.indisunique AS uniq, ix.indisprimary AS prim, (SELECT string_agg(a.attname, chr(31) ORDER BY k.n) FROM unnest(ix.indkey) WITH ORDINALITY k(attnum, n) JOIN pg_attribute a ON a.attrelid = ix.indrelid AND a.attnum = k.attnum) AS cols FROM pg_index ix JOIN pg_class c ON c.oid = ix.indexrelid WHERE ix.indrelid = {id} ORDER BY ix.indisprimary DESC, c.relname"
                 ))?;
                 for row in &t.rows {
@@ -289,7 +293,7 @@ impl Engine {
                         "(SELECT string_agg(a.attname, chr(31) ORDER BY k.n) FROM unnest(con.{field}) WITH ORDINALITY k(attnum, n) JOIN pg_attribute a ON a.attrelid = con.{rel} AND a.attnum = k.attnum)"
                     )
                 };
-                let t = self.query(&format!(
+                let t = self.structure_query(&format!(
                     "SELECT con.conname, {} AS cols, con.confrelid::regclass::text AS target, {} AS target_cols, con.confdeltype AS del, con.confupdtype AS upd FROM pg_constraint con WHERE con.contype = 'f' AND con.conrelid = {id} ORDER BY 1",
                     names("conkey", "conrelid"),
                     names("confkey", "confrelid")
@@ -306,7 +310,7 @@ impl Engine {
                         on_update: pg_rule(&text(&t, row, "upd")),
                     });
                 }
-                let relkind = self.query(&format!(
+                let relkind = self.structure_query(&format!(
                     "SELECT relkind, reltuples::bigint FROM pg_class WHERE oid = {id}"
                 ))?;
                 let first = relkind.rows.first().cloned().unwrap_or_default();
@@ -319,17 +323,17 @@ impl Engine {
                     .map(|n| (n as u64, true));
                 if matches!(first.first().cloned().flatten().as_deref(), Some("v" | "m")) {
                     let body = self
-                        .query(&format!("SELECT pg_get_viewdef({id}, true)"))?
+                        .structure_query(&format!("SELECT pg_get_viewdef({id}, true)"))?
                         .rows
                         .first()
                         .and_then(|r| r.first().cloned().flatten())
                         .unwrap_or_default();
                     out.create = format!("CREATE VIEW {full} AS\n{}", body.trim_end());
                 } else {
-                    let constraints = self.query(&format!(
+                    let constraints = self.structure_query(&format!(
                         "SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid = {id} ORDER BY contype <> 'p', conname"
                     ))?;
-                    let indexes = self.query(&format!(
+                    let indexes = self.structure_query(&format!(
                         "SELECT pg_get_indexdef(ix.indexrelid) FROM pg_index ix WHERE ix.indrelid = {id} AND NOT EXISTS (SELECT 1 FROM pg_constraint c WHERE c.conindid = ix.indexrelid) ORDER BY 1"
                     ))?;
                     out.create = pg_create(&full, &out.columns, &constraints, &indexes);
@@ -338,7 +342,7 @@ impl Engine {
             Engine::Lite(_) => {
                 let schema = kind.quote(&source.schema);
                 let name = kind.quote(&source.table);
-                let t = self.query(&format!("PRAGMA {schema}.table_info({name})"))?;
+                let t = self.structure_query(&format!("PRAGMA {schema}.table_info({name})"))?;
                 let keys = t.rows.iter().filter(|r| text(&t, r, "pk") != "0").count();
                 for row in &t.rows {
                     let kind_name = text(&t, row, "type");
@@ -354,10 +358,10 @@ impl Engine {
                         extra: String::new(),
                     });
                 }
-                let list = self.query(&format!("PRAGMA {schema}.index_list({name})"))?;
+                let list = self.structure_query(&format!("PRAGMA {schema}.index_list({name})"))?;
                 for row in &list.rows {
                     let index = text(&list, row, "name");
-                    let info = self.query(&format!(
+                    let info = self.structure_query(&format!(
                         "PRAGMA {schema}.index_info({})",
                         DbKind::Sqlite.quote(&index)
                     ))?;
@@ -385,7 +389,7 @@ impl Engine {
                         },
                     );
                 }
-                let t = self.query(&format!("PRAGMA {schema}.foreign_key_list({name})"))?;
+                let t = self.structure_query(&format!("PRAGMA {schema}.foreign_key_list({name})"))?;
                 out.relations = group_relations(
                     t.rows
                         .iter()
@@ -404,9 +408,9 @@ impl Engine {
                 for relation in &mut out.relations {
                     relation.name = "—".into();
                 }
-                let t = self.query(&format!(
+                let t = self.structure_query(&format!(
                     "SELECT sql FROM {schema}.sqlite_master WHERE tbl_name = {} AND sql IS NOT NULL ORDER BY type NOT IN ('table', 'view'), name",
-                    kind.literal(Some(&source.table))
+                    kind.data(Some(&source.table))
                 ))?;
                 out.create = t
                     .rows
@@ -416,7 +420,7 @@ impl Engine {
                     .collect::<Vec<_>>()
                     .join("\n\n");
                 out.rows = self
-                    .query(&format!("SELECT COUNT(*) FROM {schema}.{name}"))
+                    .structure_query(&format!("SELECT COUNT(*) FROM {schema}.{name}"))
                     .ok()
                     .and_then(|t| t.rows.first()?.first()?.as_deref()?.parse().ok())
                     .map(|n| (n, false));

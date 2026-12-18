@@ -5342,7 +5342,7 @@ dependencies = [
 
 [[package]]
 name = "trorpad"
-version = "0.63.0"
+version = "0.64.0"
 dependencies = [
  "aes",
  "apple-native-keyring-store",
@@ -5388,6 +5388,7 @@ dependencies = [
  "ssh2",
  "suppaftp",
  "syntect",
+ "tempfile",
  "trash",
  "tror-ui",
  "two-face",

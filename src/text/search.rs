@@ -165,9 +165,9 @@ fn visible_spaces(text: &str) -> String {
     }).collect()
 }
 
-fn search_field(ui: &mut egui::Ui, text: &mut String, salt: &str, width: f32, hint: &str) -> egui::Response {
+fn search_field(ui: &mut egui::Ui, text: &mut String, widget_id: &str, width: f32, hint: &str) -> egui::Response {
     use egui::TextBuffer;
-    let id = ui.make_persistent_id(salt);
+    let id = ui.make_persistent_id(widget_id);
     let mut inserted = false;
     if ui.memory(|m| m.has_focus(id))
         && let Some(mut state) = egui::text_edit::TextEditState::load(ui.ctx(), id)

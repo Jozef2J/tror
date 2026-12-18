@@ -1094,3 +1094,60 @@ fn ui_database_pages_keep_view_only_and_reset_position() {
     wait(&mut h, "сброс страницы", |h| h.query_by_label("1–100").is_some());
     assert!(h.query_by_label("Добавить строку в таблицу").is_none());
 }
+
+#[test]
+#[ignore]
+fn ui_database_compares_tables_across_view_only_profiles() {
+    let home = sandbox("compare-structures");
+    let mut h = app();
+    let state = h.state_mut();
+    let mut store = crate::remote::Store::load(stored(state));
+    let mut profiles = Vec::new();
+    for (name, fields) in [("Alpha", "id INTEGER"), ("Beta", "id INTEGER, note TEXT")] {
+        let path = home.join(format!("{name}.db"));
+        rusqlite::Connection::open(&path).unwrap()
+            .execute_batch(&format!("CREATE TABLE orders ({fields})")).unwrap();
+        profiles.push(crate::db::DbProfile {
+            name: name.into(), kind: crate::db::DbKind::Sqlite,
+            file: path.to_string_lossy().into_owned(), read_only: true, ..Default::default()
+        });
+    }
+    store.replace(profiles).unwrap();
+    let floats = state.settings.floats.clone();
+    dock::show(&mut state.dock, Pane::Db, &floats);
+    h.run_steps(3);
+    for name in ["Alpha", "Beta"] {
+        h.get_by_label(name).click();
+        h.run_steps(2);
+        h.get_by_label(&format!("Подключить «{name}»")).click();
+        wait(&mut h, "orders", |h| h.query_by_label("orders").is_some());
+        h.run_steps(3);
+        h.get_by_label("orders").click_secondary();
+        h.run_steps(3);
+        h.get_by_label("Экспорт данных в SQL…");
+        if name == "Alpha" {
+            h.get_by_label("Запомнить структуру").click();
+            wait(&mut h, "снимок структуры", |h| h.query_by_label_contains("Структура сохранена").is_some());
+            h.get_by_label("Отключиться").click();
+            wait(&mut h, "выбор профиля", |h| h.query_by_label("Beta").is_some());
+        } else {
+            h.get_by_label("Сравнить структуру…").click();
+            wait(&mut h, "сравнение", |h| h.query_by_label("Сравнение структуры").is_some());
+            h.run_steps(4);
+            h.set_size(egui::vec2(480.0, 320.0));
+            h.run_steps(5);
+            h.get_by_label("Alpha / main.orders");
+            h.get_by_label("Beta / main.orders");
+            h.get_by_label("note");
+            h.get_by_label("TEXT");
+            h.key_press(egui::Key::Escape);
+            h.run_steps(3);
+            assert!(h.query_by_label("Сравнение структуры").is_none());
+            h.get_all_by_label("Ещё").find(|node| node.rect().top() < 32.0).unwrap().click();
+            h.run_steps(3);
+            h.get_by_label("Подключения");
+            h.get_by_label("Плагины");
+            h.get_by_label("Справка");
+        }
+    }
+}
