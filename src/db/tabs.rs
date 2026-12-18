@@ -283,8 +283,12 @@ impl DbPanel {
             let index = self.tabs.len() - 1;
             self.switch_tab(index);
         }
+        if self.edits.count() > 0 || self.edits.editing.is_some() {
+            return;
+        }
         self.sql = sql.clone();
-        self.run_on(sql, Some(source));
+        self.last_sql = sql;
+        self.send(Cmd::Page(source, Browse::default()));
     }
 
     pub(super) fn close_tab(&mut self, index: usize) {

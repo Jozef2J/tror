@@ -1059,3 +1059,38 @@ fn ui_database_editor_stops_and_resumes() {
             == Some(42)
     });
 }
+
+#[test]
+#[ignore]
+fn ui_database_pages_keep_view_only_and_reset_position() {
+    let path = sandbox("db-pages").join("pages.db");
+    rusqlite::Connection::open(&path).unwrap().execute_batch(
+        "CREATE TABLE items (id INTEGER PRIMARY KEY, title TEXT);
+         WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<103)
+         INSERT INTO items SELECT n, 'Чай' FROM seq;"
+    ).unwrap();
+    let mut h = app();
+    let state = h.state_mut();
+    let mut store = crate::remote::Store::load(stored(state));
+    store.replace(vec![crate::db::DbProfile {
+        name: "pages".into(),
+        kind: crate::db::DbKind::Sqlite,
+        file: path.to_string_lossy().into_owned(),
+        read_only: true,
+        ..Default::default()
+    }]).unwrap();
+    let floats = state.settings.floats.clone();
+    dock::show(&mut state.dock, Pane::Db, &floats);
+    h.run_steps(3);
+    h.get_by_label("Подключить «pages»").click();
+    wait(&mut h, "список таблиц", |h| h.query_by_label("items").is_some());
+    h.get_by_label("items").click();
+    wait(&mut h, "первая страница", |h| h.query_by_label("1–100").is_some());
+    h.run_steps(3);
+    h.get_by_label("Далее").click();
+    wait(&mut h, "последняя страница", |h| h.query_by_label("101–103").is_some());
+    h.run_steps(3);
+    h.get_by_label("Сбросить").click();
+    wait(&mut h, "сброс страницы", |h| h.query_by_label("1–100").is_some());
+    assert!(h.query_by_label("Добавить строку в таблицу").is_none());
+}

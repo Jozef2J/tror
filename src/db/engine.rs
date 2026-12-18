@@ -39,6 +39,19 @@ impl DbKind {
         }
     }
 
+    pub(super) fn data(self, value: Option<&str>) -> String {
+        match value {
+            Some(s) if s.contains('\\') && self == Self::MySql => {
+                let bytes: String = s.as_bytes().iter().map(|b| format!("{b:02x}")).collect();
+                format!("CONVERT(X'{bytes}' USING utf8mb4)")
+            }
+            Some(s) if s.contains('\\') && self == Self::Postgres => {
+                format!("E{}", self.literal(Some(s)).replace('\\', "\\\\"))
+            }
+            _ => self.literal(value),
+        }
+    }
+
     pub fn literal(self, value: Option<&str>) -> String {
         match value {
             None => "NULL".into(),
@@ -54,7 +67,56 @@ impl DbKind {
 }
 
 
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(super) enum Match {
+    #[default]
+    Contains,
+    Equal,
+    Null,
+    Empty,
+}
+
+#[derive(Clone, Default, PartialEq)]
+pub(super) struct Filter {
+    pub column: String,
+    pub op: Match,
+    pub text: String,
+}
+
+#[derive(Clone, Default)]
+pub(super) struct Browse {
+    pub offset: usize,
+    pub order: Option<(String, bool)>,
+    pub filter: Filter,
+}
+
+pub(super) struct Page {
+    pub spec: Browse,
+    pub draft: Filter,
+    pub more: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Default)]
+pub(super) enum FieldType {
+    #[default]
+    Plain,
+    Json,
+    Binary,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum Preview {
+    Text,
+    Binary(usize),
+}
+
+pub(super) type KeyParts = Vec<(String, String, Option<rusqlite::types::Type>)>;
+
 pub struct Table {
+    pub(super) storage: Vec<Vec<rusqlite::types::Type>>,
+    pub(super) page: Option<Box<Page>>,
+    pub(super) types: Vec<FieldType>,
+    pub(super) previews: std::collections::BTreeMap<(usize, usize), Preview>,
     pub columns: Vec<String>,
     pub rows: Vec<Vec<Option<String>>>,
     pub affected: u64,
@@ -64,8 +126,38 @@ pub struct Table {
 }
 
 impl Table {
+    pub(super) fn key_values(&self, keys: &[String], row: usize) -> Option<KeyParts> {
+        if keys.is_empty() {
+            return None;
+        }
+        keys.iter()
+            .map(|key| {
+                let col = self.columns.iter().position(|c| c == key)?;
+                if self.previews.contains_key(&(row, col)) {
+                    return None;
+                }
+                let value = self.rows.get(row)?.get(col)?.as_ref()?;
+                if value.contains('\0') {
+                    return None;
+                }
+                Some((
+                    key.clone(),
+                    value.clone(),
+                    self.storage
+                        .get(row)
+                        .and_then(|types| types.get(col))
+                        .copied(),
+                ))
+            })
+            .collect()
+    }
+
     pub(super) fn empty() -> Self {
         Table {
+            storage: Vec::new(),
+            page: None,
+            types: Vec::new(),
+            previews: Default::default(),
             columns: Vec::new(),
             rows: Vec::new(),
             affected: 0,
@@ -181,6 +273,10 @@ impl Engine {
     }
 
     pub(super) fn query(&mut self, sql: &str) -> Result<Table, String> {
+        self.read_sql(sql, false)
+    }
+
+    pub(super) fn read_sql(&mut self, sql: &str, bounded: bool) -> Result<Table, String> {
         let started = Instant::now();
         let mut table = Table::empty();
         match self {
@@ -199,11 +295,14 @@ impl Engine {
                     let mut truncated = false;
                     for row in set {
                         let row = row.map_err(explain)?;
-                        if rows.len() >= max_rows() {
+                        if !bounded && rows.len() >= max_rows() {
                             truncated = true;
                             continue;
                         }
-                        rows.push(row.unwrap().into_iter().map(cell).collect());
+                        rows.push(row.unwrap().into_iter().map(|value| match value {
+                            mysql::Value::Bytes(bytes) if bounded => String::from_utf8(bytes).map(Some).map_err(|e| e.to_string()),
+                            other => Ok(cell(other)),
+                        }).collect::<Result<_,_>>()?);
                     }
                     if !columns.is_empty() || table.columns.is_empty() {
                         table.columns = columns;
@@ -232,13 +331,13 @@ impl Engine {
                             if columns.is_empty() {
                                 columns = row.columns().iter().map(|c| c.name().to_owned()).collect();
                             }
-                            if rows.len() >= max_rows() {
+                            if !bounded && rows.len() >= max_rows() {
                                 truncated = true;
                                 continue;
                             }
                             rows.push(
                                 (0..row.len())
-                                    .map(|i| row.get(i).map(|v| clip(v.to_owned())))
+                                    .map(|i| row.get(i).map(|v| if bounded { v.to_owned() } else { clip(v.to_owned()) }))
                                     .collect(),
                             );
                         }
@@ -265,20 +364,30 @@ impl Engine {
                         continue;
                     }
                     let columns: Vec<String> =
-                        stmt.column_names().into_iter().map(str::to_owned).collect();
+                        stmt.column_names().map(str::to_owned).collect();
                     let mut rows = Vec::new();
                     let mut truncated = false;
+                    table.storage.clear();
                     let mut query = stmt.raw_query();
                     while let Some(row) = query.next().map_err(|e| e.to_string())? {
-                        if rows.len() >= max_rows() {
+                        if !bounded && rows.len() >= max_rows() {
                             truncated = true;
                             continue;
                         }
-                        rows.push(
-                            (0..count)
-                                .map(|i| row.get_ref(i).ok().and_then(lite_cell))
-                                .collect(),
-                        );
+                        let mut storage = Vec::with_capacity(count);
+                        let mut values = Vec::with_capacity(count);
+                        for i in 0..count {
+                            let value = row.get_ref(i).map_err(|e| e.to_string())?;
+                            storage.push(value.data_type());
+                            values.push(match value {
+                                rusqlite::types::ValueRef::Text(bytes) if bounded => {
+                                    Some(std::str::from_utf8(bytes).map_err(|e| e.to_string())?.to_owned())
+                                }
+                                other => lite_cell(other),
+                            });
+                        }
+                        table.storage.push(storage);
+                        rows.push(values);
                     }
                     table.columns = columns;
                     table.rows = rows;
@@ -336,11 +445,11 @@ impl Engine {
         let kind = self.kind();
         let result = match self {
             Engine::My(_) => self
-                .query(&format!(
+                .read_sql(&format!(
                     "SHOW KEYS FROM {}.{} WHERE Key_name = 'PRIMARY'",
                     kind.quote(&source.schema),
                     kind.quote(&source.table)
-                ))
+                ), true)
                 .map(|t| {
                     let column = t.columns.iter().position(|c| c == "Column_name").unwrap_or(4);
                     t.rows
@@ -350,18 +459,18 @@ impl Engine {
                 }),
             Engine::Pg(_) => self.first_column(&format!(
                 "SELECT a.attname FROM pg_index i JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey) WHERE i.indisprimary AND i.indrelid = {}::regclass ORDER BY array_position(i.indkey, a.attnum)",
-                kind.literal(Some(&format!(
+                kind.data(Some(&format!(
                     "{}.{}",
                     kind.quote(&source.schema),
                     kind.quote(&source.table)
                 )))
             )),
             Engine::Lite(_) => self
-                .query(&format!(
+                .read_sql(&format!(
                     "PRAGMA {}.table_info({})",
                     kind.quote(&source.schema),
                     kind.quote(&source.table)
-                ))
+                ), true)
                 .map(|t| {
                     let mut keys: Vec<(i64, String)> = t
                         .rows
@@ -408,15 +517,23 @@ impl Engine {
     }
 
     pub(super) fn batch(&mut self, statements: &[String]) -> Result<u64, String> {
-        let begin = match self {
-            Engine::My(_) => "START TRANSACTION",
-            _ => "BEGIN",
-        };
+        self.transaction(statements, false)
+    }
+
+    pub(super) fn save_rows(&mut self, statements: &[String]) -> Result<u64, String> {
+        self.transaction(statements, true)
+    }
+
+    fn transaction(&mut self, statements: &[String], checked: bool) -> Result<u64, String> {
+        let begin = if self.kind() == DbKind::MySql { "START TRANSACTION" } else { "BEGIN" };
         self.query(begin)?;
         let mut affected = 0;
         for statement in statements {
-            trace::client(format!("[DB] > {statement}"));
             match self.query(statement) {
+                Ok(table) if checked && table.affected != 1 => {
+                    self.query("ROLLBACK")?;
+                    return Err(tr!("Строка изменилась, удалена или неоднозначна. Изменения отменены.").into());
+                }
                 Ok(table) => affected += table.affected,
                 Err(e) => {
                     let _ = self.query("ROLLBACK");
@@ -425,7 +542,10 @@ impl Engine {
                 }
             }
         }
-        self.query("COMMIT")?;
+        if let Err(error) = self.query("COMMIT") {
+            let _ = self.query("ROLLBACK");
+            return Err(error);
+        }
         Ok(affected)
     }
 }

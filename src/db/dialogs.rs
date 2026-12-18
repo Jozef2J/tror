@@ -3,6 +3,10 @@ use super::*;
 impl DbPanel {
     pub fn dialogs(&mut self, ctx: &egui::Context, pal: &Palette) {
         self.reload();
+        if self.edits.field.is_some() {
+            self.field_dialog(ctx, pal);
+            return;
+        }
         if self.read_only {
             return;
         }
@@ -129,7 +133,7 @@ impl DbPanel {
             ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
                 for statement in statements {
                     ui.add(
-                        egui::Label::new(RichText::new(statement).monospace().size(12.0)).wrap(),
+                        egui::Label::new(RichText::new(clip(statement.clone())).monospace().size(12.0)).wrap(),
                     );
                     ui.add_space(3.0);
                 }
@@ -146,8 +150,9 @@ impl DbPanel {
         });
         if run && let Some(statements) = self.edits.confirm.take() {
             let refresh = self.last_sql.clone();
-            let source = self.source.clone();
-            self.send(Cmd::Batch(statements, refresh, source));
+            let Some(source) = self.source.clone() else { return };
+            let page = self.result.as_ref().and_then(|t| t.page.as_ref()).map(|p| p.spec.clone());
+            self.send(Cmd::Batch(statements, refresh, source, page, self.keys.clone()));
         } else if cancel || modal.should_close() {
             self.edits.confirm = None;
         }

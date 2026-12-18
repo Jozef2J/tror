@@ -4,7 +4,7 @@ impl Cmd {
     pub(super) fn allowed_in_view(&self) -> bool {
         matches!(
             self,
-            Self::Browse(..)
+            Self::Browse(..) | Self::Page(..) | Self::Field(..)
                 | Self::Databases
                 | Self::Tables(_)
                 | Self::Search(_)
@@ -94,7 +94,7 @@ mod tests {
         panel.send(Cmd::Import(Job::Sql(vec![])));
         assert!(cmds.try_recv().is_err() && panel.risky.is_none());
         panel.open_table_tab(Source::default(), "SELECT * FROM goods".into());
-        assert!(matches!(cmds.try_recv(), Ok(Cmd::Browse(_, Some(_)))));
+        assert!(matches!(cmds.try_recv(), Ok(Cmd::Page(_, _))));
     }
 
     #[test]
@@ -236,7 +236,7 @@ mod tests {
             assert!(matches!(next(), Event::Error(e) if e == tr!("Только просмотр")));
         }
         for cmd in [
-            Cmd::Batch(vec![], String::new(), None),
+            Cmd::Batch(vec![], String::new(), Source::default(), None, vec![]),
             Cmd::Alter(vec![], Source::default()),
             Cmd::Import(Job::Sql(vec![])),
         ] {
