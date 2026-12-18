@@ -39,6 +39,19 @@ impl DbKind {
         }
     }
 
+    pub(super) fn data(self, value: Option<&str>) -> String {
+        match value {
+            Some(s) if s.contains('\\') && self == Self::MySql => {
+                let bytes: String = s.as_bytes().iter().map(|b| format!("{b:02x}")).collect();
+                format!("CONVERT(X'{bytes}' USING utf8mb4)")
+            }
+            Some(s) if s.contains('\\') && self == Self::Postgres => {
+                format!("E{}", self.literal(Some(s)).replace('\\', "\\\\"))
+            }
+            _ => self.literal(value),
+        }
+    }
+
     pub fn literal(self, value: Option<&str>) -> String {
         match value {
             None => "NULL".into(),
@@ -97,7 +110,10 @@ pub(super) enum Preview {
     Binary(usize),
 }
 
+pub(super) type KeyParts = Vec<(String, String, Option<rusqlite::types::Type>)>;
+
 pub struct Table {
+    pub(super) storage: Vec<Vec<rusqlite::types::Type>>,
     pub(super) page: Option<Box<Page>>,
     pub(super) types: Vec<FieldType>,
     pub(super) previews: std::collections::BTreeMap<(usize, usize), Preview>,
@@ -110,8 +126,35 @@ pub struct Table {
 }
 
 impl Table {
+    pub(super) fn key_values(&self, keys: &[String], row: usize) -> Option<KeyParts> {
+        if keys.is_empty() {
+            return None;
+        }
+        keys.iter()
+            .map(|key| {
+                let col = self.columns.iter().position(|c| c == key)?;
+                if self.previews.contains_key(&(row, col)) {
+                    return None;
+                }
+                let value = self.rows.get(row)?.get(col)?.as_ref()?;
+                if value.contains('\0') {
+                    return None;
+                }
+                Some((
+                    key.clone(),
+                    value.clone(),
+                    self.storage
+                        .get(row)
+                        .and_then(|types| types.get(col))
+                        .copied(),
+                ))
+            })
+            .collect()
+    }
+
     pub(super) fn empty() -> Self {
         Table {
+            storage: Vec::new(),
             page: None,
             types: Vec::new(),
             previews: Default::default(),
@@ -324,20 +367,27 @@ impl Engine {
                         stmt.column_names().map(str::to_owned).collect();
                     let mut rows = Vec::new();
                     let mut truncated = false;
+                    table.storage.clear();
                     let mut query = stmt.raw_query();
                     while let Some(row) = query.next().map_err(|e| e.to_string())? {
                         if !bounded && rows.len() >= max_rows() {
                             truncated = true;
                             continue;
                         }
-                        rows.push(
-                            (0..count)
-                                .map(|i| match row.get_ref(i).map_err(|e| e.to_string())? {
-                                    rusqlite::types::ValueRef::Text(bytes) if bounded => std::str::from_utf8(bytes).map(|s| Some(s.to_owned())).map_err(|e| e.to_string()),
-                                    other => Ok(lite_cell(other)),
-                                })
-                                .collect::<Result<_,String>>()?,
-                        );
+                        let mut storage = Vec::with_capacity(count);
+                        let mut values = Vec::with_capacity(count);
+                        for i in 0..count {
+                            let value = row.get_ref(i).map_err(|e| e.to_string())?;
+                            storage.push(value.data_type());
+                            values.push(match value {
+                                rusqlite::types::ValueRef::Text(bytes) if bounded => {
+                                    Some(std::str::from_utf8(bytes).map_err(|e| e.to_string())?.to_owned())
+                                }
+                                other => lite_cell(other),
+                            });
+                        }
+                        table.storage.push(storage);
+                        rows.push(values);
                     }
                     table.columns = columns;
                     table.rows = rows;

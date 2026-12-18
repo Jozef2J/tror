@@ -812,6 +812,40 @@ impl DbPanel {
         self.shown_at = now;
     }
 
+    fn editable(&self) -> bool {
+        !self.read_only
+            && !self.busy
+            && self.source.is_some()
+            && !self.keys.is_empty()
+            && self
+                .result
+                .as_ref()
+                .is_some_and(|t| !t.columns.is_empty() && !t.truncated)
+    }
+
+    fn set_cell(&mut self, row: usize, col: usize, value: Option<String>) {
+        let Some(table) = &self.result else {
+            return;
+        };
+        if row >= table.rows.len() {
+            if let Some(added) = self.edits.added.get_mut(row - table.rows.len()) {
+                added[col] = value;
+            }
+            return;
+        }
+        let original = self
+            .edits
+            .originals
+            .get(&(row, col))
+            .map(String::as_str)
+            .or(table.rows[row][col].as_deref());
+        if original == value.as_deref() {
+            self.edits.cells.remove(&(row, col));
+        } else {
+            self.edits.cells.insert((row, col), value);
+        }
+    }
+
     pub fn configure(&mut self, guard: bool, null: &str) {
         self.guard = guard;
         if self.null != null {
@@ -1667,8 +1701,8 @@ mod tests {
         assert_eq!(
             statements,
             vec![
-                "UPDATE \"main\".\"goods\" SET \"price\" = '150' WHERE \"id\" = '2' AND \"price\" IS NULL".to_owned(),
-                "DELETE FROM \"main\".\"goods\" WHERE \"id\" = '1' AND CAST(\"title\" AS TEXT) COLLATE BINARY = 'Чайник' AND CAST(\"price\" AS TEXT) COLLATE BINARY = '990.5'".to_owned(),
+                r#"UPDATE "main"."goods" SET "price" = '150' WHERE typeof("id") = 'integer' AND "id" = CAST('2' AS INTEGER) AND "price" IS NULL"#.to_owned(),
+                r#"DELETE FROM "main"."goods" WHERE typeof("id") = 'integer' AND "id" = CAST('1' AS INTEGER) AND typeof("title") = 'text' AND "title" COLLATE BINARY = 'Чайник' AND typeof("price") = 'real' AND "price" = CAST('990.5' AS REAL)"#.to_owned(),
                 "INSERT INTO \"main\".\"goods\" (\"title\", \"price\") VALUES ('Ложка', '12')".to_owned(),
             ]
         );

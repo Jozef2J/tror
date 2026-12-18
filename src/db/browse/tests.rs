@@ -212,3 +212,17 @@ fn live_table_fields() {
         exercise(&mut db, schema);
     }
 }
+
+#[test]
+fn dynamic_sqlite_keys_do_not_confuse_integer_and_text() {
+    let mut db = sqlite();
+    db.query("CREATE TABLE t(k PRIMARY KEY, v TEXT); INSERT INTO t VALUES(1,'tea'),('1','tea')")
+        .unwrap();
+    let mut p = browse(&mut db, &source("main", "t"), Browse::default());
+    p.set_cell(0, 1, Some("coffee".into()));
+    db.save_rows(&p.statements().unwrap()).unwrap();
+    assert_eq!(
+        db.first_column("SELECT v FROM t ORDER BY k").unwrap(),
+        ["coffee", "tea"]
+    );
+}

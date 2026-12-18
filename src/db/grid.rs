@@ -1,38 +1,6 @@
 use super::*;
 
-impl Table {
-    pub(super) fn key_values(&self, keys: &[String], row: usize) -> Option<Vec<(String, String)>> {
-        if keys.is_empty() {
-            return None;
-        }
-        keys.iter()
-            .map(|key| {
-                let col = self.columns.iter().position(|c| c == key)?;
-                if self.previews.contains_key(&(row, col)) {
-                    return None;
-                }
-                let value = self.rows.get(row)?.get(col)?.as_ref()?;
-                if value.contains('\0') {
-                    return None;
-                }
-                Some((key.clone(), value.clone()))
-            })
-            .collect()
-    }
-}
-
 impl DbPanel {
-    pub(super) fn editable(&self) -> bool {
-        !self.read_only
-            && !self.busy
-            && self.source.is_some()
-            && !self.keys.is_empty()
-            && self
-                .result
-                .as_ref()
-                .is_some_and(|t| !t.columns.is_empty() && !t.truncated)
-    }
-
     pub(super) fn statements(&self) -> Result<Vec<String>, String> {
         let Some(table) = &self.result else {
             return Ok(Vec::new());
@@ -51,7 +19,7 @@ impl DbPanel {
                 .ok_or_else(|| tr!("Нет однозначного ключа строки").to_owned())?;
             let mut terms = keys
                 .iter()
-                .map(|(k, v)| format!("{} = {}", kind.quote(k), kind.data(Some(v))))
+                .map(|(k, v, storage)| kind.original(k, Some(v), *storage, true))
                 .collect::<Vec<_>>();
             for col in cols {
                 let name = &table.columns[col];
@@ -71,7 +39,12 @@ impl DbPanel {
                 } else {
                     table.rows[row][col].as_deref()
                 };
-                terms.push(kind.unchanged(name, old));
+                let storage = table
+                    .storage
+                    .get(row)
+                    .and_then(|types| types.get(col))
+                    .copied();
+                terms.push(kind.original(name, old, storage, false));
             }
             Ok(terms.join(" AND "))
         };
@@ -510,29 +483,6 @@ impl DbPanel {
         }
         if let Some(text) = copy {
             ui.ctx().copy_text(text);
-        }
-    }
-
-    pub(super) fn set_cell(&mut self, row: usize, col: usize, value: Option<String>) {
-        let Some(table) = &self.result else {
-            return;
-        };
-        if row >= table.rows.len() {
-            if let Some(added) = self.edits.added.get_mut(row - table.rows.len()) {
-                added[col] = value;
-            }
-            return;
-        }
-        let original = self
-            .edits
-            .originals
-            .get(&(row, col))
-            .map(String::as_str)
-            .or(table.rows[row][col].as_deref());
-        if original == value.as_deref() {
-            self.edits.cells.remove(&(row, col));
-        } else {
-            self.edits.cells.insert((row, col), value);
         }
     }
 

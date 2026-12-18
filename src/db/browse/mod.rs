@@ -15,7 +15,7 @@ pub(super) struct FieldRequest {
     pub column: String,
     pub preview: Preview,
     pub start: usize,
-    pub key: Vec<(String, String)>,
+    pub key: KeyParts,
     pub spec: Option<Browse>,
 }
 
@@ -26,19 +26,6 @@ impl Source {
 }
 
 impl DbKind {
-    pub(super) fn data(self, value: Option<&str>) -> String {
-        match value {
-            Some(s) if s.contains('\\') && self == Self::MySql => {
-                let bytes: String = s.as_bytes().iter().map(|b| format!("{b:02x}")).collect();
-                format!("CONVERT(X'{bytes}' USING utf8mb4)")
-            }
-            Some(s) if s.contains('\\') && self == Self::Postgres => {
-                format!("E{}", self.literal(Some(s)).replace('\\', "\\\\"))
-            }
-            _ => self.literal(value),
-        }
-    }
-
     fn as_text(self, name: &str) -> String {
         match self {
             Self::MySql => format!("CAST({name} AS CHAR CHARACTER SET utf8mb4)"),
@@ -60,13 +47,38 @@ impl DbKind {
         }
     }
 
+    pub(super) fn original(
+        self,
+        column: &str,
+        value: Option<&str>,
+        storage: Option<rusqlite::types::Type>,
+        key: bool,
+    ) -> String {
+        use rusqlite::types::Type;
+        let name = self.quote(column);
+        let literal = self.data(value);
+        match (self, storage, value) {
+            (Self::Sqlite, Some(Type::Integer), Some(_)) => {
+                format!("typeof({name}) = 'integer' AND {name} = CAST({literal} AS INTEGER)")
+            }
+            (Self::Sqlite, Some(Type::Real), Some(_)) => {
+                format!("typeof({name}) = 'real' AND {name} = CAST({literal} AS REAL)")
+            }
+            (Self::Sqlite, Some(Type::Text), Some(_)) => {
+                format!("typeof({name}) = 'text' AND {name} COLLATE BINARY = {literal}")
+            }
+            _ if key => format!("{name} = {literal} AND {}", self.unchanged(column, value)),
+            _ => self.unchanged(column, value),
+        }
+    }
+
     fn sample(self, column: &str, ty: FieldType) -> String {
         let name = self.quote(column);
         let text = self.as_text(&name);
         let n = SAMPLE + 1;
         let value = match self {
             Self::Sqlite => format!(
-                "CASE WHEN typeof({name})='blob' OR instr({text},char(0))>0 THEN 'B'||length(CAST({name} AS BLOB)) ELSE 'V'||substr({text},1,{n}) END"
+                "CASE WHEN typeof({name}) IN ('integer','real') THEN {name} WHEN typeof({name})='blob' THEN 'B'||length({name}) WHEN instr({text},char(0))>0 THEN 'B'||length(CAST({name} AS BLOB)) ELSE 'V'||substr({text},1,{n}) END"
             ),
             Self::MySql if ty == FieldType::Binary => format!("CONCAT('B',OCTET_LENGTH({name}))"),
             Self::Postgres if ty == FieldType::Binary => format!("'B'||octet_length({name})"),
@@ -282,11 +294,18 @@ impl Engine {
         }
         let more = table.rows.len() > PAGE_SIZE;
         table.rows.truncate(PAGE_SIZE);
+        table.storage.truncate(PAGE_SIZE);
         table.columns = columns;
         table.types = types;
         for (r, row) in table.rows.iter_mut().enumerate() {
             for (c, value) in row.iter_mut().enumerate() {
                 let Some(text) = value else { continue };
+                if matches!(
+                    table.storage.get(r).and_then(|types| types.get(c)),
+                    Some(rusqlite::types::Type::Integer | rusqlite::types::Type::Real)
+                ) {
+                    continue;
+                }
                 if let Some(len) = text.strip_prefix('B') {
                     let size = len.parse::<usize>().map_err(|e| e.to_string())?;
                     table.previews.insert((r, c), Preview::Binary(size));
@@ -333,7 +352,7 @@ impl Engine {
             let condition = request
                 .key
                 .iter()
-                .map(|(key, value)| k.unchanged(key, Some(value)))
+                .map(|(key, value, storage)| k.original(key, Some(value), *storage, true))
                 .collect::<Vec<_>>()
                 .join(" AND ");
             format!(" WHERE {condition} LIMIT 2")
