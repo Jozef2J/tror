@@ -5388,6 +5388,7 @@ dependencies = [
  "ssh2",
  "suppaftp",
  "syntect",
+ "tempfile",
  "trash",
  "tror-ui",
  "two-face",

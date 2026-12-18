@@ -3,7 +3,7 @@ use super::*;
 const ROWS_PER_INSERT: usize = 200;
 
 pub(super) enum Job {
-    Sql(Vec<String>),
+    Sql(Box<dump::Script>),
     Csv {
         table: String,
         header: Vec<String>,
@@ -31,11 +31,10 @@ fn file_name(path: &std::path::Path) -> String {
 }
 
 impl Import {
-    pub(super) fn sql(path: &std::path::Path) -> Result<Self, String> {
-        let text = decode(&std::fs::read(path).map_err(|e| e.to_string())?);
+    pub(super) fn sql(path: &std::path::Path, kind: DbKind) -> Result<Self, String> {
         Ok(Self {
             name: file_name(path),
-            job: Job::Sql(split_sql(&text)),
+            job: Job::Sql(Box::new(dump::Script::open(path, kind)?)),
         })
     }
 
@@ -125,10 +124,7 @@ pub(super) fn run(
     progress: &mut dyn FnMut(usize, usize),
 ) -> Result<Event, String> {
     let (statements, skipped, count) = match job {
-        Job::Sql(statements) => {
-            let count = statements.len();
-            (statements, Vec::new(), count)
-        }
+        Job::Sql(script) => return script.execute(engine, progress),
         Job::Csv {
             table,
             header,
@@ -148,17 +144,6 @@ pub(super) fn run(
     Ok(Event::Imported(count, affected, skipped))
 }
 
-fn ddl(statement: &str) -> bool {
-    let head = statement
-        .trim_start()
-        .get(..9)
-        .unwrap_or_default()
-        .to_ascii_uppercase();
-    ["CREATE", "ALTER", "DROP", "TRUNCATE", "RENAME"]
-        .iter()
-        .any(|w| head.starts_with(w))
-}
-
 impl DbPanel {
     pub(super) fn import_dialog(&mut self, ctx: &egui::Context, pal: &Palette) {
         let Some(import) = &self.import else {
@@ -174,10 +159,11 @@ impl DbPanel {
             }
             crate::widgets::title(ui, pal, tf!("Импорт: {}", "Import: {}", import.name));
             let note = match &import.job {
-                Job::Sql(statements) => tf!(
-                    "Запросов: {}. Они выполнятся в одной транзакции: при ошибке ничего не изменится.",
-                    "Statements: {}. They run in one transaction: on an error nothing changes.",
-                    statements.len()
+                Job::Sql(script) => tf!(
+                    "{} / {} · {} · {}. Файл читается по одному запросу. Первые команды",
+                    "{} / {} · {} · {}. The file is read one statement at a time. First statements",
+                    self.profile, self.current, crate::widgets::size_label(script.size),
+                    if script.legacy { "Windows-1251" } else { "UTF-8" }
                 ),
                 Job::Csv { rows, .. } => tf!(
                     "Строк: {}. Столбцы сопоставляются по именам из первой строки, лишние пропускаются. Всё выполнится в одной транзакции.",
@@ -186,9 +172,7 @@ impl DbPanel {
                 ),
             };
             ui.label(RichText::new(note).color(pal.subtext).small());
-            if let Job::Sql(statements) = &import.job
-                && kind == DbKind::MySql
-                && statements.iter().any(|s| ddl(s))
+            if matches!(import.job, Job::Sql(_)) && kind == DbKind::MySql
             {
                 ui.label(
                     RichText::new(tr!("В MySQL команды CREATE, ALTER и DROP применяются сразу и при ошибке не отменяются."))
@@ -198,16 +182,10 @@ impl DbPanel {
             }
             ui.add_space(6.0);
             ScrollArea::vertical().max_height(220.0).show(ui, |ui| match &import.job {
-                Job::Sql(statements) => {
-                    for statement in statements.iter().take(20) {
-                        let short: String = statement.chars().take(300).collect();
-                        ui.add(egui::Label::new(RichText::new(short).monospace().size(12.0)).wrap());
+                Job::Sql(script) => {
+                    for statement in &script.preview {
+                        ui.add(egui::Label::new(RichText::new(statement).monospace().size(12.0)).wrap());
                         ui.add_space(3.0);
-                    }
-                    if statements.len() > 20 {
-                        ui.label(
-                            RichText::new(tf!("…и ещё {}", "…and {} more", statements.len() - 20)).color(pal.faint),
-                        );
                     }
                 }
                 Job::Csv { header, rows, .. } => {
@@ -229,7 +207,7 @@ impl DbPanel {
             ui.add_space(10.0);
             ui.horizontal(|ui| {
                 let empty = match &import.job {
-                    Job::Sql(statements) => statements.is_empty(),
+                    Job::Sql(script) => script.preview.is_empty(),
                     Job::Csv { rows, .. } => rows.is_empty(),
                 };
                 if !empty && dialog_button(ui, pal, tr!("Выполнить"), true) {

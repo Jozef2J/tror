@@ -8,6 +8,8 @@ impl Cmd {
                 | Self::Databases
                 | Self::Tables(_)
                 | Self::Search(_)
+                | Self::Snapshot(..)
+                | Self::Export(..)
                 | Self::Structure(_)
         )
     }
@@ -91,7 +93,7 @@ mod tests {
         panel.read_only = true;
         panel.run("SELECT 2".into());
         panel.run_now("UPDATE goods SET price=12".into());
-        panel.send(Cmd::Import(Job::Sql(vec![])));
+        panel.send(Cmd::Import(Job::Csv { table: String::new(), header: vec![], rows: vec![] }));
         assert!(cmds.try_recv().is_err() && panel.risky.is_none());
         panel.open_table_tab(Source::default(), "SELECT * FROM goods".into());
         assert!(matches!(cmds.try_recv(), Ok(Cmd::Page(_, _))));
@@ -238,11 +240,22 @@ mod tests {
         for cmd in [
             Cmd::Batch(vec![], String::new(), Source::default(), None, vec![]),
             Cmd::Alter(vec![], Source::default()),
-            Cmd::Import(Job::Sql(vec![])),
+            Cmd::PreviewSql("test.sql".into()),
+            Cmd::Import(Job::Csv { table: String::new(), header: vec![], rows: vec![] }),
         ] {
             tx.send(cmd).unwrap();
             assert!(matches!(next(), Event::Error(e) if e == tr!("Только просмотр")));
         }
+        let source = Source { schema: "main".into(), table: "goods".into() };
+        tx.send(Cmd::Snapshot(source.clone(), false)).unwrap();
+        assert!(matches!(next(), Event::Snapshot(_, false)));
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("goods.sql");
+        tx.send(Cmd::Export(source, output.clone())).unwrap();
+        assert!(matches!(next(), Event::Exported(1)));
+        assert!(std::fs::read_to_string(&output).unwrap().contains("VALUES (1)"));
+        tx.send(Cmd::Import(Job::Sql(Box::new(dump::Script::open(&output, DbKind::Sqlite).unwrap())))).unwrap();
+        assert!(matches!(next(), Event::Error(e) if e == tr!("Только просмотр")));
         tx.send(Cmd::Search(Find {
             schema: "main".into(),
             needle: "1".into(),

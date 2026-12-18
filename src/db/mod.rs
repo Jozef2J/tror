@@ -15,7 +15,9 @@ use crate::system::trace;
 
 mod access;
 mod browse;
+mod compare;
 mod dialogs;
+mod dump;
 mod editor;
 mod engine;
 mod grid;
@@ -42,6 +44,9 @@ enum Cmd {
     Databases,
     Tables(String),
     Batch(Vec<String>, String, Source, Option<Browse>, Vec<String>),
+    PreviewSql(std::path::PathBuf),
+    Snapshot(Source, bool),
+    Export(Source, std::path::PathBuf),
     Import(Job),
     Search(Find),
     Structure(Source),
@@ -113,6 +118,10 @@ enum Event {
     Tables(String, Vec<String>),
     Field(Box<browse::FieldRequest>, String),
     Result(Table, Option<Source>, Vec<String>),
+    SqlReady(Box<Import>),
+    Snapshot(compare::Snapshot, bool),
+    Exporting(usize),
+    Exported(usize),
     Imported(usize, u64, Vec<String>),
     Progress(usize, usize),
     Found(String, Hits, usize),
@@ -293,6 +302,19 @@ fn serve(profile: DbProfile, ssh: Ssh, cmds: Receiver<Cmd>, events: Sender<Event
             }
             Cmd::Databases => engine.databases().map(Event::Databases),
             Cmd::Tables(db) => engine.tables(&db).map(|tables| Event::Tables(db, tables)),
+            Cmd::PreviewSql(path) => Import::sql(&path, engine.kind()).map(|job| Event::SqlReady(Box::new(job))),
+            Cmd::Snapshot(source, compare) => engine.structure(&source)
+                .and_then(|data| compare::Snapshot::new(&profile.name, data))
+                .map(|snapshot| Event::Snapshot(snapshot, compare)),
+            Cmd::Export(source, path) => {
+                let mut tick = Instant::now();
+                dump::save(&mut engine, &source, &path, &mut |count| {
+                    if tick.elapsed() > Duration::from_millis(250) {
+                        tick = Instant::now();
+                        send(Event::Exporting(count));
+                    }
+                }).map(Event::Exported)
+            }
             Cmd::Import(job) => {
                 let mut tick = Instant::now();
                 import::run(&mut engine, job, &mut |done, total| {
@@ -448,6 +470,8 @@ pub struct DbPanel {
     profile: String,
     history: Option<History>,
     import: Option<Import>,
+    snapshot: Option<compare::Snapshot>,
+    comparison: Option<compare::Comparison>,
     searching: bool,
     mode: Mode,
     structure: structure::State,
@@ -638,6 +662,7 @@ impl DbPanel {
             guard: self.guard,
             null: std::mem::take(&mut self.null),
             drafts: std::mem::take(&mut self.drafts),
+            snapshot: self.snapshot.take(),
             ..Default::default()
         };
     }
@@ -649,7 +674,7 @@ impl DbPanel {
         let events: Vec<Event> = conn.rx.try_iter().collect();
         for event in events {
             let target = match &event {
-                Event::Connected(_) | Event::Progress(..) | Event::Closed(_) => None,
+                Event::Connected(_) | Event::Exporting(_) | Event::Progress(..) | Event::Closed(_) => None,
                 _ => self.pending.pop_front().flatten(),
             };
             self.busy = !self.pending.is_empty();
@@ -722,6 +747,26 @@ impl DbPanel {
                     self.error = false;
                     self.found = Some((schema, found));
                     self.searching = false;
+                }
+                Event::SqlReady(job) => {
+                    self.status.clear();
+                    self.import = Some(*job);
+                }
+                Event::Snapshot(snapshot, compare) => {
+                    self.error = false;
+                    if compare {
+                        self.comparison = self.snapshot.as_ref().map(|left| left.compare(snapshot));
+                    } else {
+                        self.status = tf!("Структура сохранена для сравнения — {}", "Structure selected for comparison — {}", snapshot.label);
+                        self.snapshot = Some(snapshot);
+                    }
+                }
+                Event::Exporting(count) => {
+                    self.status = tf!("Экспортировано строк — {count}", "Rows exported — {count}");
+                }
+                Event::Exported(count) => {
+                    self.error = false;
+                    self.status = tf!("Экспорт завершён. Строк — {count}", "Export complete. Rows — {count}");
                 }
                 Event::Progress(done, total) => {
                     self.status = tf!("Идёт импорт: {done} из {total}", "Importing: {done} of {total}");
@@ -1030,13 +1075,9 @@ impl DbPanel {
         if import_sql
             && let Some(path) = crate::system::picker::files().add_filter("SQL", &["sql", "txt"]).pick_file()
         {
-            match Import::sql(&path) {
-                Ok(import) => self.import = Some(import),
-                Err(e) => {
-                    self.status = tf!("Не удалось прочитать {}: {e}", "Could not read {}: {e}", path.display());
-                    self.error = true;
-                }
-            }
+            self.error = false;
+            self.status = tr!("Чтение файла SQL…").into();
+            self.send(Cmd::PreviewSql(path));
         }
         if self.version.is_none() {
             if self.conn.is_some() && self.busy {
@@ -1840,19 +1881,7 @@ mod sql_tests {
     use super::*;
 
     #[test]
-    fn sql_files_split_and_csv_becomes_inserts() {
-        let dump = "-- comment; here\nCREATE TABLE t (a TEXT); /* x; */\nINSERT INTO t VALUES ('a;b', \"c\\\";d\");\n/*!40101 SET NAMES utf8 */;\nDELIMITER //\nCREATE TRIGGER x BEGIN SELECT 1; END//\nDELIMITER ;\nSELECT 2;";
-        let parts = split_sql(dump);
-        assert_eq!(
-            parts,
-            [
-                "CREATE TABLE t (a TEXT)",
-                "INSERT INTO t VALUES ('a;b', \"c\\\";d\")",
-                "/*!40101 SET NAMES utf8 */",
-                "CREATE TRIGGER x BEGIN SELECT 1; END",
-                "SELECT 2"
-            ]
-        );
+    fn csv_becomes_inserts() {
         let rows = parse_csv("\u{feff}id;name;note\r\n1;\"Иван; мл.\";\n2;\"\";\"say \"\"hi\"\"\"\n");
         assert_eq!(rows.len(), 3);
         assert_eq!(rows[1], [Some("1".into()), Some("Иван; мл.".into()), None]);
@@ -1870,7 +1899,7 @@ mod sql_tests {
         };
         let (mut engine, _) = open_engine(&profile, String::new(), 0).unwrap();
         engine
-            .import(&split_sql("CREATE TABLE t (id INTEGER, name TEXT, note TEXT);\n-- x\n"), &mut |_, _| {})
+            .query("CREATE TABLE t (id INTEGER, name TEXT, note TEXT)")
             .unwrap();
         assert_eq!(engine.import(&statements, &mut |_, _| {}).unwrap(), 2);
         statements.push("INSERT INTO nowhere VALUES (1)".into());
