@@ -109,6 +109,79 @@ impl Script {
         }
         Ok(())
     }
+    fn run(
+        &mut self,
+        query: &mut dyn FnMut(&str) -> Result<u64, String>,
+        progress: &mut dyn FnMut(usize, usize),
+    ) -> Result<(usize, u64), String> {
+        self.unchanged()?;
+        self.file
+            .seek(SeekFrom::Start(self.offset))
+            .map_err(|e| e.to_string())?;
+        let mut count = 0;
+        let result: Result<(usize, u64), String> = (|| {
+            let mut stream = Statements::new(
+                BufReader::with_capacity(65536, &self.file),
+                self.kind,
+                self.legacy,
+            );
+            let mut affected = 0;
+            let mut wrapper = false;
+            let mut complete = false;
+            while let Some(sql) = stream.next_sql()? {
+                if complete {
+                    return Err(tr!("После COMMIT найдены дополнительные запросы.").into());
+                }
+                if count == 0
+                    && !wrapper
+                    && ["BEGIN", "BEGIN TRANSACTION", "START TRANSACTION"]
+                        .iter()
+                        .any(|s| sql.eq_ignore_ascii_case(s))
+                {
+                    wrapper = true;
+                    continue;
+                }
+                if wrapper
+                    && ["COMMIT", "COMMIT TRANSACTION", "END TRANSACTION", "END"]
+                        .iter()
+                        .any(|s| sql.eq_ignore_ascii_case(s))
+                {
+                    complete = true;
+                    continue;
+                }
+                let command = sql
+                    .split_ascii_whitespace()
+                    .next()
+                    .unwrap_or_default()
+                    .to_ascii_uppercase();
+                if matches!(
+                    command.as_str(),
+                    "COMMIT" | "BEGIN" | "ROLLBACK" | "START" | "END" | "ABORT" | "COPY"
+                ) || sql.starts_with('\\')
+                {
+                    return Err(tr!(
+                        "Для импорта нужен SQL без управления транзакциями и команд клиента."
+                    )
+                    .into());
+                }
+                affected += query(&sql)?;
+                count += 1;
+                progress(stream.position + self.offset as usize, self.size);
+            }
+            if wrapper && !complete {
+                return Err(tr!("Нет завершающего COMMIT. Проверьте файл SQL.").into());
+            }
+            self.unchanged()?;
+            Ok((count, affected))
+        })();
+        result.map_err(|e| {
+            let n = count + 1;
+            tf!(
+                "Импорт прерван на запросе №{n}. {e}",
+                "Import stopped at statement #{n}. {e}"
+            )
+        })
+    }
 }
 
 pub(super) fn execute(
@@ -117,79 +190,16 @@ pub(super) fn execute(
     progress: &mut dyn FnMut(usize, usize),
 ) -> Result<(usize, u64), String> {
     script.unchanged()?;
-    script
-        .file
-        .seek(SeekFrom::Start(script.offset))
-        .map_err(|e| e.to_string())?;
     engine.query(if script.kind == DbKind::MySql {
         "START TRANSACTION"
     } else {
         "BEGIN"
     })?;
-    let mut count = 0;
-    let result: Result<(usize, u64), String> = (|| {
-        let mut stream = Statements::new(
-            BufReader::with_capacity(65536, &script.file),
-            script.kind,
-            script.legacy,
-        );
-        let mut affected = 0;
-        let mut wrapper = false;
-        let mut complete = false;
-        while let Some(sql) = stream.next_sql()? {
-            if complete {
-                return Err(tr!("После COMMIT найдены дополнительные запросы.").into());
-            }
-            if count == 0
-                && !wrapper
-                && ["BEGIN", "BEGIN TRANSACTION", "START TRANSACTION"]
-                    .iter()
-                    .any(|s| sql.eq_ignore_ascii_case(s))
-            {
-                wrapper = true;
-                continue;
-            }
-            if wrapper
-                && ["COMMIT", "COMMIT TRANSACTION", "END TRANSACTION", "END"]
-                    .iter()
-                    .any(|s| sql.eq_ignore_ascii_case(s))
-            {
-                complete = true;
-                continue;
-            }
-            let command = sql
-                .split_ascii_whitespace()
-                .next()
-                .unwrap_or_default()
-                .to_ascii_uppercase();
-            if matches!(
-                command.as_str(),
-                "COMMIT" | "BEGIN" | "ROLLBACK" | "START" | "END" | "ABORT" | "COPY"
-            ) || sql.starts_with('\\')
-            {
-                return Err(tr!(
-                    "Для импорта нужен SQL без управления транзакциями и команд клиента."
-                )
-                .into());
-            }
-            affected += engine.query(&sql)?.affected;
-            count += 1;
-            progress(stream.position + script.offset as usize, script.size);
-        }
-        if wrapper && !complete {
-            return Err(tr!("Нет завершающего COMMIT. Проверьте файл SQL.").into());
-        }
-        script.unchanged()?;
-        engine.query("COMMIT")?;
-        Ok((count, affected))
-    })();
-    if let Err(e) = result {
+    let result = script
+        .run(&mut |sql| engine.query(sql).map(|t| t.affected), progress)
+        .and_then(|stats| engine.query("COMMIT").map(|_| stats));
+    if result.is_err() {
         let _ = engine.query("ROLLBACK");
-        let n = count + 1;
-        return Err(tf!(
-            "Импорт прерван на запросе №{n}. {e}",
-            "Import stopped at statement #{n}. {e}"
-        ));
     }
     result
 }
