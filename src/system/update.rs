@@ -330,7 +330,7 @@ pub fn swap_bundle(app: &Path, fresh: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn apply_bundle(zip: &Path) -> Result<(), String> {
+fn apply_bundle(zip: &Path) -> Result<PathBuf, String> {
     let app = bundle().ok_or(tr!("программа запущена не из TrorPad.app"))?;
     let parent = app.parent().ok_or(tr!("неверный путь"))?;
     let unpacked = parent.join(".trorpad-update");
@@ -350,10 +350,10 @@ fn apply_bundle(zip: &Path) -> Result<(), String> {
     let result = swap_bundle(&app, &fresh);
     let _ = std::fs::remove_dir_all(&unpacked);
     let _ = std::fs::remove_file(zip);
-    result
+    result.map(|()| app)
 }
 
-pub fn apply(path: &Path, version: &str) -> Result<(), String> {
+pub fn apply(path: &Path, version: &str) -> Result<PathBuf, String> {
     if kind() == Kind::Bundle {
         return apply_bundle(path);
     }
@@ -362,7 +362,7 @@ pub fn apply(path: &Path, version: &str) -> Result<(), String> {
     if in_setup_dir(&exe) {
         registry_version(version);
     }
-    Ok(())
+    Ok(exe)
 }
 
 fn in_setup_dir(exe: &Path) -> bool {
@@ -459,22 +459,15 @@ pub fn run_setup(path: &Path) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
-pub fn restart() -> Result<(), String> {
-    if cfg!(target_os = "macos")
-        && let Some(app) = bundle()
-    {
-        return std::process::Command::new("open")
-            .arg("-n")
-            .arg(app)
-            .arg("--args")
-            .arg(crate::system::instance::RESTART)
-            .spawn()
-            .map(|_| ())
-            .map_err(|e| e.to_string());
-    }
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    std::process::Command::new(exe)
-        .arg(crate::system::instance::RESTART)
+pub fn restart(installed: &Path) -> Result<(), String> {
+    let mut command = if cfg!(target_os = "macos") && installed.extension().is_some_and(|e| e.eq_ignore_ascii_case("app")) {
+        let mut open = std::process::Command::new("open");
+        open.arg("-n").arg(installed).arg("--args");
+        open
+    } else {
+        std::process::Command::new(installed)
+    };
+    command.arg(crate::system::instance::RESTART)
         .spawn()
         .map(|_| ())
         .map_err(|e| e.to_string())

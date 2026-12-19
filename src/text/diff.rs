@@ -63,18 +63,24 @@ pub enum DiffAction {
 }
 
 pub fn splice(doc: &mut Document, range: Range<usize>, new: &[String]) {
-    let count = lines(doc).len();
     let rope = doc.rope();
     let total = rope.len_chars();
+    let count = rope.len_lines() - usize::from(total == 0 || rope.char(total - 1) == '\n');
     let char_of = |l: usize| if l >= rope.len_lines() { total } else { rope.line_to_char(l) };
     let content_end = if count == 0 { 0 } else { char_of(count - 1) + doc.line_len(count - 1) };
     let start_line = range.start.min(count);
-    let (span, text) = if range.end < count {
+    if start_line == count && new.is_empty() {
+        return;
+    }
+    let (span, mut text) = if range.end < count {
         let text: String = new.iter().map(|l| format!("{l}\n")).collect();
         (char_of(start_line)..char_of(range.end), text)
     } else if new.is_empty() {
-        let start = if start_line == 0 { 0 } else { char_of(start_line) - 1 };
-        (start..content_end, String::new())
+        if start_line == 0 {
+            (0..total, String::new())
+        } else {
+            (char_of(start_line) - 1..content_end, String::new())
+        }
     } else if start_line < count {
         (char_of(start_line)..content_end, new.join("\n"))
     } else if count == 0 {
@@ -82,6 +88,15 @@ pub fn splice(doc: &mut Document, range: Range<usize>, new: &[String]) {
     } else {
         (content_end..content_end, format!("\n{}", new.join("\n")))
     };
+    if range.end >= count && content_end == total {
+        let last_blank = new.last().map_or_else(
+            || start_line > 0 && doc.line_len(start_line - 1) == 0,
+            String::is_empty,
+        );
+        if last_blank {
+            text.push('\n');
+        }
+    }
     if span.is_empty() && text.is_empty() {
         return;
     }
@@ -394,7 +409,7 @@ impl DiffPanel {
         crate::widgets::paint_icon(ui.painter(), icon.center(), false, &title, pal);
         let response = ComboBox::from_id_salt(("tror_diff_side", side))
             .width(190.0)
-            .selected_text(title)
+            .selected_text(&title)
             .show_ui(ui, |ui| {
                 for doc in docs {
                     let label = doc.location().unwrap_or_else(|| doc.title());
@@ -402,6 +417,7 @@ impl DiffPanel {
                 }
             })
             .response;
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, &title));
         if let Some(path) = current.and_then(|d| d.location()) {
             response.on_hover_text(path);
         }
@@ -515,7 +531,11 @@ impl DiffPanel {
         let mut finish: Option<bool> = None;
         let mut hovered = None;
         ui.add_space(6.0);
+        let pair = (self.left, self.right);
         self.toolbar(ui, pal, docs);
+        if pair != (self.left, self.right) {
+            self.refresh(docs);
+        }
         ui.add_space(6.0);
         if self.rows.is_empty() {
             return None;
@@ -692,6 +712,7 @@ impl DiffPanel {
                         let x = if to == 0 { left.right() - 11.0 } else { left.right() + 11.0 };
                         let spot = Rect::from_center_size(egui::pos2(x, rect.center().y), egui::vec2(20.0, row_h - 2.0));
                         let button = ui.interact(spot, response.id.with(to), Sense::click());
+                        button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
                         let lit = button.hovered();
                         painter.rect_filled(spot, 4.0, if lit { pal.accent } else { pal.surface_hover });
                         painter.text(
@@ -848,7 +869,7 @@ mod tests {
             ("a\nb\nc", 3..3, &["d"], "a\nb\nc\nd"),
             ("a\nb\nc\n", 3..3, &["d", "e"], "a\nb\nc\nd\ne\n"),
             ("a\nb\nc\n", 2..3, &["C"], "a\nb\nC\n"),
-            ("a\nb\nc\n", 0..3, &[], "\n"),
+            ("a\nb\nc\n", 0..3, &[], ""),
             ("", 0..0, &["x"], "x"),
         ];
         for (before, range, new, after) in cases {
@@ -890,6 +911,33 @@ mod tests {
         };
         splice(&mut docs[1], range, &lines);
         assert_eq!(String::from(&docs[1].rope), "a\nc\n");
+    }
+
+    #[test]
+    fn transferring_last_blank_line_finishes_comparison() {
+        for (before, after) in [
+            ("а", "а\n\n"),
+            ("", "\n"),
+            ("\n", ""),
+            ("а\nб\n", ""),
+            ("а\nб", "а\n\n"),
+            ("а\n\nб", "а\n\n"),
+        ] {
+            let mut docs = [Document::from_text(before), Document::from_text(after)];
+            docs[1].id = 2;
+            let mut panel = DiffPanel::default();
+            panel.show_pair(1, 2);
+            panel.refresh(&docs);
+            let Some(DiffAction::Replace(1, range, lines)) = panel.transfer(panel.hunks[0], 0) else {
+                panic!("no transfer");
+            };
+            splice(&mut docs[0], range, &lines);
+            panel.refresh(&docs);
+            assert_eq!(docs[0].text(), after, "{before:?}");
+            assert!(panel.hunks.is_empty());
+            docs[0].undo();
+            assert_eq!(docs[0].text(), before);
+        }
     }
 
     #[test]
