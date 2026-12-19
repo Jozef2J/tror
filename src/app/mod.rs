@@ -144,7 +144,8 @@ struct Updater {
     found: Option<crate::system::update::Release>,
     manual: bool,
     busy: bool,
-    swapped: bool,
+    installed: Option<PathBuf>,
+    restart: bool,
     setup: Option<std::path::PathBuf>,
     error: String,
 }

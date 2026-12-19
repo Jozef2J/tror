@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 
 use eframe::egui::{self, Button, Key as KeyCode, RichText, Sense, TextEdit};
-use regex::{Captures, Regex, RegexBuilder};
+use regex::{Regex, RegexBuilder};
 use ropey::Rope;
 
 use crate::text::document::{Document, EditKind};
@@ -84,6 +84,8 @@ fn find_all(rope: &Rope, re: &Regex, cancel: &AtomicBool) -> Option<Found> {
     let text = String::from(rope);
     let mut matches = Vec::new();
     let mut truncated = false;
+    let mut last_byte = 0;
+    let mut last_char = 0;
     for (n, m) in re.find_iter(&text).enumerate() {
         if n % 512 == 0 && cancel.load(Ordering::Relaxed) {
             return None;
@@ -95,7 +97,10 @@ fn find_all(rope: &Rope, re: &Regex, cancel: &AtomicBool) -> Option<Found> {
             truncated = true;
             break;
         }
-        matches.push((rope.byte_to_char(m.start()), rope.byte_to_char(m.end())));
+        let start = last_char + text[last_byte..m.start()].chars().count();
+        last_char = start + m.as_str().chars().count();
+        last_byte = m.end();
+        matches.push((start, last_char));
     }
     Some(Found { matches, truncated })
 }
@@ -248,6 +253,7 @@ impl SearchState {
 
     pub fn close(&mut self) {
         self.open = false;
+        self.pending = None;
     }
 
     pub fn has_query(&self) -> bool {
@@ -610,25 +616,37 @@ impl SearchState {
         let Some(pending) = self.pending else {
             return;
         };
-        self.update(doc, ctx);
+        if pending != Pending::ReplaceAll {
+            self.update(doc, ctx);
+        }
         match pending {
             Pending::Replace => {
                 self.pending = Some(Pending::Next);
+                if self.searching() {
+                    return;
+                }
                 let range = doc.selection();
                 if let Some(re) = &self.re
-                    && !range.is_empty()
+                    && self.current((range.start, range.end)).is_some()
                 {
-                    let selected = doc.selected_text();
-                    let whole = re
-                        .find(&selected)
-                        .is_some_and(|m| m.start() == 0 && m.end() == selected.len());
-                    if whole {
-                        let replaced = if self.regex {
-                            re.replace(&selected, self.replacement.as_str())
-                                .into_owned()
-                        } else {
-                            self.replacement_text()
-                        };
+                    let replaced = if self.regex && self.replacement.contains('$') {
+                        let rope = doc.rope();
+                        let start = rope.char_to_byte(range.start);
+                        let end = rope.char_to_byte(range.end);
+                        let text = String::from(&rope);
+                        re.captures_at(&text, start).and_then(|caps| {
+                            let matched = caps.get(0)?;
+                            if matched.start() != start || matched.end() != end {
+                                return None;
+                            }
+                            let mut out = String::new();
+                            caps.expand(&self.replacement, &mut out);
+                            Some(out)
+                        })
+                    } else {
+                        Some(self.replacement_text())
+                    };
+                    if let Some(replaced) = replaced {
                         doc.replace(range, &replaced, EditKind::Other);
                     }
                 }
@@ -667,29 +685,36 @@ impl SearchState {
             }
             Pending::ReplaceAll => {
                 self.pending = None;
-                if let Some(re) = &self.re {
+                if !self.query.is_empty() && let Ok(re) = self.build() {
                     let text = doc.text();
+                    let replacement = self.replacement_text();
+                    let mut out = String::with_capacity(text.len());
                     let mut count = 0;
-                    let replacement_text = self.replacement_text();
-                    let replacement = replacement_text.as_str();
-                    let regex_mode = self.regex;
-                    let replaced = re.replace_all(&text, |caps: &Captures<'_>| {
-                        count += 1;
-                        let mut out = String::new();
-                        if regex_mode {
-                            caps.expand(replacement, &mut out);
-                        } else {
-                            out.push_str(replacement);
+                    let mut last = 0;
+                    if self.regex && replacement.contains('$') {
+                        for caps in re.captures_iter(&text) {
+                            let m = caps.get(0).unwrap();
+                            out.push_str(&text[last..m.start()]);
+                            caps.expand(&replacement, &mut out);
+                            last = m.end();
+                            count += 1;
                         }
-                        out
-                    });
+                    } else {
+                        for m in re.find_iter(&text) {
+                            out.push_str(&text[last..m.start()]);
+                            out.push_str(&replacement);
+                            last = m.end();
+                            count += 1;
+                        }
+                    }
                     if count > 0 {
-                        doc.set_text(&replaced);
+                        out.push_str(&text[last..]);
+                        doc.set_text(&out);
                     }
                     self.last_replaced = Some(count);
                     self.deleted = false;
-                    self.update(doc, ctx);
                 }
+                self.update(doc, ctx);
             }
             Pending::FromAnchor | Pending::Next | Pending::Prev => {
                 if self.searching() {
@@ -907,6 +932,102 @@ mod tests {
         assert!(d.dirty());
         d.undo();
         assert_eq!(d.rope.to_string(), "width: 10rem; height: 20px; top: 5px");
+    }
+
+    #[test]
+    fn replace_one_respects_document_match_boundaries() {
+        let mut d = Document::from_text("concat cat\ncat");
+        let mut s = SearchState {
+            query: "cat".into(),
+            replacement: "dog".into(),
+            word: true,
+            ..Default::default()
+        };
+        d.jump_to(3, 6);
+        step(&mut s, &mut d, Pending::Replace);
+        assert_eq!(d.text(), "concat cat\ncat");
+        assert_eq!(d.selection(), 7..10);
+        step(&mut s, &mut d, Pending::Replace);
+        assert_eq!(d.text(), "concat dog\ncat");
+
+        let mut d = Document::from_text("xfoo\nfoo");
+        s.query = "^(foo)".into();
+        s.replacement = "$1!".into();
+        s.word = false;
+        s.regex = true;
+        d.jump_to(1, 4);
+        step(&mut s, &mut d, Pending::Replace);
+        assert_eq!(d.text(), "xfoo\nfoo");
+        assert_eq!(d.selection(), 5..8);
+        step(&mut s, &mut d, Pending::Replace);
+        assert_eq!(d.text(), "xfoo\nfoo!");
+        d.undo();
+        assert_eq!(d.text(), "xfoo\nfoo");
+    }
+
+    #[test]
+    fn replace_one_expands_groups_in_original_context() {
+        let mut d = Document::from_text("якот кот");
+        let mut s = SearchState {
+            query: r"^(кот)|(кот)".into(),
+            replacement: "<$1:$2>".into(),
+            regex: true,
+            ..Default::default()
+        };
+        d.jump_to(4, 1);
+        step(&mut s, &mut d, Pending::Replace);
+        assert_eq!(d.text(), "я<:кот> кот");
+        d.undo();
+        assert_eq!(d.text(), "якот кот");
+    }
+
+    #[test]
+    fn background_replace_never_writes_into_another_tab() {
+        let mut first = Document::from_text(&"foo ".repeat(SYNC_LIMIT / 4 + 1));
+        first.jump_to(0, 3);
+        let mut second = Document::from_text("foo");
+        second.id = 2;
+        second.jump_to(0, 3);
+        let mut s = SearchState::new("foo", false);
+        s.replacement = "bar".into();
+        s.step(Pending::Replace);
+        s.apply_pending(&mut first, Some(&egui::Context::default()));
+        assert!(s.searching());
+        s.apply_pending(&mut second, None);
+        assert_eq!(second.text(), "foo");
+        assert!(!first.dirty());
+        assert!(!second.dirty());
+    }
+
+    #[test]
+    fn closing_search_cancels_queued_replacement() {
+        let mut d = Document::from_text("foo");
+        d.jump_to(0, 3);
+        let mut s = SearchState::new("foo", false);
+        s.open(true, None);
+        s.replacement = "bar".into();
+        s.step(Pending::Replace);
+        s.close();
+        s.open(false, None);
+        s.apply_pending(&mut d, None);
+        assert_eq!(d.text(), "foo");
+        assert!(!d.dirty());
+    }
+
+    #[test]
+    fn replace_all_exceeds_preview_limit_and_keeps_unicode_positions() {
+        let text = "я🦀x\n".repeat(MAX_MATCHES + 1);
+        let mut d = Document::from_text(&text);
+        let mut s = SearchState::new("🦀x", false);
+        s.update(&d, None);
+        assert!(s.truncated);
+        assert_eq!(s.matches[MAX_MATCHES - 1], (4 * MAX_MATCHES - 3, 4 * MAX_MATCHES - 1));
+        s.replacement = "$1".into();
+        step(&mut s, &mut d, Pending::ReplaceAll);
+        assert_eq!(s.last_replaced, Some(MAX_MATCHES + 1));
+        assert_eq!(d.text(), "я$1\n".repeat(MAX_MATCHES + 1));
+        d.undo();
+        assert_eq!(d.text(), text);
     }
 
     #[test]

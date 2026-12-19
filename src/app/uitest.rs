@@ -373,6 +373,69 @@ fn ui_find_and_replace_in_document() {
 
 #[test]
 #[ignore]
+fn ui_replace_one_respects_whole_word() {
+    let home = sandbox("replace-whole-word");
+    let file = home.join("a.txt");
+    std::fs::write(&file, "concat cat").unwrap();
+    let mut h = app();
+    h.state_mut().open_path(&file, 0.0);
+    h.run_steps(3);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::H);
+    h.run_steps(3);
+    let inputs = h.get_all_by_role(egui::accesskit::Role::TextInput);
+    let mut tops: Vec<_> = inputs.map(|n| n.rect().top()).collect();
+    tops.sort_by(|a, b| a.total_cmp(b));
+    for (top, value) in [(tops[0], "cat"), (tops[1], "dog")] {
+        h.get_all_by_role(egui::accesskit::Role::TextInput)
+            .find(|n| n.rect().top() == top).unwrap().click();
+        h.run_steps(1);
+        h.event(egui::Event::Text(value.into()));
+        h.run_steps(2);
+    }
+    h.get_by_label("ab").click();
+    h.run_steps(3);
+    let active = h.state().active;
+    h.state_mut().docs[active].jump_to(3, 6);
+    h.run_steps(1);
+    h.get_by_label("Заменить").click();
+    h.run_steps(3);
+    assert_eq!(h.state().docs[active].text(), "concat cat");
+    assert_eq!(h.state().docs[active].selection(), 7..10);
+    h.get_by_label("Заменить").click();
+    h.run_steps(3);
+    assert_eq!(h.state().docs[active].text(), "concat dog");
+}
+
+#[test]
+#[ignore]
+fn ui_transfer_blank_line_to_left() {
+    let home = sandbox("diff-blank");
+    let left = home.join("left.txt");
+    let right = home.join("right.txt");
+    std::fs::write(&right, "а\n\n").unwrap();
+    std::fs::write(&left, "а").unwrap();
+    let mut h = app();
+    h.state_mut().open_path(&right, 0.0);
+    h.state_mut().open_path(&left, 0.0);
+    h.run_steps(3);
+    let ctx = h.state().ctx.clone();
+    h.state_mut().run(Action::Compare, &ctx);
+    h.run_steps(3);
+    let swap = h.get_by_label("Поменять местами").rect();
+    let row = (h.state().settings.look.font_size * 1.5).round();
+    h.hover_at(egui::pos2(swap.center().x, swap.bottom() + 6.0 + row * 1.5));
+    h.run_steps(3);
+    h.get_by_label("Перенести этот блок в левый файл").click();
+    h.run_steps(3);
+    h.get_by_label("Различий нет");
+    let doc = h.state().docs.iter().find(|d| d.path.as_ref() == Some(&left)).unwrap();
+    assert_eq!(doc.text(), "а\n\n");
+    assert!(doc.dirty());
+    assert_eq!(std::fs::read_to_string(&left).unwrap(), "а");
+}
+
+#[test]
+#[ignore]
 fn ui_import_filezilla_sites() {
     let home = sandbox("import");
     let dir = home.join("config").join("filezilla");
@@ -653,6 +716,66 @@ fn ui_plugin_confirmation_shows_action_and_returns_answer() {
     harness.key_press(egui::Key::Escape);
     harness.run_steps(3);
     assert_eq!(waiting.join().unwrap(), Verdict::Deny);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore]
+fn ui_restart_after_portable_update() {
+    use crate::system::update::{Event, Kind, Release};
+    let exe = std::env::current_exe().unwrap();
+    let Some(dir) = std::env::var_os("TROR_UPDATE_TEST_DIR").map(PathBuf::from) else {
+        let dir = tempfile::tempdir().unwrap();
+        let copy = dir.path().join("portable editor");
+        std::fs::copy(exe, &copy).unwrap();
+        let result = std::process::Command::new(&copy)
+            .env("TROR_UPDATE_TEST_DIR", dir.path())
+            .args(["--ignored", "--exact", "app::uitest::ui_restart_after_portable_update"])
+            .status().unwrap();
+        assert!(result.success());
+        assert_eq!(std::fs::read_to_string(dir.path().join("started")).unwrap(), "--restart");
+        return;
+    };
+    assert_eq!(exe, dir.join("portable editor"));
+    sandbox("update-restart");
+    let fresh = dir.join("portable editor.new");
+    std::fs::write(&fresh, r#"#!/bin/sh
+printf '%s' "$1" > "$(dirname "$0")/started"
+"#).unwrap();
+    let mut h = app();
+    let (tx, rx) = std::sync::mpsc::channel();
+    h.state_mut().update.rx = Some(rx);
+    tx.send(Event::Found(Release {
+        version: "0.0.0-test".into(),
+        notes: Vec::new(),
+        file: None,
+        sums: None,
+    })).unwrap();
+    tx.send(Event::Ready(fresh, Kind::Portable)).unwrap();
+    h.run_steps(4);
+    assert!(exe.with_extension("old").exists());
+    let close = |h: &mut Harness<'_, TrorApp>| {
+        h.get_by_label("Перезапустить сейчас").click();
+        h.run_steps(3);
+        assert!(h.state().update.restart);
+        h.input_mut().viewports.get_mut(&egui::ViewportId::ROOT).unwrap()
+            .events.push(egui::ViewportEvent::Close);
+        h.run_steps(3);
+    };
+    let ctx = h.state().ctx.clone();
+    h.state_mut().run(Action::New, &ctx);
+    h.state_mut().settings.keep_session = false;
+    h.state_mut().docs[0].set_text("черновик");
+    h.run_steps(3);
+    close(&mut h);
+    h.get_by_label("Отмена").click();
+    h.run_steps(3);
+    assert!(!h.state().update.restart);
+    assert!(!dir.join("started").exists());
+    assert_eq!(h.state().docs[0].text(), "черновик");
+    h.state_mut().settings.keep_session = true;
+    close(&mut h);
+    wait(&mut h, "запуск новой копии", |_| dir.join("started").exists());
 }
 
 #[test]

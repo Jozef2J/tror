@@ -41,7 +41,7 @@ impl TrorApp {
                         .map(|r| r.version.clone())
                         .unwrap_or_default();
                     match crate::system::update::apply(&path, &version) {
-                        Ok(()) => self.update.swapped = true,
+                        Ok(installed) => self.update.installed = Some(installed),
                         Err(e) => self
                             .notify(tf!("Обновление не удалось: {e}", "Update failed: {e}"), now),
                     }
@@ -143,17 +143,15 @@ impl TrorApp {
                         });
                     ui.separator();
                 }
-                if self.update.swapped {
+                if self.update.installed.is_some() {
                     ui.horizontal(|ui| {
                         if ui
                             .add(crate::widgets::primary(tr!("Перезапустить сейчас"), pal))
                             .lit(ui)
                             .clicked()
                         {
-                            match crate::system::update::restart() {
-                                Ok(()) => ctx.send_viewport_cmd(ViewportCommand::Close),
-                                Err(e) => self.update.error = e,
-                            }
+                            self.update.restart = true;
+                            ctx.send_viewport_cmd(ViewportCommand::Close);
                         }
                         close = ui
                             .add(crate::widgets::secondary(tr!("Позже"), pal))
@@ -193,7 +191,7 @@ impl TrorApp {
                             .clicked();
                     });
                 }
-                if !self.update.busy && !self.update.swapped && kind == Kind::Page {
+                if !self.update.busy && self.update.installed.is_none() && kind == Kind::Page {
                     ui.label(
                         RichText::new(tr!(
                             "Установить отсюда нельзя: папка программы закрыта для записи. \
@@ -592,6 +590,7 @@ impl TrorApp {
                 self.allow_close = true;
                 ctx.send_viewport_cmd(ViewportCommand::Close);
             }
+            (Confirm::Quit, _) => self.update.restart = false,
             _ => {}
         }
     }

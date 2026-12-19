@@ -53,6 +53,7 @@ impl eframe::App for TrorApp {
             let kept = self.recovery.snapshot(&dir, &self.docs);
             if let Err(e) = kept {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+                self.update.restart = false;
                 self.settings.end_session();
                 let now = ctx.input(|i| i.time);
                 self.notify(
@@ -76,6 +77,16 @@ impl eframe::App for TrorApp {
             crate::text::recover::clear(&dir);
             self.recovery = Default::default();
             self.recovery.stop();
+        }
+        if ctx.input(|i| i.viewport().close_requested())
+            && !matches!(self.confirm, Some(Confirm::Quit))
+            && std::mem::take(&mut self.update.restart)
+            && let Some(installed) = &self.update.installed
+            && let Err(e) = crate::system::update::restart(installed)
+        {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            self.allow_close = false;
+            self.update.error = e;
         }
         let labels: Vec<Option<String>> = self.remotes.iter().map(|r| r.peer_label()).collect();
         for (index, panel) in self.remotes.iter_mut().enumerate() {
