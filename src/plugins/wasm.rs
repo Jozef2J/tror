@@ -61,6 +61,8 @@ pub struct Manifest {
     pub name: String,
     #[serde(default)]
     pub version: String,
+    #[serde(default)]
+    pub min_trorpad: String,
     #[serde(default = "default_wasm")]
     pub wasm: String,
     #[serde(default)]
@@ -1024,10 +1026,19 @@ fn engine() -> Engine {
 }
 
 impl Loaded {
+    fn relocate(mut self, dir: &Path) -> Self {
+        self.dir = dir.to_owned();
+        self.store.data_mut().dir = dir.to_owned();
+        self
+    }
+
     pub fn load(dir: &Path) -> Result<Self, String> {
         let text = std::fs::read_to_string(dir.join("plugin.json")).map_err(|e| e.to_string())?;
         let manifest =
             localize_now(serde_json::from_str(&text).map_err(|e| format!("plugin.json: {e}"))?);
+        if !super::compatible(&manifest.min_trorpad) {
+            return Err(tf!("Нужен TrorPad {}", "Requires TrorPad {}", manifest.min_trorpad));
+        }
         let bytes = std::fs::read(dir.join(&manifest.wasm))
             .map_err(|e| format!("{}: {e}", manifest.wasm))?;
         let mut loaded = Self::from_bytes(manifest, dir.to_path_buf(), &bytes)?;
@@ -1365,10 +1376,14 @@ pub fn manifests(dir: &Path) -> Vec<(PathBuf, Result<Manifest, String>)> {
 }
 
 pub(super) fn load_all(dir: &Path) -> (Vec<Loaded>, Vec<String>) {
-    load_enabled(dir, &[])
+    load_enabled(dir, &[], None)
 }
 
-pub(super) fn load_enabled(dir: &Path, off: &[String]) -> (Vec<Loaded>, Vec<String>) {
+pub(super) fn load_enabled(
+    dir: &Path,
+    off: &[String],
+    mut prepared: Option<(PathBuf, Loaded)>,
+) -> (Vec<Loaded>, Vec<String>) {
     let mut loaded = Vec::new();
     let mut errors = Vec::new();
     let dirs: Vec<PathBuf> = manifests(dir)
@@ -1377,7 +1392,12 @@ pub(super) fn load_enabled(dir: &Path, off: &[String]) -> (Vec<Loaded>, Vec<Stri
         .map(|(d, _)| d)
         .collect();
     for dir in dirs {
-        match Loaded::load(&dir) {
+        let result = if let Some((_, plugin)) = prepared.take_if(|(target, _)| *target == dir) {
+            Ok(plugin.relocate(&dir))
+        } else {
+            Loaded::load(&dir)
+        };
+        match result {
             Ok(plugin)
                 if loaded
                     .iter()
@@ -1481,6 +1501,7 @@ mod tests {
             id: "echo".into(),
             name: "Echo".into(),
             version: String::new(),
+            min_trorpad: String::new(),
             wasm: String::new(),
             permissions: vec!["fs".into()],
             events: vec!["saved".into()],

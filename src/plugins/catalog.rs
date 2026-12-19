@@ -1,5 +1,5 @@
+use super::{Package, compatible};
 use serde::Deserialize;
-use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, channel};
 
 pub const URL: &str = "https://raw.githubusercontent.com/Jozef2J/trorpad-plugins/main/catalog.json";
@@ -29,6 +29,14 @@ pub struct Entry {
     pub reviewed: bool,
     #[serde(default)]
     pub revoked: bool,
+    #[serde(default)]
+    category: String,
+    #[serde(default)]
+    min_trorpad: String,
+    #[serde(default)]
+    changelog: String,
+    #[serde(default)]
+    changelog_ru: String,
 }
 
 #[derive(Deserialize)]
@@ -37,6 +45,52 @@ struct Catalog {
 }
 
 impl Entry {
+    pub fn category_for<'a>(entry: Option<&'a Self>, permissions: &[String]) -> &'a str {
+        if let Some(e) = entry
+            && !e.category.is_empty()
+        {
+            return &e.category;
+        }
+        for (key, title) in [
+            ("git", "Git"),
+            ("db", tr!("Базы данных")),
+            ("hosts", tr!("Подключения")),
+            ("network", tr!("Сеть")),
+            ("console", tr!("Консоль")),
+        ] {
+            if permissions.iter().any(|p| p == key) {
+                return title;
+            }
+        }
+        tr!("Редактор")
+    }
+
+    pub fn compatibility_label(&self) -> Option<String> {
+        if self.min_trorpad.is_empty() || self.revoked {
+            None
+        } else if self.available() {
+            Some(tr!("Совместим").to_owned())
+        } else {
+            Some(tf!(
+                "Нужен TrorPad {}",
+                "Requires TrorPad {}",
+                self.min_trorpad
+            ))
+        }
+    }
+
+    pub fn available(&self) -> bool {
+        !self.revoked && compatible(&self.min_trorpad)
+    }
+
+    pub fn changes(&self) -> &str {
+        if crate::i18n::english() || self.changelog_ru.is_empty() {
+            &self.changelog
+        } else {
+            &self.changelog_ru
+        }
+    }
+
     pub fn author(&self) -> &str {
         self.author.trim()
     }
@@ -77,7 +131,7 @@ impl Entry {
         parts(&self.version) > parts(installed)
     }
 
-    pub fn download(&self) -> Receiver<Result<PathBuf, String>> {
+    pub fn download(&self) -> Receiver<Result<Package, String>> {
         let (tx, rx) = channel();
         let entry = self.clone();
         std::thread::spawn(move || {
@@ -89,7 +143,19 @@ impl Entry {
 
 pub fn parse(text: &str) -> Result<Vec<Entry>, String> {
     serde_json::from_str::<Catalog>(text)
-        .map(|c| c.plugins)
+        .map(|c| {
+            let mut entries = Vec::<Entry>::new();
+            for entry in c.plugins {
+                if let Some(old) = entries.iter_mut().find(|old| old.id == entry.id) {
+                    if entry.revoked || (!old.revoked && entry.newer_than(&old.version)) {
+                        *old = entry;
+                    }
+                } else {
+                    entries.push(entry);
+                }
+            }
+            entries
+        })
         .map_err(|e| e.to_string())
 }
 
@@ -103,8 +169,11 @@ pub fn load() -> Receiver<Result<Vec<Entry>, String>> {
     rx
 }
 
-fn fetch_archive(entry: &Entry) -> Result<PathBuf, String> {
+fn fetch_archive(entry: &Entry) -> Result<Package, String> {
     use sha2::Digest;
+    if !entry.available() {
+        return Err(tr!("плагин недоступен для установки").into());
+    }
     if !entry.download.starts_with("https://") {
         return Err(tr!("адрес должен начинаться с https://").into());
     }
@@ -116,13 +185,16 @@ fn fetch_archive(entry: &Entry) -> Result<PathBuf, String> {
     if !digest.eq_ignore_ascii_case(entry.sha256.trim()) {
         return Err(tr!("контрольная сумма архива не совпадает с каталогом").into());
     }
-    let path = std::env::temp_dir().join(format!(
-        "trorpad-plugin-{}-{}.zip",
-        entry.id,
-        std::process::id()
-    ));
-    std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
-    Ok(path)
+    let mut package = Package::read(crate::files::unzip_bytes(&bytes)?)?;
+    if package.manifest.id != entry.id || package.manifest.version != entry.version {
+        return Err(tf!(
+            "Плагин или версия в архиве не соответствует каталогу: {}",
+            "The plugin or version in the archive does not match the catalog: {}",
+            entry.id
+        ));
+    }
+    package.verified = true;
+    Ok(package)
 }
 
 #[cfg(test)]
@@ -142,24 +214,36 @@ mod tests {
     }
 
     #[test]
+    fn catalog_keeps_one_card_and_blocks_incompatible_or_revoked_versions() {
+        let entries = parse(r#"{"plugins":[
+            {"id":"a","name":"A","version":"1.0","download":"https://x","sha256":"ab"},
+            {"id":"a","name":"A","version":"1.1","download":"https://x","sha256":"bc","min_trorpad":"999.0.0","changelog":"Fix"},
+            {"id":"b","name":"B","version":"1","download":"https://x","sha256":"cd","revoked":true},
+            {"id":"b","name":"B","version":"2","download":"https://x","sha256":"cd"}
+        ]}"#).unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].changes(), "Fix");
+        assert!(!entries[0].available() && !entries[1].available());
+        assert!(compatible("") && compatible(env!("CARGO_PKG_VERSION")));
+        assert!(!compatible("unknown"));
+    }
+
+    #[test]
     #[ignore]
     fn live_catalog_downloads_verified_archives() {
         let list = load().recv().unwrap().unwrap();
         for entry in list.iter().filter(|e| !e.revoked) {
-            let path = entry.download().recv().unwrap().unwrap();
-            let manifest = crate::plugins::peek_manifest(&path).unwrap();
+            let manifest = entry.download().recv().unwrap().unwrap().manifest;
             assert_eq!(
                 (manifest.id.as_str(), manifest.version.as_str()),
                 (entry.id.as_str(), entry.version.as_str())
             );
-            let _ = std::fs::remove_file(path);
         }
         let git = list
             .iter()
             .find(|e| e.id == "git")
             .expect("git in the catalog");
-        let path = git.download().recv().unwrap().unwrap();
-        let manifest = crate::plugins::peek_manifest(&path).unwrap();
+        let manifest = git.download().recv().unwrap().unwrap().manifest;
         assert_eq!(
             (manifest.id.as_str(), manifest.version.as_str()),
             ("git", git.version.as_str())
@@ -174,6 +258,5 @@ mod tests {
                 .unwrap_err()
                 .contains("сумма")
         );
-        let _ = std::fs::remove_file(path);
     }
 }

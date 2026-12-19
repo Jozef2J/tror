@@ -264,7 +264,7 @@ pub struct TrorApp {
     next_id: u64,
     file_undo: Vec<FileUndo>,
     preview_doc: Option<u64>,
-    plugin_check: Option<plugins::UpdateCheck>,
+    plugin_check: Option<UpdateCheck>,
     plugin_checked: bool,
     english: bool,
     settings: Settings,
@@ -643,6 +643,76 @@ impl Default for FindWindow {
             on_top: None,
             owned: false,
             tries: 0,
+        }
+    }
+}
+
+type UpdateCheck = std::sync::mpsc::Receiver<Result<Vec<crate::plugins::catalog::Entry>, String>>;
+
+impl TrorApp {
+    fn check_plugin_updates(&mut self, now: f64) {
+        if self.plugin_check.is_none() && self.settings.plugin_updates && !self.plugin_checked {
+            self.plugin_checked = true;
+            self.plugin_check = Some(crate::plugins::catalog::load());
+        }
+        let Some(rx) = &self.plugin_check else {
+            return;
+        };
+        let Ok(result) = rx.try_recv() else {
+            return;
+        };
+        self.plugin_check = None;
+        let Ok(list) = result else {
+            return;
+        };
+        let installed = self
+            .plugins
+            .dir
+            .as_deref()
+            .map(crate::plugins::wasm::manifests)
+            .unwrap_or_default();
+        let names: Vec<String> = list
+            .iter()
+            .filter(|entry| {
+                entry.available() && installed
+                    .iter()
+                    .filter_map(|(_, m)| m.as_ref().ok())
+                    .any(|m| m.id == entry.id && entry.newer_than(&m.version))
+            })
+            .map(|entry| entry.name.clone())
+            .collect();
+        if !names.is_empty() {
+            self.notify(
+                tf!(
+                    "Есть обновления плагинов: {} — Плагины → Управление плагинами",
+                    "Plugin updates available: {} — Plugins → Manage plugins",
+                    names.join(", ")
+                ),
+                now,
+            );
+        }
+    }
+
+    fn plugin_manager(&mut self, ctx: &egui::Context, pal: &Palette) {
+        let Some(manager) = &mut self.manager else { return };
+        let (close, changed) = manager.show(ctx, pal, &mut self.plugins, &mut self.settings, &self.log);
+        if close {
+            self.manager = None;
+        }
+        if changed {
+            self.plugin_decos.clear();
+            self.decorations.clear();
+            self.plugin_active = None;
+            self.sync_plugin_panels();
+        }
+    }
+
+    fn open_scm(&mut self) {
+        let plugin = self.plugins.workers().find(|(_,w)| w.id()=="git").map(|(i,_)| i);
+        if let Some(plugin) = plugin {
+            self.open_plugin_panel(plugin,0);
+        } else {
+            self.manager = Some(plugins::Manager::default());
         }
     }
 }
