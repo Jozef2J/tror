@@ -1138,6 +1138,10 @@ fn ui_database_compares_tables_across_view_only_profiles() {
             h.run_steps(5);
             h.get_by_label("Alpha / main.orders");
             h.get_by_label("Beta / main.orders");
+            for label in ["Левая таблица…", "Правая таблица…"] {
+                let rect = h.get_by_label(label).rect();
+                assert!(rect.left() >= 0.0 && rect.right() <= 480.0 && rect.bottom() <= 320.0);
+            }
             h.get_by_label("note");
             h.get_by_label("TEXT");
             h.key_press(egui::Key::Escape);
@@ -1150,4 +1154,47 @@ fn ui_database_compares_tables_across_view_only_profiles() {
             h.get_by_label("Справка");
         }
     }
+}
+
+#[test]
+#[ignore]
+fn ui_reopen_skips_missing_files_and_restores_only_compatible_views() {
+    let home = sandbox("reopen");
+    let mut h = app();
+    let file = home.join("a.rs");
+    let missing = home.join("b.rs");
+    std::fs::write(&file, "fn test() {\n    work();\n}\nend").unwrap();
+    std::fs::write(&missing, "b").unwrap();
+    {
+        let state = h.state_mut();
+        state.open_path(&file, 0.0);
+        let doc = &mut state.docs[state.active];
+        doc.toggle_pin();
+        doc.toggle_mark_at(3);
+        assert!(doc.toggle_fold(0));
+        doc.select(26,29);
+        state.remove_doc(state.active);
+        state.open_path(&missing, 0.0);
+        state.remove_doc(state.active);
+    }
+    std::fs::remove_file(&missing).unwrap();
+    h.run_steps(3);
+    let reopen = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
+    h.key_press_modifiers(reopen, egui::Key::T);
+    h.run_steps(4);
+    {
+        let state = h.state_mut();
+        let doc = &state.docs[state.active];
+        assert!(doc.pinned && doc.is_folded(0) && doc.has_mark(3));
+        assert_eq!(doc.selected_text(), "end");
+        state.remove_doc(state.active);
+    }
+    std::fs::write(&file, "fn next() {\n    work();\n}\nend").unwrap();
+    h.run_steps(2);
+    h.key_press_modifiers(reopen, egui::Key::T);
+    h.run_steps(4);
+    let state = h.state();
+    let doc = &state.docs[state.active];
+    assert!(doc.pinned && !doc.is_folded(0) && !doc.has_mark(3));
+    assert_eq!(doc.cursor_line_col(), (1, 1));
 }

@@ -1,10 +1,13 @@
 use super::*;
-use std::io::{BufRead, Read};
+use std::io::BufRead;
 
 pub(super) struct Statements<R> {
     input: R,
     kind: DbKind,
     delimiter: Vec<u8>,
+    line: usize,
+    cr: bool,
+    pub(super) start: usize,
     pub(super) position: usize,
     pub(super) legacy: bool,
 }
@@ -15,6 +18,9 @@ impl<R: BufRead> Statements<R> {
             input,
             kind,
             delimiter: vec![b';'],
+            line: 1,
+            cr: false,
+            start: 1,
             position: 0,
             legacy,
         }
@@ -31,7 +37,11 @@ impl<R: BufRead> Statements<R> {
 
     fn take(&mut self) -> Result<Option<u8>, String> {
         let b = self.peek()?;
-        if b.is_some() {
+        if let Some(byte) = b {
+            if byte == b'\r' || (byte == b'\n' && !self.cr) {
+                self.line += 1;
+            }
+            self.cr = byte == b'\r';
             self.input.consume(1);
             self.position += 1
         }
@@ -128,6 +138,9 @@ impl<R: BufRead> Statements<R> {
             if out.is_empty() && b.is_ascii_whitespace() {
                 continue;
             }
+            if out.is_empty() {
+                self.start = self.line;
+            }
             if self.kind == DbKind::MySql && out.is_empty() && b.eq_ignore_ascii_case(&b'd') {
                 out.push(b);
                 while self.peek()?.is_some_and(|b| b.is_ascii_alphabetic()) {
@@ -137,15 +150,14 @@ impl<R: BufRead> Statements<R> {
                     && matches!(self.peek()?, Some(b' ' | b'\t'))
                 {
                     out.clear();
-                    let bytes = self
-                        .input
-                        .by_ref()
-                        .take(256)
-                        .read_until(b'\n', &mut out)
-                        .map_err(|e| e.to_string())?;
-                    self.position += bytes;
+                    while out.len() < 256 {
+                        match self.take()? {
+                            Some(b'\r' | b'\n') | None => break,
+                            Some(c) => out.push(c),
+                        }
+                    }
                     let delimiter = out.trim_ascii();
-                    if bytes == 256
+                    if out.len() == 256
                         || delimiter.is_empty()
                         || delimiter.iter().any(u8::is_ascii_whitespace)
                     {
@@ -198,7 +210,7 @@ impl<R: BufRead> Statements<R> {
                             continue;
                         }
                     }
-                    self.position += self.input.skip_until(b'\n').map_err(|e| e.to_string())?;
+                    while !matches!(self.take()?, None | Some(b'\r' | b'\n')) {}
                     if !out.is_empty() {
                         out.push(b'\n')
                     }

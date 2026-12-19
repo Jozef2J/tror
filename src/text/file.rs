@@ -17,7 +17,45 @@ pub struct Handoff {
     pub version: u64,
 }
 
+pub struct ClosedTab {
+    pub path: Option<PathBuf>,
+    pub remote: Option<(String, String)>,
+    pinned: bool,
+    fingerprint: Option<u64>,
+    selection: (usize, usize),
+    scroll: (f64, f64),
+}
+
 impl Document {
+    fn fingerprint(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut state = std::collections::hash_map::DefaultHasher::new();
+        self.rope.hash(&mut state);
+        state.finish()
+    }
+
+    pub fn closed_tab(&self) -> ClosedTab {
+        ClosedTab {
+            path: self.path.clone(),
+            remote: self.remote.clone(),
+            pinned: self.pinned,
+            fingerprint: self.path.as_ref().map(|_| self.fingerprint()),
+            selection: self.sel,
+            scroll: (self.scroll_x, self.scroll_y),
+        }
+    }
+
+    pub fn restore_tab(&mut self, tab: &ClosedTab) {
+        self.pinned = tab.pinned;
+        if tab.fingerprint == Some(self.fingerprint()) {
+            self.select(tab.selection.0, tab.selection.1);
+            (self.scroll_x, self.scroll_y) = tab.scroll;
+            self.reveal = false;
+        } else {
+            self.restore_view(&[], &[]);
+        }
+    }
+
     pub fn for_plugin(id: u64, owner: Owner, name: &str, text: &str) -> Self {
         let mut doc = Self::empty(id, 0);
         doc.name = Some(name.to_owned());
@@ -135,13 +173,6 @@ impl Document {
         }
         if cp1251 {
             self.encoding = encoding_rs::WINDOWS_1251;
-        }
-    }
-
-    pub fn set_eol(&mut self, eol: Eol) {
-        if self.eol != eol {
-            self.eol = eol;
-            self.mark_modified();
         }
     }
 

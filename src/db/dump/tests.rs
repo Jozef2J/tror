@@ -215,3 +215,107 @@ fn outer_transaction_is_applied_once_and_incomplete_dump_is_rolled_back() {
         assert_eq!(db.query("SELECT * FROM t").unwrap().rows.len(), 1);
     }
 }
+
+fn plan(kind: DbKind, sql: &str) -> Result<Script, String> {
+    let mut file = tempfile::NamedTempFile::new().unwrap();
+    file.write_all(sql.as_bytes()).unwrap();
+    Script::open(file.path(), kind)
+}
+
+#[test]
+fn statement_locations_skip_comments_and_count_quoted_newlines() {
+    let sql = "# x\r\nDELIMITER //\r\nSELECT 'one\r\ntwo'//\rDELIMITER ;\r/* three\nlines */\n-- x\nSELECT 'oops";
+    let error = plan(DbKind::MySql, sql).err().unwrap();
+    assert!(error.contains('2') && error.contains('9'), "{error}");
+    let mut db = sqlite();
+    db.query("CREATE TABLE t (v TEXT)").unwrap();
+    let script = plan(DbKind::Sqlite, "\u{feff}BEGIN;\nINSERT INTO t VALUES('a\nb');\r\n-- x\r\n/*x*/\rINSERT INTO missing VALUES (1);\nCOMMIT;").unwrap();
+    let error = execute(script, &mut db, &mut |_, _| {}).unwrap_err();
+    assert!(error.contains('3') && error.contains('6'), "{error}");
+    assert!(error.contains(tr!("Транзакция отменена.")), "{error}");
+    assert!(db.query("SELECT * FROM t").unwrap().rows.is_empty());
+}
+
+#[test]
+fn stop_between_statements_or_just_before_commit_rolls_back() {
+    let mut db = sqlite();
+    db.query("CREATE TABLE t (v TEXT)").unwrap();
+    for limit in [0, 1, 2] {
+        let script = plan(
+            DbKind::Sqlite,
+            "INSERT INTO t VALUES('one');\nINSERT INTO t VALUES('two');",
+        )
+        .unwrap();
+        let stop = script.handle();
+        if limit == 0 {
+            stop.request();
+        }
+        let mut calls = 0;
+        let error = execute(script, &mut db, &mut |_, _| {
+            calls += 1;
+            if calls == limit {
+                stop.request();
+            }
+        })
+        .unwrap_err();
+        assert_eq!(calls, limit);
+        assert!(error.contains(tr!("Импорт остановлен.")));
+        assert!(db.query("SELECT * FROM t").unwrap().rows.is_empty());
+    }
+}
+
+#[test]
+fn failed_rollback_or_commit_does_not_claim_success() {
+    let mut db = sqlite();
+    db.query("PRAGMA foreign_keys=ON;CREATE TABLE t(id INTEGER PRIMARY KEY);CREATE TABLE child(parent INTEGER REFERENCES t DEFERRABLE INITIALLY DEFERRED)").unwrap();
+    for sql in [
+        "INSERT INTO t VALUES(1); INSERT OR ROLLBACK INTO t VALUES(1);",
+        "INSERT INTO child VALUES(99);",
+    ] {
+        let error =
+            execute(plan(DbKind::Sqlite, sql).unwrap(), &mut db, &mut |_, _| {}).unwrap_err();
+        assert!(
+            error.contains(tr!(
+                "Часть изменений могла сохраниться. Проверьте таблицу перед повторным импортом."
+            )),
+            "{error}"
+        );
+        assert!(!error.contains(tr!("Транзакция отменена.")));
+    }
+}
+
+#[test]
+#[ignore]
+fn live_sql_dump_interrupted_after_ddl() {
+    for (kind, port) in [(DbKind::MySql, 3307), (DbKind::Postgres, 5432)] {
+        let profile = DbProfile {
+            kind,
+            user: std::env::var("TROR_TEST_DB_USER").unwrap(),
+            password: std::env::var("TROR_TEST_DB_PASSWORD").unwrap(),
+            database: "shop".into(),
+            ..Default::default()
+        };
+        let (mut db, _) = open_engine(&profile, "127.0.0.1".into(), port).unwrap();
+        let script = plan(
+            kind,
+            "CREATE TABLE dump_stopped(id INT);\nINSERT INTO dump_stopped VALUES(42);",
+        )
+        .unwrap();
+        let stop = script.handle();
+        let error = execute(script, &mut db, &mut |_, _| stop.request()).unwrap_err();
+        if kind == DbKind::MySql {
+            let rows = db.query("SELECT * FROM dump_stopped").unwrap().rows;
+            db.query("DROP TABLE dump_stopped").unwrap();
+            assert!(rows.is_empty());
+            assert!(
+                error.contains(tr!(
+                    "Часть изменений могла сохраниться. Проверьте таблицу перед повторным импортом."
+                )),
+                "{error}"
+            );
+        } else {
+            assert!(db.query("SELECT * FROM dump_stopped").is_err());
+            assert!(error.contains(tr!("Транзакция отменена.")), "{error}");
+        }
+    }
+}

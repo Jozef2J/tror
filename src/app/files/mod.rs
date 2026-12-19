@@ -251,7 +251,14 @@ impl TrorApp {
                 .position(|r| r.serves(&profile))
                 .unwrap_or(0);
             let panel = &mut self.remotes[index];
-            let data = doc.encoded();
+            let data = match doc.encoded() {
+                Ok(bytes) => bytes,
+                Err(e) => {
+                    self.close_after_upload.remove(&doc.id);
+                    self.notify(tf!("Не сохранено: {e}", "Not saved: {e}"), now);
+                    return false;
+                }
+            };
             let expect = confirmed.or(doc.server_hash);
             let result = panel.upload(&ctx, &profile, &path, data, (doc.id, doc.version), expect);
             match result {
@@ -356,8 +363,8 @@ impl TrorApp {
             self.settings.remember_view(path, marks, folds);
         }
         if !doc.is_new() {
-            let entry = (doc.path.clone(), doc.remote.clone());
-            self.closed.retain(|c| *c != entry);
+            let entry = doc.closed_tab();
+            self.closed.retain(|c| c.path != entry.path || c.remote != entry.remote);
             self.closed.push(entry);
             if self.closed.len() > 30 {
                 self.closed.remove(0);

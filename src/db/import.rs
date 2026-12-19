@@ -149,6 +149,23 @@ pub(super) fn run(
 
 impl DbPanel {
     pub(super) fn import_dialog(&mut self, ctx: &egui::Context, pal: &Palette) {
+        if let Some(stop) = &self.import_stop {
+            dialog("tror_db_import_progress", pal).show(ctx, |ui| {
+                ui.set_width((ctx.content_rect().width() - 52.0).clamp(120.0, 650.0));
+                crate::widgets::title(ui, pal, tr!("Импорт SQL"));
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(format!("{} / {}", self.profile, self.database)).strong());
+                    ui.label(&self.status);
+                    if stop.requested() {
+                        ui.colored_label(pal.warn, tr!("Остановка запрошена…"));
+                    } else if dialog_button(ui, pal, tr!("Остановить"), false) {
+                        stop.request();
+                    }
+                });
+                ui.label(RichText::new(tr!("Остановка после текущего запроса. Затем программа попробует отменить транзакцию.")).small().color(pal.subtext));
+            });
+            return;
+        }
         let Some(import) = &self.import else {
             return;
         };
@@ -215,7 +232,7 @@ impl DbPanel {
                     Job::Sql(_) => false,
                     Job::Csv { rows, .. } => rows.is_empty(),
                 };
-                if !empty && dialog_button(ui, pal, tr!("Выполнить"), true) {
+                if !self.busy && !empty && dialog_button(ui, pal, tr!("Выполнить"), true) {
                     run = true;
                 }
                 if dialog_button(ui, pal, tr!("Отмена"), false) {
@@ -226,7 +243,14 @@ impl DbPanel {
         if run && let Some(import) = self.import.take() {
             self.status = tr!("Идёт импорт…").into();
             self.error = false;
+            let stop = match &import.job {
+                Job::Sql(script) => Some(script.handle()),
+                Job::Csv { .. } => None,
+            };
             self.send(Cmd::Import(import.job));
+            if self.busy {
+                self.import_stop = stop;
+            }
         } else if cancel || modal.should_close() {
             self.import = None;
         }
@@ -236,6 +260,32 @@ impl DbPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore]
+    fn ui_stop_import_waits_for_worker_in_a_narrow_window() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        let pal = crate::theme::palette(true, 0, &Default::default());
+        let stop = editor::Stop::default();
+        let panel = DbPanel {
+            profile: "Shop".into(),
+            database: "public".into(),
+            status: "32 MB / 128 MB".into(),
+            import_stop: Some(stop.clone()),
+            ..Default::default()
+        };
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(480.0, 270.0))
+            .build_ui_state(move |ui, panel: &mut DbPanel| panel.import_dialog(ui.ctx(), &pal), panel);
+        h.run_steps(4);
+        let button = h.get_by_label(tr!("Остановить"));
+        assert!(button.rect().bottom() <= 270.0 && button.rect().right() <= 480.0);
+        button.click();
+        h.run_steps(3);
+        assert!(stop.requested());
+        h.get_by_label(tr!("Остановка запрошена…"));
+        assert!(h.query_by_label(tr!("Остановить")).is_none());
+    }
 
     #[test]
     fn csv_columns_match_by_name_and_rows_are_batched() {
