@@ -9,34 +9,7 @@ use crate::text::highlight::Highlighter;
 
 const MAX_UNDO: usize = 2000;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Eol {
-    Lf,
-    Crlf,
-    Cr,
-}
-
-impl Eol {
-    pub fn label(self) -> &'static str {
-        match self {
-            Eol::Lf => "LF",
-            Eol::Crlf => "CRLF",
-            Eol::Cr => "CR",
-        }
-    }
-
-    pub(super) fn as_str(self) -> &'static str {
-        match self {
-            Eol::Lf => "\n",
-            Eol::Crlf => "\r\n",
-            Eol::Cr => "\r",
-        }
-    }
-
-    pub(super) fn native() -> Self {
-        if cfg!(windows) { Eol::Crlf } else { Eol::Lf }
-    }
-}
+pub use super::endings::Eol;
 
 pub struct Decoded {
     pub text: String,
@@ -251,7 +224,7 @@ pub struct Document {
     pub bom: bool,
     pub gzip: bool,
     pub eol: Eol,
-    pub(super) mixed: Option<Rope>,
+    mixed: Option<Rope>,
     pub syntax: String,
     pub hl: Highlighter,
     pub version: u64,
@@ -373,6 +346,38 @@ impl Document {
         doc.remote = Some((profile.to_owned(), path.to_owned()));
         doc.apply_decoded(decoded);
         Ok(doc)
+    }
+
+    fn adjust_endings(&mut self, old: usize, new: usize) {
+        if let Some(codes) = &mut self.mixed {
+            if new < old {
+                codes.remove(new..old);
+            } else if new > old {
+                codes.insert(old, &self.eol.code().to_string().repeat(new - old));
+            }
+        }
+    }
+
+    fn output_text(&self) -> (String, Eol) {
+        let Some(codes) = &self.mixed else {
+            return (self.rope.to_string(), self.eol);
+        };
+        let mut codes = codes.chars();
+        let mut out = String::with_capacity(self.rope.len_bytes());
+        for chunk in self.rope.chunks() {
+            let mut start = 0;
+            for at in memchr::memchr_iter(b'\n', chunk.as_bytes()) {
+                out.push_str(&chunk[start..at]);
+                out.push_str(match codes.next() {
+                    Some('w') => "\r\n",
+                    Some('r') => "\r",
+                    _ => "\n",
+                });
+                start = at + 1;
+            }
+            out.push_str(&chunk[start..]);
+        }
+        (out, Eol::Lf)
     }
 
     pub fn set_eol(&mut self, eol: Eol) {

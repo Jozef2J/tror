@@ -1,8 +1,34 @@
-use super::document::{Document, Eol};
 use ropey::Rope;
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Eol {
+    Lf,
+    Crlf,
+    Cr,
+}
+
 impl Eol {
-    fn code(self) -> char {
+    pub fn label(self) -> &'static str {
+        match self {
+            Eol::Lf => "LF",
+            Eol::Crlf => "CRLF",
+            Eol::Cr => "CR",
+        }
+    }
+
+    pub(super) fn as_str(self) -> &'static str {
+        match self {
+            Eol::Lf => "\n",
+            Eol::Crlf => "\r\n",
+            Eol::Cr => "\r",
+        }
+    }
+
+    pub(super) fn native() -> Self {
+        if cfg!(windows) { Eol::Crlf } else { Eol::Lf }
+    }
+
+    pub(super) fn code(self) -> char {
         match self {
             Self::Crlf => 'w',
             Self::Cr => 'r',
@@ -20,70 +46,48 @@ impl Eol {
             };
             return (text, eol, None);
         }
-        let mut normalized = text.replace("\r\n", "\n");
-        let pairs = text.len() - normalized.len();
-        let default = if pairs > 0 { Eol::Crlf } else { Eol::Cr };
-        let has_cr = memchr::memchr(b'\r', normalized.as_bytes()).is_some();
-        let mixed = (pairs > 0 && has_cr) || memchr::memchr_iter(b'\n', bytes).count() != pairs;
-        if has_cr {
-            normalized = normalized.replace('\r', "\n");
-        }
-        let codes = mixed.then(|| {
-            let mut codes = String::new();
-            for at in memchr::memchr2_iter(b'\n', b'\r', bytes) {
-                if bytes[at] == b'\r' {
-                    codes.push(if bytes.get(at + 1) == Some(&b'\n') {
-                        Eol::Crlf.code()
+        let mut out = String::with_capacity(text.len());
+        let mut codes = String::new();
+        for chunk in text.split_inclusive('\n') {
+            let (body, ending) = if let Some(plain) = chunk.strip_suffix("\r\n") {
+                (plain, Some(Eol::Crlf.code()))
+            } else if let Some(plain) = chunk.strip_suffix('\n') {
+                (plain, Some(Eol::Lf.code()))
+            } else {
+                (chunk, None)
+            };
+            if body.as_bytes().contains(&b'\r') {
+                for piece in body.split_inclusive('\r') {
+                    if let Some(prefix) = piece.strip_suffix('\r') {
+                        out.push_str(prefix);
+                        out.push('\n');
+                        codes.push(Eol::Cr.code());
                     } else {
-                        Eol::Cr.code()
-                    });
-                } else if at == 0 || bytes[at - 1] != b'\r' {
-                    codes.push(Eol::Lf.code());
+                        out.push_str(piece);
+                    }
                 }
+            } else {
+                out.push_str(body);
             }
-            Rope::from_str(&codes)
-        });
-        (normalized, default, codes)
-    }
-}
-
-impl Document {
-    pub(super) fn adjust_endings(&mut self, old: usize, new: usize) {
-        if let Some(codes) = &mut self.mixed {
-            if new < old {
-                codes.remove(new..old);
-            } else if new > old {
-                codes.insert(old, &self.eol.code().to_string().repeat(new - old));
+            if let Some(code) = ending {
+                out.push('\n');
+                codes.push(code);
             }
         }
-    }
-
-    pub(super) fn output_text(&self) -> (String, Eol) {
-        let Some(codes) = &self.mixed else {
-            return (self.rope.to_string(), self.eol);
+        let default = if codes.contains(Eol::Crlf.code()) {
+            Eol::Crlf
+        } else {
+            Eol::Cr
         };
-        let mut codes = codes.chars();
-        let mut out = String::with_capacity(self.rope.len_bytes());
-        for chunk in self.rope.chunks() {
-            let mut start = 0;
-            for at in memchr::memchr_iter(b'\n', chunk.as_bytes()) {
-                out.push_str(&chunk[start..at]);
-                out.push_str(match codes.next() {
-                    Some('w') => "\r\n",
-                    Some('r') => "\r",
-                    _ => "\n",
-                });
-                start = at + 1;
-            }
-            out.push_str(&chunk[start..]);
-        }
-        (out, Eol::Lf)
+        let mixed = codes.bytes().any(|c| c != default.code() as u8);
+        (out, default, mixed.then(|| Rope::from_str(&codes)))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::Eol;
+    use crate::text::document::Document;
     use encoding_rs::{UTF_8, WINDOWS_1251};
 
     #[test]
@@ -106,6 +110,23 @@ mod tests {
             doc.encoded().unwrap(),
             "\u{feff}а\n🚀\nb\nc\nd\n".as_bytes()
         );
+    }
+
+    #[test]
+    fn consecutive_cr_and_adjacent_empty_lines_keep_their_bytes() {
+        for text in [
+            "\r\n",
+            "\r",
+            "a\n\r\nb\r",
+            "\r\r\n\n\r\r",
+            "\r\n\r\n",
+            "\r\rab\n\nc",
+            "x\r\ry\r",
+        ] {
+            let doc = Document::open_remote(1, "test", "x", text.as_bytes().to_vec()).unwrap();
+            assert_eq!(doc.encoded().unwrap(), text.as_bytes());
+            assert_eq!(doc.text(), text.replace("\r\n", "\n").replace('\r', "\n"));
+        }
     }
 
     #[test]
