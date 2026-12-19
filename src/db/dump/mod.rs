@@ -11,6 +11,7 @@ use std::path::Path;
 mod tests;
 
 pub(super) struct Script {
+    stop: editor::Stop,
     file: File,
     modified: Option<std::time::SystemTime>,
     pub size: usize,
@@ -56,7 +57,25 @@ fn valid_utf8(input: &mut BufReader<File>) -> Result<bool, String> {
     }
 }
 
+fn location(n: usize, line: usize, reason: &str) -> String {
+    tf!(
+        "Запрос №{n} · строка {line}. {reason}",
+        "Statement #{n} · line {line}. {reason}"
+    )
+}
+
 impl Script {
+    pub(super) fn handle(&self) -> editor::Stop {
+        self.stop.clone()
+    }
+
+    fn check_stop(&self) -> Result<(), String> {
+        if self.stop.requested() {
+            return Err(tr!("Импорт остановлен.").into());
+        }
+        Ok(())
+    }
+
     pub(super) fn open(path: &Path, kind: DbKind) -> Result<Self, String> {
         let file = File::open(path).map_err(|e| e.to_string())?;
         let meta = file.metadata().map_err(|e| e.to_string())?;
@@ -78,8 +97,11 @@ impl Script {
             .map_err(|e| e.to_string())?;
         let mut statements = Statements::new(&mut input, kind, legacy);
         let mut preview = Vec::new();
-        for _ in 0..20 {
-            let Some(sql) = statements.next_sql()? else {
+        for n in 1..=20 {
+            let Some(sql) = statements
+                .next_sql()
+                .map_err(|e| location(n, statements.start, &e))?
+            else {
                 break;
             };
             let mut short: String = sql.chars().take(300).collect();
@@ -92,6 +114,7 @@ impl Script {
             return Err(tr!("файл пустой").into());
         }
         Ok(Self {
+            stop: editor::Stop::default(),
             file: input.into_inner(),
             modified,
             size,
@@ -119,16 +142,23 @@ impl Script {
             .seek(SeekFrom::Start(self.offset))
             .map_err(|e| e.to_string())?;
         let mut count = 0;
+        let mut stream = Statements::new(
+            BufReader::with_capacity(65536, &self.file),
+            self.kind,
+            self.legacy,
+        );
+        let mut number = 0;
         let result: Result<(usize, u64), String> = (|| {
-            let mut stream = Statements::new(
-                BufReader::with_capacity(65536, &self.file),
-                self.kind,
-                self.legacy,
-            );
             let mut affected = 0;
             let mut wrapper = false;
             let mut complete = false;
-            while let Some(sql) = stream.next_sql()? {
+            loop {
+                self.check_stop()?;
+                number += 1;
+                let Some(sql) = stream.next_sql()? else {
+                    number -= 1;
+                    break;
+                };
                 if complete {
                     return Err(tr!("После COMMIT найдены дополнительные запросы.").into());
                 }
@@ -164,6 +194,7 @@ impl Script {
                     )
                     .into());
                 }
+                self.check_stop()?;
                 affected += query(&sql)?;
                 count += 1;
                 progress(stream.position + self.offset as usize, self.size);
@@ -172,15 +203,10 @@ impl Script {
                 return Err(tr!("Нет завершающего COMMIT. Проверьте файл SQL.").into());
             }
             self.unchanged()?;
+            self.check_stop()?;
             Ok((count, affected))
         })();
-        result.map_err(|e| {
-            let n = count + 1;
-            tf!(
-                "Импорт прерван на запросе №{n}. {e}",
-                "Import stopped at statement #{n}. {e}"
-            )
-        })
+        result.map_err(|e| location(number.max(1), stream.start, &e))
     }
 }
 
@@ -190,16 +216,26 @@ pub(super) fn execute(
     progress: &mut dyn FnMut(usize, usize),
 ) -> Result<(usize, u64), String> {
     script.unchanged()?;
-    engine.query(if script.kind == DbKind::MySql {
-        "START TRANSACTION"
-    } else {
-        "BEGIN"
-    })?;
-    let result = script
-        .run(&mut |sql| engine.query(sql).map(|t| t.affected), progress)
-        .and_then(|stats| engine.query("COMMIT").map(|_| stats));
-    if result.is_err() {
-        let _ = engine.query("ROLLBACK");
-    }
-    result
+    script.check_stop()?;
+    let mysql = script.kind == DbKind::MySql;
+    engine.query(if mysql { "START TRANSACTION" } else { "BEGIN" })?;
+    let result = script.run(&mut |sql| engine.query(sql).map(|t| t.affected), progress);
+    let (error, committing) = match result {
+        Ok(stats) => match engine.query("COMMIT") {
+            Ok(_) => return Ok(stats),
+            Err(e) => (tf!("Ошибка COMMIT. {e}", "COMMIT failed. {e}"), true),
+        },
+        Err(e) => (e, false),
+    };
+    let partial =
+        tr!("Часть изменений могла сохраниться. Проверьте таблицу перед повторным импортом.");
+    let outcome = match engine.query("ROLLBACK") {
+        Err(e) => tf!(
+            "Откат не подтверждён. {e} {partial}",
+            "Rollback unconfirmed. {e} {partial}"
+        ),
+        Ok(_) if mysql || committing => partial.to_owned(),
+        Ok(_) => tr!("Транзакция отменена.").to_owned(),
+    };
+    Err(format!("{error} {outcome}"))
 }

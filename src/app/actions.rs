@@ -175,8 +175,11 @@ impl TrorApp {
             Action::CloseTab(i) => self.request_close(i),
             Action::TabCmd(id, cmd) => self.tab_cmd(id, cmd, now),
             Action::Reopen => {
-                if let Some((path, remote)) = self.closed.pop() {
-                    match remote {
+                while self.closed.last().is_some_and(|t| t.path.as_ref().is_some_and(|p| !p.is_file())) {
+                    self.closed.pop();
+                }
+                if let Some(tab) = self.closed.pop() {
+                    match tab.remote {
                         Some((profile, file)) => {
                             let index = self
                                 .remotes
@@ -197,8 +200,14 @@ impl TrorApp {
                             }
                         }
                         None => {
-                            if let Some(path) = path {
-                                self.open_path(&path, now);
+                            if let Some(path) = &tab.path {
+                                let next = self.next_id;
+                                self.open_path(path, now);
+                                if let Some(doc) = self.docs.get_mut(self.active)
+                                    && doc.id == next && doc.path == tab.path
+                                {
+                                    doc.restore_tab(&tab);
+                                }
                             }
                         }
                     }

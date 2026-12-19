@@ -472,6 +472,7 @@ pub struct DbPanel {
     profile: String,
     history: Option<History>,
     import: Option<Import>,
+    import_stop: Option<editor::Stop>,
     snapshot: Option<compare::Snapshot>,
     comparison: Option<compare::Comparison>,
     searching: bool,
@@ -521,11 +522,11 @@ impl DbPanel {
     }
 
     pub fn modal_open(&self) -> bool {
-        self.comparison.is_some() || self.import.is_some() || self.edits.field.is_some() || self.edits.confirm.is_some() || self.parameters.is_some() || self.risky.is_some() || self.structure_modal()
+        self.comparison.is_some() || self.import_stop.is_some() || self.import.is_some() || self.edits.field.is_some() || self.edits.confirm.is_some() || self.parameters.is_some() || self.risky.is_some() || self.structure_modal()
     }
 
     fn send(&mut self, cmd: Cmd) {
-        if self.read_only && !cmd.allowed_in_view() {
+        if self.import_stop.is_some() || (self.read_only && !cmd.allowed_in_view()) {
             return;
         }
         let target = matches!(cmd, Cmd::Query(..) | Cmd::Browse(..) | Cmd::Batch(..) | Cmd::Page(..) | Cmd::Field(..)).then_some(self.active_tab);
@@ -652,6 +653,9 @@ impl DbPanel {
 
     fn disconnect(&mut self) {
         self.save_drafts();
+        if let Some(stop) = &self.import_stop {
+            stop.request();
+        }
         if let Some((stop, _)) = &self.running {
             stop.request();
         }
@@ -680,6 +684,9 @@ impl DbPanel {
                 _ => self.pending.pop_front().flatten(),
             };
             self.busy = !self.pending.is_empty();
+            if matches!(event, Event::Imported(..) | Event::Error(_)) {
+                self.import_stop = None;
+            }
             if matches!(event, Event::Error(_) | Event::Result(..))
                 && self.running.as_ref().is_some_and(|(stop, _)| stop.done() || !self.busy)
             {

@@ -1,5 +1,6 @@
 use super::structure::Structure;
 use super::*;
+use std::sync::Arc;
 
 #[derive(Ord, PartialOrd, PartialEq, Eq, Clone, Copy)]
 enum Object {
@@ -13,12 +14,17 @@ type Objects = BTreeMap<(Object, String), String>;
 pub(super) struct Snapshot {
     pub label: String,
     objects: Objects,
+    sql: Arc<str>,
+    incomplete: bool,
 }
 
 pub(super) struct Comparison {
     left: String,
     right: String,
     rows: Vec<Difference>,
+    sql: [Arc<str>; 2],
+    incomplete: bool,
+    feedback: Option<(String, bool)>,
 }
 
 struct Difference {
@@ -35,8 +41,9 @@ impl Snapshot {
         }
         let label = format!("{profile} / {}.{}", data.source.schema, data.source.table);
         let mut objects = Objects::new();
+        let mut incomplete = false;
         for column in data.columns {
-            let mut definition = vec![column.kind];
+            let mut definition = vec![column.kind.trim().to_owned()];
             if !column.null {
                 definition.push("NOT NULL".into())
             }
@@ -61,6 +68,16 @@ impl Snapshot {
             objects.insert((Object::Column, column.name), definition.join(" "));
         }
         for index in data.indexes {
+            let mut terms = index.columns;
+            if terms.is_empty() {
+                terms.push(String::new());
+            }
+            for term in &mut terms {
+                if term.is_empty() {
+                    incomplete = true;
+                    *term = tr!("неизвестно").to_owned();
+                }
+            }
             let kind = if index.primary {
                 "PRIMARY KEY"
             } else if index.unique {
@@ -69,13 +86,13 @@ impl Snapshot {
                 "INDEX"
             };
             let name = if index.name.starts_with("sqlite_autoindex_") {
-                format!("{kind} ({})", index.columns.join(", "))
+                format!("{kind} ({})", terms.join(", "))
             } else {
                 index.name
             };
             objects.insert(
                 (Object::Index, name),
-                format!("{kind} ({})", index.columns.join(", ")),
+                format!("{kind} ({})", terms.join(", ")),
             );
         }
         for relation in data.relations {
@@ -100,7 +117,12 @@ impl Snapshot {
                 })
                 .or_insert(value);
         }
-        Ok(Self { label, objects })
+        Ok(Self {
+            label,
+            objects,
+            sql: data.create.into(),
+            incomplete,
+        })
     }
 
     pub(super) fn compare(&self, mut other: Self) -> Comparison {
@@ -126,6 +148,9 @@ impl Snapshot {
         }
         rows.sort_by(|a, b| (a.object, &a.name).cmp(&(b.object, &b.name)));
         Comparison {
+            sql: [self.sql.clone(), other.sql],
+            incomplete: self.incomplete || other.incomplete,
+            feedback: None,
             left: self.label.clone(),
             right: other.label,
             rows,
@@ -133,14 +158,35 @@ impl Snapshot {
     }
 }
 
+fn save_definition(path: &std::path::Path, sql: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut temp =
+        tempfile::NamedTempFile::new_in(path.parent().unwrap_or(std::path::Path::new(".")))?;
+    let sql = sql.trim_end();
+    temp.write_all(sql.as_bytes())?;
+    if !sql.ends_with(';') {
+        temp.write_all(b";")?;
+    }
+    temp.write_all(b"\n")?;
+    temp.as_file().sync_all()?;
+    temp.persist_noclobber(path)?;
+    Ok(())
+}
+
 impl Comparison {
-    pub(super) fn show(&self, ctx: &egui::Context, pal: &Palette) -> bool {
+    pub(super) fn show(&mut self, ctx: &egui::Context, pal: &Palette) -> bool {
         let mut close = false;
         let rect = ctx.content_rect();
         let modal = dialog("tror_db_compare", pal).show(ctx, |ui| {
             ui.set_width((rect.width() - 52.0).clamp(120.0, 720.0));
             crate::widgets::title(ui, pal, tr!("Сравнение структуры"));
-            if self.rows.is_empty() {
+            if self.incomplete {
+                ui.colored_label(
+                    pal.warn,
+                    tr!("Не все выражения индексов доступны для сравнения."),
+                );
+            }
+            if self.rows.is_empty() && !self.incomplete {
                 ui.colored_label(pal.subtext, tr!("Различий не найдено"));
             } else {
                 let count = self.rows.len();
@@ -154,7 +200,7 @@ impl Comparison {
             }
             ui.add_space(6.0);
             ScrollArea::vertical()
-                .max_height((rect.height() - 190.0).clamp(65.0, 450.0))
+                .max_height((rect.height() - 218.0).clamp(65.0, 450.0))
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
                     ui.columns(3, |cols| {
@@ -162,10 +208,14 @@ impl Comparison {
                             cols.iter_mut()
                                 .zip([tr!("Объект"), &self.left, &self.right])
                         {
-                            col.add(
-                                egui::Label::new(RichText::new(label).strong().color(pal.accent))
+                            col.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(label).strong().color(pal.accent),
+                                    )
                                     .wrap(),
-                            );
+                                );
+                            });
                         }
                     });
                     for diff in &self.rows {
@@ -197,12 +247,49 @@ impl Comparison {
             ui.separator();
             ui.horizontal_wrapped(|ui| {
                 ui.label(
-                    RichText::new(tr!("Только сравнение. Данные и структура не меняются."))
+                    RichText::new(tr!("Сохранить SQL создания"))
                         .small()
                         .color(pal.subtext),
                 );
+                for (i, (label, file)) in [
+                    (tr!("Левая таблица…"), "left.sql"),
+                    (tr!("Правая таблица…"), "right.sql"),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    if !self.sql[i].trim().is_empty()
+                        && dialog_button(ui, pal, label, false)
+                        && let Some(path) = crate::system::picker::files()
+                            .add_filter("SQL", &["sql"])
+                            .set_file_name(file)
+                            .save_file()
+                    {
+                        self.feedback = Some(match save_definition(&path, &self.sql[i]) {
+                            Ok(()) => (tf!("Сохранено: {}", "Saved: {}", path.display()), false),
+                            Err(e) => (tf!("Не сохранено: {e}", "Not saved: {e}"), true),
+                        });
+                    }
+                }
                 close = dialog_button(ui, pal, tr!("Закрыть"), false);
             });
+            if let Some((message, error)) = &self.feedback {
+                ui.add(
+                    egui::Label::new(RichText::new(message).small().color(if *error {
+                        pal.warn
+                    } else {
+                        pal.subtext
+                    }))
+                    .truncate(),
+                )
+                .on_hover_text(message);
+            } else {
+                ui.label(
+                    RichText::new(tr!("Сохраняется отдельный файл .sql. База не меняется."))
+                        .small()
+                        .color(pal.subtext),
+                );
+            }
         });
         close || modal.should_close()
     }
@@ -257,6 +344,21 @@ mod tests {
         assert!(left.compare(same).rows.is_empty());
         let diff = left.compare(snapshot("b"));
         assert!(diff.left.ends_with("main.a") && diff.right.ends_with("main.b"));
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("structure.sql");
+        save_definition(&target, &diff.sql[0]).unwrap();
+        assert!(save_definition(&target, &diff.sql[1]).is_err());
+        let sql = std::fs::read_to_string(&target).unwrap();
+        assert!(sql.contains("CREATE UNIQUE INDEX old"));
+        let other = rusqlite::Connection::open_in_memory().unwrap();
+        other.execute_batch(&sql).unwrap();
+        other.execute_batch(&diff.sql[1]).unwrap();
+        assert_eq!(
+            other
+                .query_row("SELECT count(*) FROM a", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
         assert_eq!(diff.rows.len(), 4);
         assert!(diff.rows.iter().any(|r| r.name == "w" && r.left.is_none()));
         assert!(

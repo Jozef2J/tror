@@ -1,3 +1,4 @@
+mod endings;
 pub mod document;
 pub mod editor;
 pub mod highlight;

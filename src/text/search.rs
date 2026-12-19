@@ -961,7 +961,7 @@ mod tests {
             s.last_replaced
         );
         let at = std::time::Instant::now();
-        let bytes = d.encoded();
+        let bytes = d.encoded().unwrap();
         std::fs::write("/tmp/tror_perf_save.sql", &bytes).unwrap();
         eprintln!(
             "сохранение {} МБ: {:.0} мс",

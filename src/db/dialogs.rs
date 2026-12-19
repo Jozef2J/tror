@@ -3,11 +3,15 @@ use super::*;
 impl DbPanel {
     pub fn dialogs(&mut self, ctx: &egui::Context, pal: &Palette) {
         self.reload();
+        if self.import_stop.is_some() {
+            self.import_dialog(ctx, pal);
+            return;
+        }
         if self.edits.field.is_some() {
             self.field_dialog(ctx, pal);
             return;
         }
-        if let Some(diff) = &self.comparison {
+        if let Some(diff) = &mut self.comparison {
             if diff.show(ctx, pal) {
                 self.comparison = None;
             }

@@ -9,40 +9,14 @@ use crate::text::highlight::Highlighter;
 
 const MAX_UNDO: usize = 2000;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Eol {
-    Lf,
-    Crlf,
-    Cr,
-}
-
-impl Eol {
-    pub fn label(self) -> &'static str {
-        match self {
-            Eol::Lf => "LF",
-            Eol::Crlf => "CRLF",
-            Eol::Cr => "CR",
-        }
-    }
-
-    fn as_str(self) -> &'static str {
-        match self {
-            Eol::Lf => "\n",
-            Eol::Crlf => "\r\n",
-            Eol::Cr => "\r",
-        }
-    }
-
-    fn native() -> Self {
-        if cfg!(windows) { Eol::Crlf } else { Eol::Lf }
-    }
-}
+pub use super::endings::Eol;
 
 pub struct Decoded {
     pub text: String,
     pub encoding: &'static Encoding,
     pub bom: bool,
     pub eol: Eol,
+    mixed: Option<Rope>,
 }
 
 const MAX_INFLATED: u64 = 256 * 1024 * 1024;
@@ -77,7 +51,7 @@ pub fn decode(bytes: Vec<u8>, forced: Option<&'static Encoding>) -> Result<Decod
             (None, 0)
         }
     };
-    let (mut text, encoding) = match hint {
+    let (text, encoding) = match hint {
         Some(encoding) if encoding != UTF_8 => (
             encoding
                 .decode_without_bom_handling(&bytes[bom_len..])
@@ -108,23 +82,9 @@ pub fn decode(bytes: Vec<u8>, forced: Option<&'static Encoding>) -> Result<Decod
             }
         },
     };
-    let eol = if memchr::memchr(b'\r', text.as_bytes()).is_some() {
-        let eol = if text.contains("\r\n") {
-            Eol::Crlf
-        } else {
-            Eol::Cr
-        };
-        text = text.replace("\r\n", "\n");
-        if text.as_bytes().contains(&b'\r') {
-            text = text.replace('\r', "\n");
-        }
-        eol
-    } else if memchr::memchr(b'\n', text.as_bytes()).is_some() {
-        Eol::Lf
-    } else {
-        Eol::native()
-    };
+    let (text, eol, mixed) = Eol::normalize(text);
     Ok(Decoded {
+        mixed,
         text,
         encoding,
         bom: bom_len > 0,
@@ -132,7 +92,7 @@ pub fn decode(bytes: Vec<u8>, forced: Option<&'static Encoding>) -> Result<Decod
     })
 }
 
-pub fn encode(text: &str, encoding: &'static Encoding, bom: bool, eol: Eol) -> Vec<u8> {
+pub fn encode(text: &str, encoding: &'static Encoding, bom: bool, eol: Eol) -> Result<Vec<u8>, String> {
     let converted;
     let text = if eol == Eol::Lf {
         text
@@ -154,14 +114,19 @@ pub fn encode(text: &str, encoding: &'static Encoding, bom: bool, eol: Eol) -> V
             push(0xFEFF);
         }
         text.encode_utf16().for_each(push);
-        return out;
+        return Ok(out);
+    }
+    let (encoded, _, failed) = encoding.encode(text);
+    if failed {
+        return Err(tr!("В этой кодировке часть символов потеряется. Сначала смените кодировку файла.").into());
+    }
+    if !bom || encoding != UTF_8 {
+        return Ok(encoded.into_owned());
     }
     let mut out = Vec::with_capacity(text.len() + 3);
-    if bom && encoding == UTF_8 {
-        out.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
-    }
-    out.extend_from_slice(&encoding.encode(text).0);
-    out
+    out.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
+    out.extend_from_slice(&encoded);
+    Ok(out)
 }
 
 fn longest_line(text: &str) -> usize {
@@ -232,6 +197,11 @@ pub enum EditKind {
 }
 
 struct Snapshot {
+    mixed: Option<Rope>,
+    extra: Vec<(usize, usize)>,
+    block: Option<((usize, f64), (usize, f64))>,
+    marks: std::collections::BTreeSet<usize>,
+    folds: Vec<(usize, usize)>,
     rope: Rope,
     sel: (usize, usize),
     version: u64,
@@ -254,6 +224,7 @@ pub struct Document {
     pub bom: bool,
     pub gzip: bool,
     pub eol: Eol,
+    mixed: Option<Rope>,
     pub syntax: String,
     pub hl: Highlighter,
     pub version: u64,
@@ -316,6 +287,7 @@ impl Document {
             encoding: UTF_8,
             bom: false,
             gzip: false,
+            mixed: None,
             eol: Eol::native(),
             syntax: "Plain Text".into(),
             hl: Highlighter::default(),
@@ -376,16 +348,59 @@ impl Document {
         Ok(doc)
     }
 
-    pub fn encoded(&self) -> Vec<u8> {
-        let bytes = encode(&String::from(&self.rope), self.encoding, self.bom, self.eol);
+    fn adjust_endings(&mut self, old: usize, new: usize) {
+        if let Some(codes) = &mut self.mixed {
+            if new < old {
+                codes.remove(new..old);
+            } else if new > old {
+                codes.insert(old, &self.eol.code().to_string().repeat(new - old));
+            }
+        }
+    }
+
+    fn output_text(&self) -> (String, Eol) {
+        let Some(codes) = &self.mixed else {
+            return (self.rope.to_string(), self.eol);
+        };
+        let mut codes = codes.chars();
+        let mut out = String::with_capacity(self.rope.len_bytes());
+        for chunk in self.rope.chunks() {
+            let mut start = 0;
+            for at in memchr::memchr_iter(b'\n', chunk.as_bytes()) {
+                out.push_str(&chunk[start..at]);
+                out.push_str(match codes.next() {
+                    Some('w') => "\r\n",
+                    Some('r') => "\r",
+                    _ => "\n",
+                });
+                start = at + 1;
+            }
+            out.push_str(&chunk[start..]);
+        }
+        (out, Eol::Lf)
+    }
+
+    pub fn set_eol(&mut self, eol: Eol) {
+        if self.eol != eol || self.mixed.is_some() {
+            self.eol = eol;
+            self.mixed = None;
+            for snapshot in self.undo.iter_mut().chain(&mut self.redo) {
+                snapshot.mixed = None;
+            }
+            self.mark_modified();
+        }
+    }
+
+    pub fn encoded(&self) -> Result<Vec<u8>, String> {
+        let (text, eol) = self.output_text();
+        let bytes = encode(&text, self.encoding, self.bom, eol)?;
         if !self.gzip {
-            return bytes;
+            return Ok(bytes);
         }
         let mut out = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
         std::io::Write::write_all(&mut out, &bytes)
-            .ok()
-            .and_then(|_| out.finish().ok())
-            .unwrap_or(bytes)
+            .and_then(|_| out.finish())
+            .map_err(|e| e.to_string())
     }
 
     pub fn mark_saved(&mut self, version: u64) {
@@ -487,6 +502,7 @@ impl Document {
             (Rope::from_str(text), longest_line(text))
         };
         self.rope = rope;
+        self.clear_extra();
         self.drop_folds();
         self.max_line_chars = longest;
         self.hl = Highlighter::default();
@@ -505,6 +521,7 @@ impl Document {
         self.encoding = d.encoding;
         self.bom = d.bom;
         self.eol = d.eol;
+        self.mixed = d.mixed;
         self.saved_version = self.version;
         self.format_changed = false;
     }
@@ -520,7 +537,7 @@ impl Document {
 
     pub fn save(&mut self) -> Result<(), String> {
         let path = self.path.clone().ok_or(tr!("не задан путь"))?;
-        write_safely(&path, &self.encoded()).map_err(|e| e.to_string())?;
+        write_safely(&path, &self.encoded()?).map_err(|e| e.to_string())?;
         self.remote = None;
         self.mark_saved(self.version);
         Ok(())
@@ -598,6 +615,11 @@ impl Document {
 
     fn snapshot(&self) -> Snapshot {
         Snapshot {
+            mixed: self.mixed.clone(),
+            extra: self.extra.clone(),
+            block: self.block,
+            marks: self.marks.clone(),
+            folds: self.folds.clone(),
             rope: self.rope.clone(),
             sel: self.sel,
             version: self.version,
@@ -632,6 +654,7 @@ impl Document {
         }
         let end = range.start + text.chars().count();
         let new_end_line = self.rope.char_to_line(end);
+        self.adjust_endings(old_end_line, new_end_line);
         self.hl.edit(
             start_line,
             old_end_line - start_line + 1,
@@ -653,9 +676,8 @@ impl Document {
     }
 
     pub fn replace(&mut self, range: Range<usize>, text: &str, kind: EditKind) {
-        self.extra.clear();
-        self.block = None;
         self.checkpoint(kind);
+        self.clear_extra();
         let end = self.apply(range, text);
         self.sel = (end, end);
         self.goal_x = None;
@@ -663,8 +685,6 @@ impl Document {
     }
 
     pub fn apply_edits(&mut self, edits: &[(Range<usize>, String)], sel: (usize, usize)) {
-        self.extra.clear();
-        self.block = None;
         if !edits.is_empty() {
             self.checkpoint(EditKind::Other);
             for (range, text) in edits {
@@ -672,6 +692,7 @@ impl Document {
                 self.apply(range.start.min(len)..range.end.min(len), text);
             }
         }
+        self.clear_extra();
         let len = self.len();
         self.sel = (sel.0.min(len), sel.1.min(len));
         self.last_edit = None;
@@ -681,7 +702,10 @@ impl Document {
 
     pub fn set_text(&mut self, text: &str) {
         self.checkpoint(EditKind::Other);
+        self.clear_extra();
+        let old = self.line_count() - 1;
         self.rope = Rope::from_str(text);
+        self.adjust_endings(old, self.line_count() - 1);
         self.drop_folds();
         self.max_line_chars = longest_line(text);
         self.hl.reset();
@@ -697,11 +721,14 @@ impl Document {
     }
 
     fn restore(&mut self, snapshot: Snapshot) {
-        self.extra.clear();
-        self.block = None;
+        self.mixed = snapshot.mixed;
+        self.extra = snapshot.extra;
+        self.block = snapshot.block;
+        self.marks = snapshot.marks;
         self.hl.replace_all(&self.rope, &snapshot.rope);
         self.rope = snapshot.rope;
-        self.drop_folds();
+        self.folds = snapshot.folds;
+        self.refold();
         self.sel = snapshot.sel;
         self.version = snapshot.version;
         self.max_line_chars = self.max_line_chars.max(snapshot.max_line_chars);
@@ -958,7 +985,7 @@ impl Document {
             let (lo, hi) = (cur.0.min(cur.1), cur.0.max(cur.1));
             if let Some(last) = merged.last_mut() {
                 let (llo, lhi) = (last.0.min(last.1), last.0.max(last.1));
-                if lo < lhi || (lo == llo && hi == lhi) || (lo == lhi && lo == hi) {
+                if lo < lhi || lo == llo || (lo == lhi && lo == hi) {
                     let start = llo.min(lo);
                     let end = lhi.max(hi);
                     *last = if last.1 >= last.0 {
@@ -975,7 +1002,7 @@ impl Document {
             .and_then(|p| {
                 merged.iter().position(|c| {
                     let (lo, hi) = (c.0.min(c.1), c.0.max(c.1));
-                    lo <= p.1.min(len) && p.1.min(len) <= hi
+                    lo <= p.0.min(p.1).min(len) && p.0.max(p.1).min(len) <= hi
                 })
             })
             .unwrap_or(merged.len().saturating_sub(1));
@@ -1146,29 +1173,19 @@ impl Document {
         let count = self.extra.len() + 1;
         let normalized = text.strip_suffix('\n').unwrap_or(text);
         let parts: Vec<&str> = normalized.split('\n').collect();
-        let mut order: Vec<usize> = (0..count).collect();
-        let cursors = self.cursors();
-        order.sort_by_key(|i| cursors[*i].0.min(cursors[*i].1));
-        let mut rank = vec![0; count];
-        for (r, i) in order.iter().enumerate() {
-            rank[*i] = r;
-        }
         let distribute = parts.len() == count && count > 1;
         let kind = if text.contains('\n') {
             EditKind::Other
         } else {
             EditKind::Insert
         };
-        let cursors_rank: Vec<((usize, usize), usize)> =
-            cursors.iter().copied().zip(rank).collect();
+        let mut ordered = if distribute { self.cursors() } else { Vec::new() };
+        ordered.sort_by_key(|c| c.0.min(c.1));
         self.edit_each(kind, |_, c| {
-            let r = cursors_rank
-                .iter()
-                .find(|(cc, _)| *cc == c)
-                .map_or(0, |(_, r)| *r);
             let range = c.0.min(c.1)..c.0.max(c.1);
             let piece = if distribute {
-                parts[r].to_owned()
+                let rank = ordered.partition_point(|p| p.0.min(p.1) < range.start);
+                parts[rank].to_owned()
             } else {
                 text.to_owned()
             };
@@ -1254,45 +1271,6 @@ impl Document {
         self.block = None;
         self.set_cursors(cursors, primary);
         self.reveal = true;
-    }
-
-    pub fn select_next_match(&mut self) {
-        if !self.has_selection() {
-            let head = self.sel.1;
-            self.select_word_at(head);
-            return;
-        }
-        let needle = self.selected_text();
-        if needle.is_empty() {
-            return;
-        }
-        let text = self.rope.to_string();
-        let mut from = self
-            .cursors()
-            .iter()
-            .map(|c| c.0.max(c.1))
-            .max()
-            .unwrap_or(0);
-        let byte = |chars: usize| self.rope.char_to_byte(chars.min(self.len()));
-        let mut found = None;
-        for _ in 0..2 {
-            if let Some(at) = text[byte(from)..].find(&needle) {
-                let start = self.rope.byte_to_char(byte(from) + at);
-                let end = start + needle.chars().count();
-                if !self.cursors().iter().any(|c| c.0.min(c.1) == start) {
-                    found = Some((start, end));
-                }
-                break;
-            }
-            from = 0;
-        }
-        if let Some(sel) = found {
-            let mut cursors = self.cursors();
-            cursors.push(sel);
-            let primary = cursors.len() - 1;
-            self.set_cursors(cursors, primary);
-            self.reveal = true;
-        }
     }
 
     pub fn move_to(&mut self, pos: usize, extend: bool) {
@@ -1649,7 +1627,7 @@ mod tests {
         assert_eq!(d.text, "line1\nline2\n");
         assert_eq!(d.eol, Eol::Crlf);
         assert!(d.bom);
-        assert_eq!(encode(&d.text, d.encoding, d.bom, d.eol), src);
+        assert_eq!(encode(&d.text, d.encoding, d.bom, d.eol).unwrap(), src);
     }
 
     #[test]
@@ -1659,7 +1637,7 @@ mod tests {
         let d = decode(bytes.to_vec(), None).unwrap();
         assert_eq!(d.encoding, WINDOWS_1251);
         assert_eq!(d.text, original);
-        assert_eq!(encode(&d.text, d.encoding, d.bom, d.eol), bytes.as_ref());
+        assert_eq!(encode(&d.text, d.encoding, d.bom, d.eol).unwrap(), bytes.as_ref());
     }
 
     #[test]
@@ -1670,7 +1648,7 @@ mod tests {
             .collect();
         let d = decode(src.clone(), None).unwrap();
         assert_eq!(d.text, "aб\n");
-        assert_eq!(encode(&d.text, d.encoding, d.bom, d.eol), src);
+        assert_eq!(encode(&d.text, d.encoding, d.bom, d.eol).unwrap(), src);
     }
 
     #[test]
@@ -1859,7 +1837,7 @@ mod tests {
         assert_eq!(text(&doc), "a1b\nc2d\ne3f");
         doc.undo();
         assert_eq!(text(&doc), "ab\ncd\nef");
-        assert!(!doc.multi());
+        assert_eq!(doc.cursors(), [(1, 1), (4, 4), (7, 7)]);
         doc.set_cursors(vec![(0, 2), (3, 5)], 1);
         assert_eq!(doc.texts(), vec!["ab", "cd"]);
         doc.insert_text("Z");

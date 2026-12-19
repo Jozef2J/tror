@@ -279,7 +279,7 @@ pub struct TrorApp {
     term_fonts: Option<Vec<PathBuf>>,
     popups_paused: bool,
     popups: Vec<(String, bool, f64)>,
-    closed: Vec<(Option<PathBuf>, Option<(String, String)>)>,
+    closed: Vec<crate::text::file::ClosedTab>,
     close_queue: std::collections::VecDeque<u64>,
     close_after_upload: std::collections::HashMap<u64, u64>,
     rename: Option<(u64, String)>,

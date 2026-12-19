@@ -190,4 +190,111 @@ impl Document {
     pub fn view_state(&self) -> (Vec<usize>, Vec<(usize, usize)>) {
         (self.marks.iter().copied().collect(), self.folds.clone())
     }
+
+    pub fn select_next_match(&mut self) {
+        if !self.has_selection() {
+            self.select_word_at(self.sel.1);
+            return;
+        }
+        let needle = self.selected_text();
+        let mut cursors = self.cursors();
+        let mut occupied: Vec<_> = cursors.iter().map(|&(a, h)| a.min(h)..a.max(h)).collect();
+        occupied.sort_by_key(|r| r.start);
+        let head = self.selection().end;
+        let primary_index = occupied
+            .partition_point(|r| r.start < head)
+            .saturating_sub(1);
+        let gaps = occupied.iter().map(|r| r.end).chain([0]).zip(
+            occupied
+                .iter()
+                .skip(1)
+                .map(|r| r.start)
+                .chain([self.len(), occupied[0].start]),
+        );
+        for (start, limit) in gaps
+            .clone()
+            .skip(primary_index)
+            .chain(gaps.take(primary_index))
+        {
+            if start < limit {
+                let gap = self.rope.slice(start..limit);
+                if let Some(at) = gap.to_string().find(&needle) {
+                    let pos = start + gap.byte_to_char(at);
+                    let primary = cursors.len();
+                    cursors.push((pos, pos + needle.chars().count()));
+                    self.set_cursors(cursors, primary);
+                    self.reveal = true;
+                    return;
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn next_occurrence_wraps_past_multiple_matches_and_rejects_overlaps() {
+        let mut doc = Document::from_text("🚀a\t🚀a 🚀a 🚀a");
+        doc.select(11, 9);
+        for pos in [0, 3, 6] {
+            doc.select_next_match();
+            assert_eq!(doc.sel, (pos, pos + 2));
+        }
+        doc.select_next_match();
+        assert_eq!(doc.cursors().len(), 4);
+        let before = doc.cursors();
+        doc.insert_text("я");
+        assert_eq!(doc.text(), "я\tя я я");
+        let after = doc.cursors();
+        doc.undo();
+        assert_eq!(doc.cursors(), before);
+        doc.redo();
+        assert_eq!(doc.cursors(), after);
+
+        let mut doc = Document::from_text("aaaaa");
+        doc.select(1, 3);
+        doc.select_next_match();
+        doc.select_next_match();
+        assert_eq!(doc.texts(), ["aa", "aa"]);
+        doc.set_cursors(vec![(0, 0), (0, 2), (3, 2), (3, 4)], 2);
+        assert_eq!(doc.sel, (3, 2));
+        assert_eq!(doc.cursors().len(), 3);
+    }
+
+    #[test]
+    fn rectangular_paste_undo_restores_selection_and_primary() {
+        let mut doc = Document::from_text("\t🚀a\n\tбb\n\tвc");
+        doc.set_block((2, 20.0), (0, 10.0));
+        doc.set_block_cursors(vec![(10, 9), (6, 5), (2, 1)]);
+        let before = doc.cursors();
+        let rect = doc.block;
+        doc.insert_text("А\nБ\nВ");
+        assert_eq!(doc.text(), "\tАa\n\tБb\n\tВc");
+        doc.undo();
+        assert_eq!(doc.cursors(), before);
+        assert_eq!(doc.block, rect);
+        assert_eq!(doc.text(), "\t🚀a\n\tбb\n\tвc");
+        doc.redo();
+        assert!(doc.block.is_none());
+    }
+
+    #[test]
+    fn undo_line_move_preserves_bookmarks_and_folds() {
+        let mut doc = Document::from_text("one\nfoo {\n  test\n}\ntwo\n");
+        doc.toggle_mark_at(4);
+        assert!(doc.toggle_fold(1));
+        doc.move_to(0, false);
+        doc.duplicate_lines();
+        doc.undo();
+        assert!(doc.has_mark(4));
+        assert!(doc.is_folded(1));
+        doc.move_to(doc.line_to_char(4), false);
+        doc.move_lines(true);
+        doc.undo();
+        assert!(doc.has_mark(4));
+        assert!(doc.is_folded(1));
+    }
 }
