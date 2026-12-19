@@ -1463,8 +1463,11 @@ mod tests {
 }
 
 pub fn unzip(archive: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
+    unzip_bytes(&std::fs::read(archive).map_err(|e| e.to_string())?)
+}
+
+pub fn unzip_bytes(data: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
     use std::io::Read;
-    let data = std::fs::read(archive).map_err(|e| e.to_string())?;
     if data.len() > 64 << 20 {
         return Err(tr!("архив больше 64 МБ").into());
     }
@@ -1491,6 +1494,7 @@ pub fn unzip(archive: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
             return Err(tr!("повреждённый архив").into());
         }
         let method = u16_at(at + 10)?;
+        let checksum = u32_at(at + 16)?;
         let packed = u32_at(at + 20)?;
         let size = u32_at(at + 24)?;
         let name_len = u16_at(at + 28)?;
@@ -1515,7 +1519,8 @@ pub fn unzip(archive: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
             .get(start..start + packed)
             .ok_or(tr!("повреждённый архив"))?;
         let bytes = match method {
-            0 => raw.to_vec(),
+            0 if packed == size => raw.to_vec(),
+            0 => return Err(tr!("повреждённый архив").into()),
             8 => {
                 let mut buf = Vec::with_capacity(size);
                 flate2::read::DeflateDecoder::new(raw)
@@ -1531,6 +1536,11 @@ pub fn unzip(archive: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
                 ));
             }
         };
+        let mut crc = flate2::Crc::new();
+        crc.update(&bytes);
+        if size != bytes.len() || checksum != crc.sum() as usize {
+            return Err(tr!("повреждённый архив").into());
+        }
         out.push((name, bytes));
     }
     Ok(out)

@@ -678,6 +678,44 @@ fn ui_log_selection_survives_wheel_scroll() {
 
 #[test]
 #[ignore]
+fn ui_plugin_update_keeps_working_version_on_cancel_or_error() {
+    sandbox("plugin-update");
+    let mut harness = app();
+    let package = |version: &str, body: &str| {
+        let manifest = format!(r#"{{"id":"demo","name":"Demo","version":"{version}"}}"#);
+        let wasm = wat::parse_str(format!(
+            r#"(module (memory (export "memory") 1)
+            (func (export "trorpad_alloc") (param i32) (result i32) i32.const 64)
+            (func (export "trorpad_free") (param i32 i32))
+            (func (export "trorpad_handle") (param i32 i32) (result i64) {body}))"#
+        ))
+        .unwrap();
+        plugins::Manager::pending(crate::plugins::Package::read(vec![
+            ("plugin.json".into(), manifest.into_bytes()),
+            ("plugin.wasm".into(), wasm),
+        ]).unwrap())
+    };
+    for (version, body, action, expected) in [
+        ("1.0", "i64.const 0", "Установить", "1.0"),
+        ("2.0", "i64.const 0", "Отмена", "1.0"),
+        ("2.0", "unreachable", "Обновить", "1.0"),
+        ("2.0", "i64.const 0", "Обновить", "2.0"),
+    ] {
+        harness.state_mut().manager = Some(package(version, body));
+        harness.run_steps(4);
+        harness.get_by_label(action).click();
+        harness.run_steps(4);
+        if body == "unreachable" {
+            harness.get_by_label_contains("Не удалось установить");
+        }
+        harness.get_by_label(&format!("{expected} · demo"));
+        harness.get_by_label("Работает");
+        assert_eq!(harness.state().plugins.workers().count(), 1);
+    }
+}
+
+#[test]
+#[ignore]
 fn ui_plugin_confirmation_shows_action_and_returns_answer() {
     use crate::plugins::gate::{Gate, Question, Verdict};
     sandbox("ask");

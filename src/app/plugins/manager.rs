@@ -1,19 +1,31 @@
 use super::super::*;
 use crate::widgets::Lit;
+use crate::plugins::Package;
 
 #[derive(Default)]
 pub(in crate::app) struct Manager {
-    install: Option<(PathBuf, crate::plugins::wasm::Manifest)>,
+    install: Option<Package>,
     remove: Option<(PathBuf, String)>,
     log: Option<String>,
     error: Option<String>,
     browse: bool,
     loading: Option<std::sync::mpsc::Receiver<Result<Vec<Entry>, String>>>,
     catalog: Option<Result<Vec<Entry>, String>>,
-    downloading: Option<(String, std::sync::mpsc::Receiver<Result<PathBuf, String>>)>,
+    downloading: Option<(String, std::sync::mpsc::Receiver<Result<Package, String>>)>,
 }
 
 use crate::plugins::catalog::Entry;
+
+#[cfg(test)]
+impl Manager {
+    pub(in crate::app) fn pending(package: Package) -> Self {
+        Self {
+            install: Some(package),
+            catalog: Some(Ok(Vec::new())),
+            ..Self::default()
+        }
+    }
+}
 
 fn poll(manager: &mut Manager, ctx: &egui::Context) {
     if manager.catalog.is_none() && manager.loading.is_none() {
@@ -31,21 +43,11 @@ fn poll(manager: &mut Manager, ctx: &egui::Context) {
             Err(std::sync::mpsc::TryRecvError::Disconnected) => manager.loading = None,
         }
     }
-    if let Some((id, rx)) = &manager.downloading {
+    if let Some((_, rx)) = &manager.downloading {
         match rx.try_recv() {
             Ok(result) => {
-                let id = id.clone();
                 manager.downloading = None;
-                match result
-                    .and_then(|path| crate::plugins::peek_manifest(&path).map(|m| (path, m)))
-                {
-                    Ok((_, m)) if m.id != id => {
-                        manager.error = Some(tf!(
-                            "В архиве другой плагин: {}",
-                            "The archive holds another plugin: {}",
-                            m.id
-                        ));
-                    }
+                match result {
                     Ok(found) => {
                         manager.install = Some(found);
                         manager.error = None;
@@ -192,7 +194,8 @@ impl TrorApp {
                 ui.label(RichText::new(error).color(pal.warn));
                 ui.add_space(6.0);
             }
-            if let Some((_, manifest)) = &manager.install {
+            if let Some(package) = &manager.install {
+                let manifest = &package.manifest;
                 egui::Frame::new()
                     .fill(pal.surface)
                     .corner_radius(8)
@@ -307,7 +310,7 @@ impl TrorApp {
                                             if let Some(entry) = newer {
                                                 ui.add_space(6.0);
                                                 let busy = manager.downloading.as_ref().is_some_and(|(id, _)| *id == m.id);
-                                                let asking = manager.install.as_ref().is_some_and(|(_, w)| w.id == m.id);
+                                                let asking = manager.install.as_ref().is_some_and(|p| p.manifest.id == m.id);
                                                 let label = if busy {
                                                     tr!("Скачивание…").to_owned()
                                                 } else if asking {
@@ -398,9 +401,9 @@ impl TrorApp {
                 .add_filter(tr!("Плагин"), &["zip"])
                 .pick_file()
         {
-            match crate::plugins::peek_manifest(&file) {
+            match crate::files::unzip(&file).and_then(Package::read) {
                 Ok(m) => {
-                    manager.install = Some((file, m));
+                    manager.install = Some(m);
                     manager.error = None;
                 }
                 Err(e) => {
@@ -420,10 +423,10 @@ impl TrorApp {
         }
         let mut changed = false;
         if let Some(yes) = do_install
-            && let Some((file, _)) = manager.install.take()
+            && let Some(package) = manager.install.take()
             && yes
         {
-            match self.plugins.install(&file) {
+            match self.plugins.install(package) {
                 Ok(m) => {
                     manager.error = None;
                     crate::system::trace::line(
@@ -533,7 +536,7 @@ fn catalog_view(
                         }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             let busy = manager.downloading.as_ref().is_some_and(|(id, _)| *id == entry.id);
-                            let asking = manager.install.as_ref().is_some_and(|(_, m)| m.id == entry.id);
+                            let asking = manager.install.as_ref().is_some_and(|p| p.manifest.id == entry.id);
                             let label = match (&current, entry.revoked) {
                                 (_, true) => None,
                                 _ if busy => Some((tr!("Скачивание…"), false)),

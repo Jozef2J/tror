@@ -1353,6 +1353,7 @@ pub const EN: &[(&str, &str)] = &[
     ("неверная парольная фраза ключа PuTTY", "wrong passphrase for the PuTTY key"),
     ("неверное сообщение", "invalid message"),
     ("неверный путь", "invalid path"),
+    ("дождитесь завершения работы плагина", "wait for the plugin to finish"),
     ("недопустимый id плагина", "invalid plugin id"),
     ("неизвестное разрешение", "unknown permission"),
     ("неизвестный формат архива", "unknown archive format"),

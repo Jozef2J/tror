@@ -1,5 +1,5 @@
+use super::Package;
 use serde::Deserialize;
-use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, channel};
 
 pub const URL: &str = "https://raw.githubusercontent.com/Jozef2J/trorpad-plugins/main/catalog.json";
@@ -77,7 +77,7 @@ impl Entry {
         parts(&self.version) > parts(installed)
     }
 
-    pub fn download(&self) -> Receiver<Result<PathBuf, String>> {
+    pub fn download(&self) -> Receiver<Result<Package, String>> {
         let (tx, rx) = channel();
         let entry = self.clone();
         std::thread::spawn(move || {
@@ -103,7 +103,7 @@ pub fn load() -> Receiver<Result<Vec<Entry>, String>> {
     rx
 }
 
-fn fetch_archive(entry: &Entry) -> Result<PathBuf, String> {
+fn fetch_archive(entry: &Entry) -> Result<Package, String> {
     use sha2::Digest;
     if !entry.download.starts_with("https://") {
         return Err(tr!("адрес должен начинаться с https://").into());
@@ -116,13 +116,15 @@ fn fetch_archive(entry: &Entry) -> Result<PathBuf, String> {
     if !digest.eq_ignore_ascii_case(entry.sha256.trim()) {
         return Err(tr!("контрольная сумма архива не совпадает с каталогом").into());
     }
-    let path = std::env::temp_dir().join(format!(
-        "trorpad-plugin-{}-{}.zip",
-        entry.id,
-        std::process::id()
-    ));
-    std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
-    Ok(path)
+    let package = Package::read(crate::files::unzip_bytes(&bytes)?)?;
+    if package.manifest.id != entry.id || package.manifest.version != entry.version {
+        return Err(tf!(
+            "Плагин или версия в архиве не соответствует каталогу: {}",
+            "The plugin or version in the archive does not match the catalog: {}",
+            entry.id
+        ));
+    }
+    Ok(package)
 }
 
 #[cfg(test)]
@@ -146,20 +148,17 @@ mod tests {
     fn live_catalog_downloads_verified_archives() {
         let list = load().recv().unwrap().unwrap();
         for entry in list.iter().filter(|e| !e.revoked) {
-            let path = entry.download().recv().unwrap().unwrap();
-            let manifest = crate::plugins::peek_manifest(&path).unwrap();
+            let manifest = entry.download().recv().unwrap().unwrap().manifest;
             assert_eq!(
                 (manifest.id.as_str(), manifest.version.as_str()),
                 (entry.id.as_str(), entry.version.as_str())
             );
-            let _ = std::fs::remove_file(path);
         }
         let git = list
             .iter()
             .find(|e| e.id == "git")
             .expect("git in the catalog");
-        let path = git.download().recv().unwrap().unwrap();
-        let manifest = crate::plugins::peek_manifest(&path).unwrap();
+        let manifest = git.download().recv().unwrap().unwrap().manifest;
         assert_eq!(
             (manifest.id.as_str(), manifest.version.as_str()),
             ("git", git.version.as_str())
@@ -174,6 +173,5 @@ mod tests {
                 .unwrap_err()
                 .contains("сумма")
         );
-        let _ = std::fs::remove_file(path);
     }
 }
