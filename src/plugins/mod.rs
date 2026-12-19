@@ -1,5 +1,7 @@
 pub mod catalog;
 pub mod gate;
+mod package;
+pub use package::Package;
 pub mod wasm;
 
 use std::io::{Read, Write};
@@ -308,17 +310,6 @@ pub fn load(dir: &Path) -> (Vec<Plugin>, Vec<String>) {
     (list, errors)
 }
 
-pub fn peek_manifest(archive: &Path) -> Result<crate::plugins::wasm::Manifest, String> {
-    let files = crate::files::unzip(archive)?;
-    let json = files
-        .iter()
-        .filter(|(name, _)| name == "plugin.json" || name.ends_with("/plugin.json"))
-        .min_by_key(|(name, _)| name.len())
-        .map(|(_, data)| data.clone())
-        .ok_or(tr!("в архиве нет plugin.json"))?;
-    serde_json::from_slice(&json).map_err(|e| format!("plugin.json: {e}"))
-}
-
 #[cfg(windows)]
 fn quiet(command: &mut Command) {
     use std::os::windows::process::CommandExt;
@@ -421,6 +412,20 @@ pub fn execute(
     (result, stderr)
 }
 
+fn compatible(required: &str) -> bool {
+    if required.is_empty() {
+        return true;
+    }
+    let parts = |v: &str| {
+        v.trim_start_matches('v')
+            .split('.')
+            .map(str::parse::<u32>)
+            .collect::<Result<Vec<_>, _>>()
+    };
+    matches!((parts(required), parts(env!("CARGO_PKG_VERSION"))),
+        (Ok(min), Ok(current)) if min.len() == 3 && current >= min)
+}
+
 impl Plugins {
     pub fn new(dir: Option<PathBuf>, off: Vec<String>) -> Self {
         let (tx, rx) = channel();
@@ -442,11 +447,15 @@ impl Plugins {
     }
 
     pub fn reload(&mut self) {
+        self.reload_prepared(None);
+    }
+
+    fn reload_prepared(&mut self, prepared: Option<(PathBuf, wasm::Loaded)>) {
         let (list, mut errors) = self.dir.as_deref().map(load).unwrap_or_default();
         let (wasm, wasm_errors) = self
             .dir
             .as_deref()
-            .map(|d| crate::plugins::wasm::load_enabled(d, &self.off))
+            .map(|d| crate::plugins::wasm::load_enabled(d, &self.off, prepared))
             .unwrap_or_default();
         errors.extend(wasm_errors);
         let (done_tx, done_rx) = channel();
@@ -477,82 +486,16 @@ impl Plugins {
         done
     }
 
-    pub fn install(&mut self, archive: &Path) -> Result<crate::plugins::wasm::Manifest, String> {
-        let dir = self.dir.clone().ok_or(tr!("нет папки данных программы"))?;
-        let files = crate::files::unzip(archive)?;
-        let (prefix, json) = files
-            .iter()
-            .filter(|(name, _)| name == "plugin.json" || name.ends_with("/plugin.json"))
-            .min_by_key(|(name, _)| name.len())
-            .map(|(name, data)| {
-                (
-                    name.trim_end_matches("plugin.json").to_owned(),
-                    data.clone(),
-                )
-            })
-            .ok_or(tr!("в архиве нет plugin.json"))?;
-        let manifest: crate::plugins::wasm::Manifest =
-            serde_json::from_slice(&json).map_err(|e| format!("plugin.json: {e}"))?;
-        let safe = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.';
-        if manifest.id.is_empty() || !manifest.id.chars().all(safe) || manifest.id.starts_with('.')
-        {
-            return Err(tr!("недопустимый id плагина").into());
-        }
-        let target = dir.join(&manifest.id);
-        let staging = dir.join(format!(".{}-new", manifest.id));
-        let _ = std::fs::remove_dir_all(&staging);
-        for (name, data) in &files {
-            let Some(rest) = name.strip_prefix(&prefix) else {
-                continue;
-            };
-            if rest.is_empty() || rest.ends_with('/') {
-                continue;
-            }
-            let relative = Path::new(rest);
-            if relative
-                .components()
-                .any(|c| !matches!(c, std::path::Component::Normal(_)))
-            {
-                return Err(tf!(
-                    "недопустимый путь в архиве: {name}",
-                    "invalid path in the archive: {name}"
-                ));
-            }
-            let out = staging.join(relative);
-            if let Some(parent) = out.parent() {
-                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-            }
-            std::fs::write(&out, data).map_err(|e| e.to_string())?;
-        }
-        if !staging.join(&manifest.wasm).is_file() {
-            let _ = std::fs::remove_dir_all(&staging);
-            return Err(tf!(
-                "в архиве нет {}",
-                "the archive has no {}",
-                manifest.wasm
-            ));
-        }
-        for keep in [
-            "storage.json",
-            "settings.json",
-            "grants.json",
-            "secrets.json",
-        ] {
-            let old = target.join(keep);
-            if old.is_file() {
-                let _ = std::fs::copy(&old, staging.join(keep));
-            }
-        }
-        let _ = std::fs::remove_dir_all(&target);
-        std::fs::rename(&staging, &target).map_err(|e| e.to_string())?;
-        self.reload();
-        Ok(manifest)
-    }
-
     pub fn remove(&mut self, folder: &Path) -> Result<(), String> {
         let dir = self.dir.clone().ok_or(tr!("нет папки данных программы"))?;
         if folder.parent() != Some(dir.as_path()) {
             return Err(tr!("папка вне каталога плагинов").into());
+        }
+        if let Some(id) = folder.file_name().and_then(|n| n.to_str())
+            && let Ok(backup) = package::backup_path(&dir, id)
+            && backup.is_dir()
+        {
+            std::fs::remove_dir_all(backup).map_err(|e| e.to_string())?;
         }
         std::fs::remove_dir_all(folder).map_err(|e| e.to_string())?;
         self.reload();
@@ -665,7 +608,9 @@ mod tests {
             };
             local(&mut out, 0x0403_4b50);
             out.extend([20u8, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
-            out.extend(0u32.to_le_bytes());
+            let mut crc = flate2::Crc::new();
+            crc.update(data);
+            out.extend(crc.sum().to_le_bytes());
             out.extend((data.len() as u32).to_le_bytes());
             out.extend((data.len() as u32).to_le_bytes());
             out.extend((name.len() as u16).to_le_bytes());
@@ -674,7 +619,7 @@ mod tests {
             out.extend(*data);
             local(&mut central, 0x0201_4b50);
             central.extend([20u8, 0, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
-            central.extend(0u32.to_le_bytes());
+            central.extend(crc.sum().to_le_bytes());
             central.extend((data.len() as u32).to_le_bytes());
             central.extend((data.len() as u32).to_le_bytes());
             central.extend((name.len() as u16).to_le_bytes());
@@ -695,6 +640,119 @@ mod tests {
         out
     }
 
+    fn module(body: &str) -> Vec<u8> {
+        wat::parse_str(format!(
+            r#"(module (memory (export "memory") 1)
+            (func (export "trorpad_alloc") (param i32) (result i32) i32.const 64)
+            (func (export "trorpad_free") (param i32 i32))
+            (func (export "trorpad_handle") (param i32 i32) (result i64) {body}))"#
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn plugin_update_rejects_failed_start_and_preserves_state() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("plugins");
+        std::fs::create_dir(&dir).unwrap();
+        let mut plugins = Plugins::new(Some(dir.clone()), vec![]);
+        let target = dir.join("demo");
+        let archive = root.path().join("demo.zip");
+        let package = |version: &str, bytes: &[u8]| {
+            let json = format!(r#"{{"id":"demo","name":"Demo","version":"{version}"}}"#);
+            std::fs::write(
+                &archive,
+                stored_zip(&[("plugin.json", json.as_bytes()), ("plugin.wasm", bytes)]),
+            )
+            .unwrap();
+        };
+        let read = || Package::read(crate::files::unzip(&archive).unwrap()).unwrap();
+        let good = module("i64.const 0");
+        package("1", &good);
+        plugins.install(read()).unwrap();
+        let data = target.join("storage.json");
+        std::fs::write(&data, "{}").unwrap();
+        for broken in [module("unreachable"), b"invalid".to_vec()] {
+            package("2", &broken);
+            assert!(plugins.install(read()).is_err());
+            assert_eq!(std::fs::read(target.join("plugin.wasm")).unwrap(), good);
+            assert_eq!(std::fs::read_to_string(&data).unwrap(), "{}");
+            assert_eq!(plugins.count(), 1);
+            assert_eq!(wasm::manifests(&dir).len(), 1);
+        }
+        package("2", &good);
+        std::fs::create_dir(target.join("settings.json")).unwrap();
+        assert!(plugins.install(read()).is_err());
+        std::fs::remove_dir(target.join("settings.json")).unwrap();
+        assert_eq!(plugins.install(read()).unwrap().version, "2");
+        assert_eq!(std::fs::read_to_string(&data).unwrap(), "{}");
+        plugins.reload();
+        assert_eq!(plugins.count(), 1);
+        let saved = dir.join(".previous/demo/storage.json");
+        std::fs::write(&data, r#"{"format":2}"#).unwrap();
+        std::fs::write(&saved, "[]").unwrap();
+        let rollback = || Package::previous(&dir, "demo").unwrap();
+        assert!(plugins.install(rollback()).is_err());
+        assert_eq!(std::fs::read_to_string(&data).unwrap(), r#"{"format":2}"#);
+        assert_eq!(wasm::manifests(&dir).len(), 1);
+        std::fs::write(&saved, "{}").unwrap();
+        std::fs::write(target.join("grants.json"), r#"{"sync.example.org":false}"#).unwrap();
+        assert_eq!(plugins.install(rollback()).unwrap().version, "1");
+        assert_eq!(std::fs::read_to_string(&data).unwrap(), "{}");
+        assert_eq!(
+            std::fs::read_to_string(target.join("grants.json")).unwrap(),
+            r#"{"sync.example.org":false}"#
+        );
+        assert!(!saved.exists());
+        plugins.reload();
+        assert_eq!(plugins.count(), 1);
+        plugins.install(read()).unwrap();
+        plugins.remove(&target).unwrap();
+        assert!(!saved.exists());
+    }
+
+    #[test]
+    fn plugin_package_checks_integrity_and_rejects_reserved_files() {
+        let manifest = br#"{"id":"demo","name":"Demo"}"#;
+        let mut zip = stored_zip(&[("plugin.json", manifest)]);
+        zip[42] ^= 1;
+        assert!(crate::files::unzip_bytes(&zip).is_err());
+        for path in [
+            "grants.json",
+            "SECRETS.json",
+            "settings.json",
+            "storage.json",
+            "Plugin.json",
+        ] {
+            let zip = stored_zip(&[("plugin.json", manifest), (path, b"{}")]);
+            assert!(Package::read(crate::files::unzip_bytes(&zip).unwrap()).is_err());
+        }
+        let escaped = br#"{"id":"demo","name":"Demo","wasm":"../outside.wasm"}"#;
+        assert!(Package::read(vec![("plugin.json".into(), escaped.to_vec())]).is_err());
+    }
+
+    #[test]
+    fn disabled_plugin_is_validated_without_running_it() {
+        let root = tempfile::tempdir().unwrap();
+        let mut plugins = Plugins::new(Some(root.path().to_owned()), vec!["demo".into()]);
+        let install = |bytes| {
+            Package::read(vec![
+                (
+                    "plugin.json".into(),
+                    br#"{"id":"demo","name":"Demo"}"#.to_vec(),
+                ),
+                ("plugin.wasm".into(), bytes),
+            ])
+            .unwrap()
+        };
+        plugins.install(install(module("unreachable"))).unwrap();
+        assert!(plugins.install(install(vec![])).is_err());
+        let empty = wat::parse_str("(module (memory (export \"memory\") 1))").unwrap();
+        assert!(plugins.install(install(empty)).is_err());
+        assert_eq!(plugins.count(), 0);
+        assert!(plugins.errors.is_empty());
+    }
+
     #[test]
     fn plugin_zip_is_installed_and_traversal_rejected() {
         let dir = std::env::temp_dir().join(format!("tror-zip-{}", std::process::id()));
@@ -706,17 +764,15 @@ mod tests {
             &good,
             stored_zip(&[
                 ("demo/plugin.json", manifest),
-                ("demo/plugin.wasm", b"\0asm"),
+                ("demo/plugin.wasm", &module("i64.const 0")),
             ]),
         )
         .unwrap();
-        assert_eq!(
-            peek_manifest(&good).unwrap().permissions,
-            vec!["network".to_owned()]
-        );
+        let package = Package::read(crate::files::unzip(&good).unwrap()).unwrap();
+        assert_eq!(package.manifest.permissions, vec!["network".to_owned()]);
         let mut plugins = Plugins::new(Some(dir.join("plugins")), Vec::new());
         std::fs::create_dir_all(dir.join("plugins")).unwrap();
-        plugins.install(&good).unwrap();
+        plugins.install(package).unwrap();
         assert!(dir.join("plugins/demo/plugin.wasm").is_file());
         let bad = dir.join("bad.zip");
         std::fs::write(
@@ -729,8 +785,7 @@ mod tests {
         )
         .unwrap();
         assert!(
-            plugins
-                .install(&bad)
+            Package::read(crate::files::unzip(&bad).unwrap())
                 .unwrap_err()
                 .contains("недопустимый путь")
         );

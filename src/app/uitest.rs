@@ -678,6 +678,98 @@ fn ui_log_selection_survives_wheel_scroll() {
 
 #[test]
 #[ignore]
+fn ui_plugin_update_keeps_working_version_on_cancel_or_error() {
+    sandbox("plugin-update");
+    let mut harness = app();
+    let package = |version: &str, body: &str| {
+        let mut manifest = serde_json::json!({"id":"demo","name":"Demo","version":version});
+        if version == "2.0" {
+            manifest["permissions"] = serde_json::json!(["network"]);
+            manifest["domains"] = serde_json::json!(["sync.example.org"]);
+        }
+        let wasm = wat::parse_str(format!(
+            r#"(module (memory (export "memory") 1)
+            (func (export "trorpad_alloc") (param i32) (result i32) i32.const 64)
+            (func (export "trorpad_free") (param i32 i32))
+            (func (export "trorpad_handle") (param i32 i32) (result i64) {body}))"#
+        ))
+        .unwrap();
+        plugins::Manager::pending(crate::plugins::Package::read(vec![
+            ("plugin.json".into(), manifest.to_string().into_bytes()),
+            ("plugin.wasm".into(), wasm),
+        ]).unwrap())
+    };
+    for (version, body, action, expected) in [
+        ("1.0", "i64.const 0", "Установить", "1.0"),
+        ("2.0", "i64.const 0", "Отмена", "1.0"),
+        ("2.0", "unreachable", "Обновить", "1.0"),
+        ("2.0", "i64.const 0", "Обновить", "2.0"),
+    ] {
+        harness.state_mut().manager = Some(package(version, body));
+        harness.run_steps(4);
+        if version == "2.0" {
+            harness.get_by_label_contains("Новое разрешение");
+            harness.get_by_label("Новый адрес · sync.example.org");
+        }
+        harness.get_by_label(action).click();
+        harness.run_steps(4);
+        if body == "unreachable" {
+            harness.get_by_label_contains("Не удалось установить");
+        }
+        harness.get_by_label(&format!("{expected} · demo"));
+        harness.get_by_label("Работает");
+        assert_eq!(harness.state().plugins.workers().count(), 1);
+    }
+    for action in ["Отмена", "Вернуть 1.0"] {
+        harness.get_by_label("Вернуть 1.0…").click();
+        harness.run_steps(4);
+        harness.get_by_label_contains("будут потеряны");
+        harness.get_by_label(action).click();
+        harness.run_steps(4);
+        harness.get_by_label(if action == "Отмена" { "2.0 · demo" } else { "1.0 · demo" });
+    }
+    harness.get_by_label("Работает");
+    assert_eq!(harness.state().plugins.workers().count(), 1);
+}
+
+#[test]
+#[ignore]
+fn ui_plugin_catalog_filters_incompatible_entries() {
+    sandbox("plugin-catalog");
+    let mut h = app();
+    let entries = crate::plugins::catalog::parse(r#"{"plugins":[
+        {"id":"demo","name":"Demo","version":"1","download":"https://example.org","sha256":"ab","category":"Tools","min_trorpad":"0.50.0","changelog_ru":"Тестовый выпуск"},
+        {"id":"later","name":"Later","version":"2","download":"https://example.org","sha256":"cd","min_trorpad":"999.0.0"}
+    ]}"#).unwrap();
+    h.state_mut().manager = Some(plugins::Manager::catalog_preview(entries));
+    h.run_steps(4);
+    h.get_by_label("Каталог").click();
+    h.run_steps(4);
+    h.get_by_label("Совместим");
+    h.get_by_label("Нужен TrorPad 999.0.0");
+    h.get_by_label_contains("Тестовый выпуск");
+    h.get_by_label("Установить");
+    let versions = egui_kittest::kittest::by().value("Все версии");
+    h.get(versions.clone()).hover();
+    h.run_steps(4);
+    h.get(versions).click();
+    h.run_steps(4);
+    h.get_by_label("Совместимые").click();
+    h.run_steps(4);
+    assert!(h.query_by_label("Later").is_none());
+    h.get_by_label("Demo");
+    let search = egui::accesskit::Role::TextInput;
+    h.get_by_role(search).hover();
+    h.run_steps(3);
+    h.get_by_role(search).click();
+    h.run_steps(3);
+    h.get_by_role(search).type_text("missing");
+    h.run_steps(4);
+    h.get_by_label("Ничего не найдено");
+}
+
+#[test]
+#[ignore]
 fn ui_plugin_confirmation_shows_action_and_returns_answer() {
     use crate::plugins::gate::{Gate, Question, Verdict};
     sandbox("ask");
