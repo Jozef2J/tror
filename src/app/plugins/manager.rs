@@ -41,6 +41,7 @@ impl Manager {
 
 fn permission(name: &str) -> &'static str {
     match name {
+        "sources" => tr!("чтение исходных файлов в открытой папке проекта без записи"),
         "fs" => tr!("чтение и запись файлов в открытой папке проекта"),
         "network" => tr!("запросы в интернет (HTTP)"),
         "hosts" => {

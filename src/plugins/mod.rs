@@ -451,6 +451,7 @@ impl Plugins {
     }
 
     fn reload_prepared(&mut self, prepared: Option<(PathBuf, wasm::Loaded)>) {
+        self.wasm.clear();
         let (list, mut errors) = self.dir.as_deref().map(load).unwrap_or_default();
         let (wasm, wasm_errors) = self
             .dir
@@ -476,14 +477,18 @@ impl Plugins {
         }
     }
 
-    pub fn finished(&mut self) -> Vec<crate::plugins::wasm::Done> {
-        let done: Vec<crate::plugins::wasm::Done> = self.done.try_iter().collect();
-        for item in &done {
-            if let Some(worker) = self.wasm.get_mut(item.plugin) {
-                worker.finish(&item.outcome);
-            }
+    pub fn finished(&mut self, root: Option<&Path>) -> Vec<wasm::Done> {
+        for worker in &mut self.wasm {
+            worker.observe(root);
         }
-        done
+        self.done
+            .try_iter()
+            .filter(|item| {
+                self.wasm
+                    .get_mut(item.plugin)
+                    .is_some_and(|worker| worker.finish(item))
+            })
+            .collect()
     }
 
     pub fn remove(&mut self, folder: &Path) -> Result<(), String> {

@@ -1,6 +1,6 @@
 # TrorPad plugin SDK
 
-`trorpad-plugin` is the Rust SDK for TrorPad plugins. A plugin is compiled to WebAssembly (`wasm32-unknown-unknown`) and runs in a sandbox inside TrorPad (the [wasmi](https://github.com/wasmi-labs/wasmi) interpreter, no JIT). A plugin can only reach what its permissions allow, and it never sees passwords.
+`trorpad-plugin` is the Rust SDK for TrorPad plugins. A plugin is compiled to WebAssembly (`wasm32-unknown-unknown`) and runs in a sandbox inside TrorPad (the [wasmi](https://github.com/wasmi-labs/wasmi) interpreter, no JIT). A plugin can only reach what its permissions allow, and TrorPad keeps saved passwords in the OS credential store.
 
 - SDK crate: [`trorpad-plugin/`](trorpad-plugin/)
 - Full example: [`examples/text-tools/`](examples/text-tools/) — sorting, JSON formatting, wrapping in a tag, case changes, a word-frequency panel, a TODO table and editor decorations. It is built in CI and attached to every release as `trorpad-plugin-text-tools.zip`.
@@ -78,7 +78,7 @@ Put `plugin.json` and the built file (renamed to `plugin.wasm`) into a zip and i
 | `id`, `name`, `version` | Identity shown in the plugin manager. `id` must be unique. |
 | `wasm` | The module file inside the plugin folder. |
 | `min_trorpad` | Optional minimum app version, such as `"0.65.0"`. TrorPad 0.65 and later validate this field on installation and startup. |
-| `permissions` | `fs`, `network`, `hosts`, `db`, `git`, `console` — see below. Shown to the user before installation. |
+| `permissions` | `sources`, `fs`, `network`, `hosts`, `db`, `git`, `console` — see below. Shown to the user before installation. |
 | `domains` | Addresses the plugin calls over HTTP, e.g. `["api.github.com", "*.gitlab.com"]`. Any other address needs the user's permission once; the answer is remembered. |
 | `events` | Events the plugin subscribes to: `saved`, `opened`, `changed` (0.4 s after the last edit, once per version), `activeChanged`. |
 | `commands` | Menu items under **Plugins**. `key` is an optional shortcut. |
@@ -96,6 +96,7 @@ When updating an enabled plugin, TrorPad initializes the new module with a copy 
 | Permission | SDK functions | What it gives |
 | --- | --- | --- |
 | *(none)* | text, selection, panels, dialogs, notifications, own storage | Everything that only touches the active document and the plugin's own data. |
+| `sources` | `host::Sources` | List, read and navigate to local project source files without granting filesystem writes. |
 | `fs` | `host::read_file`, `host::write_file` | Read and write files inside the open project folder only. Paths are resolved, symbolic links included; escaping the folder is refused. |
 | `network` | `host::http`, `host::get`, `host::http_timeout` | HTTP and HTTPS only, to the addresses in `domains` or allowed by the user. 20 s timeout (`http_timeout`: up to 600 s), responses up to 10 MB. 4xx/5xx are returned, not treated as errors. |
 | `hosts` | `host::hosts`, `remote_list`, `remote_read`, `remote_write` | Server profiles (name, protocol, host, folder). TrorPad connects with the password from the OS credential store; the plugin never sees it. Unknown SFTP host keys are refused. `remote_write` asks the user first. |
@@ -143,9 +144,24 @@ When updating an enabled plugin, TrorPad initializes the new module with a copy 
 - Each plugin runs in its own thread. Edits are applied only if the document did not change while the plugin was working, and as one undo step.
 - A panic is written to the log and does not crash TrorPad.
 
+## Read local theme sources
+
+[Theme sources](examples/theme-sources/) finds the first literal `get_header(` in the PHP files at the project root and opens the matching line. It requests only `sources`. Open a local theme folder with no credentials in it. The host does not inspect code for embedded secrets. Existing active-document access still applies.
+
+From the repository root, run `cargo build --locked --release --manifest-path sdk/Cargo.toml --target wasm32-unknown-unknown -p theme-sources`. Choose **Plugins → Open plugins folder**. Create a `theme-sources` directory there and copy in the example manifest and `sdk/target/wasm32-unknown-unknown/release/theme_sources.wasm`. Rename the module to `plugin.wasm`. Choose **Plugins → Reload** after replacing a local build. Reload drops old subscriptions and pending results. Check the log for the plugin version, host API and TrorPad version. A failed initialization reports the startup stage without echoing the module's error payload. Keep credentials out of plugin messages, logs and manifests.
+
+Set `min_trorpad` to `0.65.1` when the plugin requires API 12. For optional support check `host::api() >= 12`. Handle denial by stopping the operation and explaining the missing permission. Never fall back to broader access.
+
+- `host::Sources::current()?` calls `source_context` and remembers an opaque integer for the current project. Pass it as `context` with every raw request below. Acquire a fresh handle for each new scan.
+- `sources.list(path)?` calls `source_list`. Use an empty string for the project root and slash-separated relative paths for subfolders. The sorted result has `entries` with `name` and `directory`. If `truncated` is true, the listing is incomplete. Limits are 512 visible entries and 4,096 inspected entries per directory.
+- `sources.read(path)?` calls `source_read` for a UTF-8 file on disk of at most 512 KiB. Supported extensions are PHP, CSS, HTML, Twig and JS. Hidden paths, links, common credential and configuration names, dependencies, uploads, caches, backups and logs are excluded. Paths can have up to 32 components and 4,096 bytes.
+- `sources.open(path, line)?` calls `source_open`. The editor checks the path again before navigating to the one-based line. With `sources` alone, `open_file` uses the same restrictions.
+- Each callback can make up to 256 list, read or open requests with a combined 8 MiB of JSON results. A module's own reply to the host is limited to 1 MiB. Keep scans bounded and stop on the first error.
+- Register a command or panel control with ID `cancel_sources`. Activating it invalidates existing handles before the cancellation callback runs. Changing projects also invalidates them. The host rejects further calls from the old job and drops stale results. This is cooperative cancellation. Computation without host calls remains subject to the WASM instruction budget.
+
 ## Stability promise
 
-The plugin API has a version number, sent to the plugin in `initialize {api, app}`. TrorPad 0.58 exposes **API 11**.
+The plugin API has a version number, sent to the plugin in `initialize {api, app}`. TrorPad 0.65.1 exposes **API 12** with read-only project sources. Existing plugins can continue using earlier calls.
 
 - Subscribe to `cursorLine` for the active document path, one-based line and dirty flag after the cursor settles. Use `Decoration::after_line(line)` for a short annotation on the active saved line. Only the first line of the message is drawn. Hover for the full message.
 - With the Git permission, `host::worktrees(params)` calls `scm_worktree`. Use `op=list` to obtain path, branch, head, current, available, locked and remove for each worktree. Use `op=add` with branch and a boolean new, or `op=remove` with path and head. Mutations go through host confirmation.

@@ -258,6 +258,7 @@ impl eframe::App for TrorApp {
         if self.english != crate::i18n::english() {
             self.english = crate::i18n::english();
             self.plugins.reload();
+            self.sync_plugin_panels();
         }
         let modal_open = self.modal_open();
         self.log.extend(crate::system::trace::take());

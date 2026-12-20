@@ -79,6 +79,7 @@ enum Action {
     OpenSecondFolder,
     AddHosts,
     OpenPath(PathBuf),
+    OpenSource(PathBuf, String, usize),
     OpenProject(PathBuf),
     ToggleVisual,
     Print,
