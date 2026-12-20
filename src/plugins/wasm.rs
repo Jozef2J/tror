@@ -1,4 +1,6 @@
 mod scm;
+mod sources;
+pub(crate) use sources::source_path;
 use crate::text::editor::{DecoKind, Decoration};
 use std::path::{Path, PathBuf};
 
@@ -14,7 +16,7 @@ use wasmi::{
 const FUEL: u64 = 4_000_000_000;
 #[cfg(test)]
 const FUEL: u64 = 2_000_000;
-const API: u32 = 11;
+const API: u32 = 12;
 const MEMORY: usize = 512 << 20;
 #[cfg(test)]
 const FUEL_PROBE: u64 = 300_000_000;
@@ -149,6 +151,7 @@ pub enum Effect {
     Status(String, String, String),
     Peek(Value),
     OpenFile(PathBuf),
+    OpenSource(String, usize),
     OpenFolder(Option<PathBuf>),
     OpenUrl(String),
     OpenDoc {
@@ -236,6 +239,7 @@ fn http(params: &Value, reveal: &dyn Fn(&str) -> String) -> Result<Value, String
 }
 
 struct Host {
+    context: sources::Context,
     snap: Option<Snapshot>,
     effects: Vec<Effect>,
     reply: Vec<u8>,
@@ -270,6 +274,7 @@ impl Host {
             return;
         }
         let _ = done.send(Done {
+            context: self.context.clone(),
             plugin: *plugin,
             doc: None,
             outcome: Outcome {
@@ -557,6 +562,7 @@ fn store() -> crate::remote::Store {
 }
 
 fn request(host: &mut Host, method: &str, params: &Value) -> Result<Value, String> {
+    host.context.check()?;
     let s = |k: &str| {
         params
             .get(k)
@@ -592,6 +598,10 @@ fn request(host: &mut Host, method: &str, params: &Value) -> Result<Value, Strin
     }
     match method {
         "api" => Ok(json!(API)),
+        "source_context" | "source_list" | "source_read" | "source_open" => {
+            allowed(host, "sources")?;
+            sources::request(host, method, params)
+        }
         "notify" => {
             host.effects.push(Effect::Notify(s("text")));
             Ok(Value::Null)
@@ -907,6 +917,14 @@ fn request(host: &mut Host, method: &str, params: &Value) -> Result<Value, Strin
             host.effects.push(Effect::Decorate(s("key"), items));
             Ok(Value::Null)
         }
+        "open_file" if allowed(host, "sources").is_ok() && allowed(host, "fs").is_err() => {
+            let context = sources::request(host, "source_context", &Value::Null)?;
+            sources::request(
+                host,
+                "source_open",
+                &json!({"context":context,"path":s("path"),"line":1}),
+            )
+        }
         "open_file" => {
             let root = host
                 .snap
@@ -1044,7 +1062,10 @@ impl Loaded {
         let mut loaded = Self::from_bytes(manifest, dir.to_path_buf(), &bytes)?;
         let init = json!({"method": "initialize", "params": {"api": API, "app": env!("CARGO_PKG_VERSION")}});
         match loaded.send(&init, None).error {
-            Some(e) => Err(format!("initialize: {e}")),
+            Some(_) => Err(tf!(
+                "ошибка запуска плагина (initialize, API {API})",
+                "plugin startup failed (initialize, API {API})"
+            )),
             None => Ok(loaded),
         }
     }
@@ -1053,6 +1074,7 @@ impl Loaded {
         let engine = engine();
         let module = Module::new(&engine, bytes).map_err(|e| e.to_string())?;
         let host = Host {
+            context: Default::default(),
             snap: None,
             effects: Vec::new(),
             reply: Vec::new(),
@@ -1104,18 +1126,24 @@ impl Loaded {
     fn serve(
         mut self,
         plugin: usize,
-        jobs: std::sync::mpsc::Receiver<Job>,
+        jobs: std::sync::mpsc::Receiver<(Job, sources::Context)>,
         done: std::sync::mpsc::Sender<Done>,
         gate: super::gate::Gate,
     ) {
         self.store.data_mut().gate = Some(gate);
         self.store.data_mut().early = Some((plugin, done.clone()));
-        for job in jobs {
+        for (job, context) in jobs {
             let started = std::time::Instant::now();
             self.store.data_mut().wake = Some(job.wake);
-            let outcome = self.send(&job.message, job.snap);
+            self.store.data_mut().context = context.clone();
+            let outcome = if context.valid() {
+                self.send(&job.message, job.snap)
+            } else {
+                Outcome::default()
+            };
             let wake = self.store.data_mut().wake.take();
             let sent = done.send(Done {
+                context,
                 plugin,
                 doc: job.doc,
                 outcome,
@@ -1202,6 +1230,9 @@ impl Loaded {
             return Ok(None);
         }
         let (out_ptr, out_len) = ((packed >> 32) as u32, packed as u32);
+        if out_len > 1 << 20 {
+            return Err(tr!("Ответ плагина больше 1 МиБ.").into());
+        }
         let mut out = vec![0u8; out_len as usize];
         self.memory
             .read(&self.store, out_ptr as usize, &mut out)
@@ -1223,6 +1254,7 @@ pub struct Job {
 }
 
 pub struct Done {
+    context: sources::Context,
     pub plugin: usize,
     pub doc: Option<(u64, u64)>,
     pub outcome: Outcome,
@@ -1234,7 +1266,15 @@ pub struct Worker {
     dir: PathBuf,
     broken: Option<String>,
     busy: usize,
-    tx: std::sync::mpsc::Sender<Job>,
+    tx: std::sync::mpsc::Sender<(Job, sources::Context)>,
+    context: sources::Context,
+    root: Option<PathBuf>,
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.context.renew();
+    }
 }
 
 impl Worker {
@@ -1244,7 +1284,7 @@ impl Worker {
         done: std::sync::mpsc::Sender<Done>,
         gate: super::gate::Gate,
     ) -> Self {
-        let (tx, rx) = std::sync::mpsc::channel::<Job>();
+        let (tx, rx) = std::sync::mpsc::channel();
         let manifest = loaded.manifest.clone();
         let dir = loaded.dir.clone();
         std::thread::spawn(move || loaded.serve(plugin, rx, done, gate));
@@ -1253,13 +1293,30 @@ impl Worker {
             dir,
             broken: None,
             busy: 0,
+            context: Default::default(),
+            root: None,
             tx,
         }
     }
 
     pub(super) fn run(&mut self, job: Job) {
-        if self.tx.send(job).is_ok() {
+        self.observe(job.snap.as_ref().and_then(|snap| snap.root.as_deref()));
+        let params = &job.message["params"];
+        if self.manifest.permissions.iter().any(|p| p == "sources")
+            && params["id"] == "cancel_sources"
+            && (job.message["method"] == "command" || params["name"] == "panel")
+        {
+            self.context.renew();
+        }
+        if self.tx.send((job, self.context.clone())).is_ok() {
             self.busy += 1;
+        }
+    }
+
+    pub(super) fn observe(&mut self, root: Option<&Path>) {
+        if self.root.as_deref() != root && self.manifest.permissions.iter().any(|p| p == "sources") {
+            self.context.renew();
+            self.root = root.map(Path::to_owned);
         }
     }
 
@@ -1267,14 +1324,14 @@ impl Worker {
         self.manifest.events.iter().any(|e| e == event)
     }
 
-    pub(super) fn finish(&mut self, outcome: &Outcome) {
-        if outcome.partial {
-            return;
+    pub(super) fn finish(&mut self, done: &Done) -> bool {
+        if !done.outcome.partial {
+            self.busy = self.busy.saturating_sub(1);
         }
-        self.busy = self.busy.saturating_sub(1);
-        if outcome.broken {
-            self.broken = outcome.error.clone();
+        if done.outcome.broken {
+            self.broken = done.outcome.error.clone();
         }
+        done.context.valid()
     }
 
     pub(super) fn is_busy(&self) -> bool {
@@ -1295,8 +1352,8 @@ impl Worker {
 
     pub(super) fn describe(&self) -> String {
         format!(
-            "{} {} ({})",
-            self.manifest.name, self.manifest.version, self.manifest.id
+            "{} {} ({}) · API {API} · TrorPad {}",
+            self.manifest.name, self.manifest.version, self.manifest.id, env!("CARGO_PKG_VERSION")
         )
     }
 
@@ -1421,556 +1478,7 @@ pub(super) fn load_enabled(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn named_secret_slots_follow_declared_secrets() {
-        let manifest: Manifest = serde_json::from_value(json!({
-            "id": "git", "name": "Git", "version": "1.0.0",
-            "settings": [
-                {"key": "github_token", "title": "Token", "type": "secret"},
-                {"key": "gutter", "title": "Marks", "type": "bool"}
-            ]
-        }))
-        .unwrap();
-        for good in [
-            "github_token",
-            "github_token:Jozef2J",
-            "github_token:work.org_2-x",
-        ] {
-            assert!(secret_key(&manifest, good), "{good}");
-        }
-        for bad in [
-            "github_token:",
-            "github_token:a b",
-            "github_token:a/b",
-            "gutter",
-            "gutter:x",
-            "other:x",
-        ] {
-            assert!(!secret_key(&manifest, bad), "{bad}");
-        }
-        assert!(!secret_key(
-            &manifest,
-            &format!("github_token:{}", "a".repeat(41))
-        ));
-    }
-
-    const ECHO: &str = r#"
-(module
-  (import "trorpad" "call" (func $call (param i32 i32) (result i32)))
-  (import "trorpad" "take" (func $take (param i32)))
-  (memory (export "memory") 2)
-  (global $next (mut i32) (i32.const 4096))
-  (data (i32.const 0) "{\"method\":\"replace\",\"params\":{\"start\":0,\"end\":5,\"text\":\"HELLO\"}}")
-  (data (i32.const 200) "{\"method\":\"notify\",\"params\":{\"text\":\"done\"}}")
-  (data (i32.const 300) "{\"method\":\"read_file\",\"params\":{\"path\":\"../secret\"}}")
-  (data (i32.const 400) "{\"error\":\"boom\"}")
-  (func (export "trorpad_alloc") (param $len i32) (result i32)
-    (local $p i32)
-    (local.set $p (global.get $next))
-    (global.set $next (i32.add (global.get $next) (i32.add (local.get $len) (i32.const 8))))
-    (local.get $p))
-  (func (export "trorpad_free") (param i32 i32))
-  (func (export "trorpad_handle") (param $ptr i32) (param $len i32) (result i64)
-    (local $n i32)
-    (if (i32.eq (i32.load8_u (i32.add (local.get $ptr) (i32.const 11))) (i32.const 105))
-      (then (return (i64.const 0))))
-    (if (i32.eq (i32.load8_u (i32.add (local.get $ptr) (i32.const 11))) (i32.const 103))
-      (then
-        (if (i32.eq (memory.grow (i32.const 9000)) (i32.const -1))
-          (then (return (i64.const 0))))
-        (return (i64.or (i64.shl (i64.const 400) (i64.const 32)) (i64.const 16)))))
-    (if (i32.eq (i32.load8_u (i32.add (local.get $ptr) (i32.const 11))) (i32.const 108))
-      (then (loop $spin (br $spin))))
-    (if (i32.eq (i32.load8_u (i32.add (local.get $ptr) (i32.const 11))) (i32.const 101))
-      (then
-        (local.set $n (call $call (i32.const 300) (i32.const 52)))
-        (call $take (i32.const 8000))
-        (return (i64.or (i64.shl (i64.const 400) (i64.const 32)) (i64.const 16)))))
-    (drop (call $call (i32.const 0) (i32.const 64)))
-    (call $take (i32.const 8000))
-    (drop (call $call (i32.const 200) (i32.const 44)))
-    (call $take (i32.const 8000))
-    (i64.const 0))
-)"#;
-
-    fn plugin() -> Loaded {
-        let manifest = Manifest {
-            id: "echo".into(),
-            name: "Echo".into(),
-            version: String::new(),
-            min_trorpad: String::new(),
-            wasm: String::new(),
-            permissions: vec!["fs".into()],
-            events: vec!["saved".into()],
-            commands: Vec::new(),
-            panels: Vec::new(),
-            settings: Vec::new(),
-            domains: Vec::new(),
-            en: Default::default(),
-        };
-        let bytes = wat::parse_str(ECHO).unwrap();
-        let dir = std::env::temp_dir();
-        let mut loaded = Loaded::from_bytes(manifest, dir, &bytes).unwrap();
-        assert_eq!(
-            loaded.send(&json!({"method":"initialize"}), None).error,
-            None
-        );
-        loaded
-    }
-
-    fn test_host(snap: Snapshot, dir: PathBuf) -> Host {
-        let mut manifest = plugin().manifest;
-        manifest.panels = serde_json::from_value(json!([{"id":"main","title":"Главная"}])).unwrap();
-        manifest.settings = serde_json::from_value(json!([
-            {"key":"name","title":"Имя","type":"text","default":"мир"}
-        ]))
-        .unwrap();
-        Host {
-            snap: Some(snap),
-            effects: Vec::new(),
-            reply: Vec::new(),
-            manifest,
-            dir,
-            limits: StoreLimits::default(),
-            gate: None,
-            wake: None,
-            session: std::collections::HashSet::new(),
-            early: None,
-        }
-    }
-
-    fn answering(
-        host: &mut Host,
-        verdicts: Vec<super::super::gate::Verdict>,
-    ) -> std::thread::JoinHandle<Vec<String>> {
-        let (gate, asks) = super::super::gate::Gate::new();
-        host.gate = Some(gate);
-        std::thread::spawn(move || {
-            let mut seen = Vec::new();
-            for verdict in verdicts {
-                let Ok(ask) = asks.recv_timeout(std::time::Duration::from_secs(10)) else {
-                    break;
-                };
-                seen.push(match &ask.question {
-                    super::super::gate::Question::Action {
-                        kind,
-                        detail,
-                        reason,
-                        ..
-                    } => {
-                        format!("{kind}|{detail}|{reason}")
-                    }
-                    super::super::gate::Question::Domain(domain) => format!("domain|{domain}"),
-                });
-                ask.answer(verdict);
-            }
-            seen
-        })
-    }
-
-    #[test]
-    fn english_names_replace_russian_ones() {
-        let text = r#"{"id":"x","name":"Инструменты","commands":[{"id":"a","title":"Сортировать"}],
-            "settings":[{"key":"k","title":"Ключ","section":"Раздел"}],
-            "en":{"Инструменты":"Tools","Сортировать":"Sort","Ключ":"Key"}}"#;
-        let manifest: Manifest = serde_json::from_str(text).unwrap();
-        let english = localize(manifest.clone(), true);
-        assert_eq!(english.name, "Tools");
-        assert_eq!(english.commands[0].title, "Sort");
-        assert_eq!(english.settings[0].title, "Key");
-        assert_eq!(english.settings[0].section, "Раздел");
-        assert_eq!(localize(manifest, false).name, "Инструменты");
-    }
-
-    #[test]
-    fn status_peek_and_open_file_become_effects() {
-        let dir = std::env::temp_dir().join(format!("tror-peek-{}", std::process::id()));
-        std::fs::create_dir_all(dir.join("src")).unwrap();
-        std::fs::write(dir.join("src/a.php"), "<?php").unwrap();
-        let mut snap = snap("x", None);
-        snap.root = Some(dir.clone());
-        let mut host = test_host(snap, dir.clone());
-        request(
-            &mut host,
-            "status",
-            &json!({"text": "main ↑1", "tip": "Git", "icon": "branch"}),
-        )
-        .unwrap();
-        request(
-            &mut host,
-            "peek",
-            &json!({"title": "t", "text": "-a\n+b", "diff": true}),
-        )
-        .unwrap();
-        request(&mut host, "open_file", &json!({"path": "src/a.php"})).unwrap();
-        assert!(request(&mut host, "open_file", &json!({"path": "../x"})).is_err());
-        assert!(
-            matches!(&host.effects[0], Effect::Status(t, _, i) if t == "main ↑1" && i == "branch")
-        );
-        assert!(matches!(&host.effects[1], Effect::Peek(v) if v["diff"] == true));
-        assert!(matches!(&host.effects[2], Effect::OpenFile(p) if p.ends_with("src/a.php")));
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn panel_is_shown_before_a_long_request() {
-        let dir = std::env::temp_dir().join(format!("tror-early-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let mut host = test_host(snap("x", None), dir.clone());
-        host.manifest.permissions.push("network".into());
-        let (tx, rx) = std::sync::mpsc::channel();
-        host.early = Some((3, tx));
-        request(&mut host, "notify", &json!({"text":"Думаю…"})).unwrap();
-        request(&mut host, "replace", &json!({"start":0,"end":1,"text":"y"})).unwrap();
-        let _ = request(&mut host, "http", &json!({"url":"ftp://nowhere"}));
-        let early = rx.try_recv().unwrap();
-        assert_eq!(early.plugin, 3);
-        assert!(early.outcome.partial);
-        assert!(matches!(&early.outcome.effects[..], [Effect::Notify(text)] if text == "Думаю…"));
-        assert!(matches!(&host.effects[..], [Effect::Edit(..)]));
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn commands_run_only_after_confirmation() {
-        use super::super::gate::Verdict;
-        let dir = std::env::temp_dir().join(format!("tror-exec-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let mut host = test_host(snap("x", Some(dir.clone())), dir.clone());
-        host.manifest.permissions.push("console".into());
-        let asked = answering(&mut host, vec![Verdict::Deny, Verdict::Session]);
-        let denied = request(
-            &mut host,
-            "exec",
-            &json!({"command":"echo one","reason":"проверка"}),
-        );
-        assert!(denied.unwrap_err().contains("отклонено"));
-        let out = request(&mut host, "exec", &json!({"command":"echo two"})).unwrap();
-        assert_eq!(out["stdout"].as_str().unwrap().trim(), "two");
-        let again = request(&mut host, "exec", &json!({"command":"echo three"})).unwrap();
-        assert_eq!(again["stdout"].as_str().unwrap().trim(), "three");
-        let seen = asked.join().unwrap();
-        assert_eq!(seen.len(), 2);
-        assert!(seen[0].ends_with("|echo one|проверка"), "{seen:?}");
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn git_reads_freely_and_asks_before_changes() {
-        use super::super::gate::Verdict;
-        let dir = std::env::temp_dir().join(format!("tror-git-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let init = std::process::Command::new("git")
-            .args(["init", "-q"])
-            .current_dir(&dir)
-            .status();
-        if !init.is_ok_and(|s| s.success()) {
-            return;
-        }
-        std::fs::write(dir.join("a.txt"), "a").unwrap();
-        let mut host = test_host(snap("x", Some(dir.clone())), dir.clone());
-        host.manifest.permissions.push("git".into());
-        let asked = answering(&mut host, vec![Verdict::Allow]);
-        let status = request(&mut host, "git", &json!({"args":["status","--porcelain"]})).unwrap();
-        assert!(status["stdout"].as_str().unwrap().contains("a.txt"));
-        request(&mut host, "git", &json!({"args":["add","a.txt"]})).unwrap();
-        let commit = request(
-            &mut host,
-            "git",
-            &json!({"args":["-c","user.name=x","commit","-m","first"]}),
-        );
-        assert!(commit.is_err());
-        let commit = request(
-            &mut host,
-            "git",
-            &json!({"args":["commit","-m","first","--author","T <t@t>"],"reason":"сохранить"}),
-        )
-        .unwrap();
-        assert!(commit.get("code").is_some());
-        let seen = asked.join().unwrap();
-        assert_eq!(seen.len(), 1);
-        assert!(seen[0].starts_with("git|"), "{seen:?}");
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn network_asks_for_new_addresses_and_fills_in_secrets() {
-        use super::super::gate::Verdict;
-        use std::io::{Read, Write};
-        let _guard = crate::remote::vault::TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let server = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let mut buffer = [0u8; 4096];
-            let read = stream.read(&mut buffer).unwrap();
-            let request = String::from_utf8_lossy(&buffer[..read]).into_owned();
-            stream
-                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
-                .unwrap();
-            request
-        });
-        let dir = std::env::temp_dir().join(format!("tror-net-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let mut host = test_host(snap("x", None), dir.clone());
-        host.manifest.permissions.push("network".into());
-        host.manifest.settings.push(
-            serde_json::from_value(json!({"key":"token","title":"Токен","type":"secret"})).unwrap(),
-        );
-        secret_set(&dir, &host.manifest.id, "token", Some("s3cret")).unwrap();
-        assert_eq!(
-            request(&mut host, "setting", &json!({"key":"token"})).unwrap(),
-            json!(true)
-        );
-        let asked = answering(&mut host, vec![Verdict::Deny, Verdict::Allow]);
-        let url = format!("http://127.0.0.1:{port}/x");
-        let other = "http://localhost:9/y";
-        assert!(request(&mut host, "http", &json!({"url": other})).is_err());
-        assert!(
-            request(&mut host, "http", &json!({"url": other}))
-                .unwrap_err()
-                .contains("запрещён")
-        );
-        let reply = request(
-            &mut host,
-            "http",
-            &json!({"url": url, "headers": {"Authorization": "Bearer {secret:token}", "X-Other": "{secret:nope}"}}),
-        )
-        .unwrap();
-        assert_eq!(reply["body"], "ok");
-        let seen = asked.join().unwrap();
-        assert_eq!(
-            seen,
-            vec!["domain|localhost".to_owned(), "domain|127.0.0.1".to_owned()]
-        );
-        let sent = server.join().unwrap().to_ascii_lowercase();
-        assert!(sent.contains("authorization: bearer s3cret"), "{sent}");
-        assert!(sent.contains("x-other: {secret:nope}"), "{sent}");
-        assert_eq!(
-            grants(&dir),
-            vec![
-                ("127.0.0.1".to_owned(), true),
-                ("localhost".to_owned(), false)
-            ]
-        );
-        forget_grant(&dir, "localhost");
-        assert_eq!(grants(&dir).len(), 1);
-        let _ = secret_set(&dir, &host.manifest.id, "token", None);
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    fn snap(text: &str, root: Option<PathBuf>) -> Snapshot {
-        Snapshot {
-            rope: Rope::from_str(text),
-            sel: (7, 7),
-            path: None,
-            syntax: "Text".into(),
-            root,
-        }
-    }
-
-    #[test]
-    fn decorations_and_permissions() {
-        let mut host = test_host(snap("one\ntwo\nthree", None), std::env::temp_dir());
-        request(
-            &mut host,
-            "decorate",
-            &json!({"key":"k","items":[
-                {"kind":"highlight","start":2,"end":99,"color":"#ff0000","message":"m"},
-                {"kind":"gutter","line":50},
-                {"kind":"underline","start":5,"end":4}
-            ]}),
-        )
-        .unwrap();
-        let Some(Effect::Decorate(key, items)) = host.effects.pop() else {
-            panic!("нет декораций");
-        };
-        assert_eq!(key, "k");
-        assert_eq!(
-            (items[0].start, items[0].end, items[0].color),
-            (2, 13, Some([255, 0, 0]))
-        );
-        assert_eq!((items[1].kind, items[1].start), (DecoKind::Gutter, 2));
-        assert_eq!((items[2].start, items[2].end), (4, 5));
-        for method in ["http", "hosts", "databases", "remote_read", "db_query"] {
-            let err =
-                request(&mut host, method, &json!({"url":"https://example.com"})).unwrap_err();
-            assert!(err.contains("нет разрешения"), "{method}: {err}");
-        }
-        host.manifest.permissions.push("network".into());
-        let err = request(&mut host, "http", &json!({"url":"file:///etc/passwd"})).unwrap_err();
-        assert!(err.contains("http"));
-    }
-
-    #[test]
-    fn command_edits_and_notifies() {
-        let mut p = plugin();
-        let out = p.send(
-            &json!({"method":"command","params":{"id":"x"}}),
-            Some(snap("hello world", None)),
-        );
-        assert_eq!(out.error, None);
-        assert_eq!(out.sel, Some((7, 7)));
-        assert_eq!(
-            out.effects,
-            vec![
-                Effect::Edit(0..5, "HELLO".into()),
-                Effect::Notify("done".into())
-            ]
-        );
-    }
-
-    #[test]
-    fn plugin_errors_and_path_escape_are_reported() {
-        let dir = std::env::temp_dir().join(format!("tror-wasm-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let mut p = plugin();
-        let out = p.send(
-            &json!({"method":"error"}),
-            Some(snap("x", Some(dir.clone()))),
-        );
-        assert_eq!(out.error.as_deref(), Some("boom"));
-        let mut host = test_host(snap("x", Some(dir.clone())), dir.clone());
-        assert!(request(&mut host, "read_file", &json!({"path":"../secret"})).is_err());
-        #[cfg(unix)]
-        {
-            let outside = std::env::temp_dir().join(format!("tror-out-{}", std::process::id()));
-            std::fs::write(&outside, "x").unwrap();
-            std::os::unix::fs::symlink(&outside, dir.join("link")).unwrap();
-            let err =
-                request(&mut host, "write_file", &json!({"path":"link","text":"y"})).unwrap_err();
-            assert!(err.contains("вне"), "{err}");
-            assert_eq!(std::fs::read_to_string(&outside).unwrap(), "x");
-            std::fs::remove_file(outside).ok();
-        }
-        std::fs::write(dir.join("a.txt"), "data").unwrap();
-        assert_eq!(
-            request(&mut host, "read_file", &json!({"path":"a.txt"})).unwrap(),
-            json!("data")
-        );
-        host.manifest.permissions.clear();
-        assert!(
-            request(&mut host, "read_file", &json!({"path":"a.txt"}))
-                .unwrap_err()
-                .contains("разрешения")
-        );
-        request(&mut host, "storage_set", &json!({"key":"k","value":[1,2]})).unwrap();
-        assert_eq!(
-            request(&mut host, "storage_get", &json!({"key":"k"})).unwrap(),
-            json!([1, 2])
-        );
-        std::fs::remove_dir_all(dir).ok();
-    }
-
-    #[test]
-    fn endless_loop_is_stopped_by_fuel() {
-        let mut p = plugin();
-        let err = p.send(&json!({"method":"loop"}), None).error.unwrap();
-        assert!(err.contains("лимит"), "{err}");
-        assert!(
-            p.send(&json!({"method":"initialize"}), None)
-                .error
-                .is_some()
-        );
-    }
-
-    #[test]
-    fn dialogs_panels_and_settings() {
-        let dir = std::env::temp_dir().join(format!("tror-ui-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let mut host = test_host(snap("x", None), dir.clone());
-        request(
-            &mut host,
-            "prompt",
-            &json!({"id":"q","title":"Имя?","value":"a"}),
-        )
-        .unwrap();
-        request(
-            &mut host,
-            "pick",
-            &json!({"id":"p","title":"Что?","items":["x","y"]}),
-        )
-        .unwrap();
-        request(
-            &mut host,
-            "panel",
-            &json!({"id":"main","ui":{"type":"text","text":"привет"}}),
-        )
-        .unwrap();
-        assert!(request(&mut host, "panel", &json!({"id":"nope"})).is_err());
-        request(&mut host, "show_panel", &json!({"id":"main"})).unwrap();
-        assert_eq!(
-            host.effects,
-            vec![
-                Effect::Prompt("q".into(), "Имя?".into(), "a".into()),
-                Effect::Pick("p".into(), "Что?".into(), vec!["x".into(), "y".into()]),
-                Effect::Panel("main".into(), json!({"type":"text","text":"привет"})),
-                Effect::ShowPanel("main".into()),
-            ]
-        );
-        assert_eq!(
-            request(&mut host, "setting", &json!({"key":"name"})).unwrap(),
-            json!("мир")
-        );
-        let mut values = settings_of(&dir, &host.manifest);
-        values.insert("name".into(), json!("Jozef"));
-        save_settings(&dir, &values).unwrap();
-        assert_eq!(
-            request(&mut host, "setting", &json!({"key":"name"})).unwrap(),
-            json!("Jozef")
-        );
-        assert!(request(&mut host, "setting", &json!({"key":"x"})).is_err());
-        std::fs::remove_dir_all(dir).ok();
-    }
-
-    #[test]
-    fn worker_runs_jobs_in_background() {
-        let (tx, rx) = std::sync::mpsc::channel();
-        let mut worker = Worker::spawn(3, plugin(), tx, super::super::gate::Gate::new().0);
-        let woke = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let flag = woke.clone();
-        worker.run(Job {
-            message: json!({"method":"command","params":{"id":"x"}}),
-            snap: Some(snap("hello world", None)),
-            doc: Some((7, 2)),
-            wake: Box::new(move || flag.store(true, std::sync::atomic::Ordering::SeqCst)),
-        });
-        assert_eq!(worker.busy, 1);
-        let done = rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
-        assert_eq!((done.plugin, done.doc), (3, Some((7, 2))));
-        assert_eq!(done.outcome.effects.len(), 2);
-        std::thread::sleep(std::time::Duration::from_millis(50));
-        assert!(woke.load(std::sync::atomic::Ordering::SeqCst));
-    }
-
-    #[test]
-    fn memory_growth_is_limited() {
-        let mut p = plugin();
-        assert_eq!(p.send(&json!({"method":"grow"}), None).error, None);
-    }
-
-    #[test]
-    fn replace_keeps_selection_consistent() {
-        let mut host = test_host(snap("abcdef", None), PathBuf::new());
-        host.snap.as_mut().unwrap().sel = (4, 6);
-        request(
-            &mut host,
-            "replace",
-            &json!({"start":1,"end":3,"text":"XYZW"}),
-        )
-        .unwrap();
-        let s = host.snap.as_ref().unwrap();
-        assert_eq!(s.rope.to_string(), "aXYZWdef");
-        assert_eq!(s.sel, (6, 8));
-    }
-}
+mod tests;
 
 #[cfg(test)]
 mod speed {
@@ -1992,3 +1500,6 @@ mod speed {
         eprintln!("{} fuel in {:?}", super::FUEL_PROBE, start.elapsed());
     }
 }
+
+#[cfg(test)]
+mod source_tests;

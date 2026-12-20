@@ -385,6 +385,10 @@ impl TrorApp {
         }
         dock::set_plugin_panes(titles);
         self.plugin_panels = panels;
+        self.plugin_ask = None;
+        self.plugin_seen.clear();
+        self.plugin_cursor = None;
+        self.plugin_active = None;
         self.plugin_dialog = None;
         let open: Vec<u64> = self
             .plugin_panels

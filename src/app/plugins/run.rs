@@ -286,7 +286,7 @@ impl TrorApp {
 
     pub(in crate::app) fn plugin_finished(&mut self, now: f64) {
         use crate::plugins::wasm::Effect;
-        for done in self.plugins.finished() {
+        for done in self.plugins.finished(self.project.root()) {
             let Some(name) = self
                 .plugins
                 .worker(done.plugin)
@@ -312,6 +312,11 @@ impl TrorApp {
                     | Effect::Pick(..)
                     | Effect::Panel(..)
                     | Effect::ShowPanel(..) => self.plugin_effect_ui(done.plugin, effect),
+                    Effect::OpenSource(relative, line) => {
+                        if let Some(root) = self.project.root() {
+                            self.queued.push(Action::OpenSource(root.to_owned(), relative, line));
+                        }
+                    }
                     Effect::OpenFile(path) => self.queued.push(Action::OpenPath(path)),
                     Effect::OpenFolder(path) => self.plugin_open_folder(done.plugin, path),
                     Effect::OpenUrl(url) => {

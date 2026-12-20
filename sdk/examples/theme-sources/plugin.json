@@ -1,0 +1,17 @@
+{
+  "id": "theme-sources",
+  "name": "Исходники темы",
+  "version": "1.0.0",
+  "min_trorpad": "0.65.1",
+  "wasm": "plugin.wasm",
+  "permissions": ["sources"],
+  "commands": [
+    {"id": "header", "title": "Найти вызов get_header"},
+    {"id": "cancel_sources", "title": "Остановить поиск в теме"}
+  ],
+  "en": {
+    "Исходники темы": "Theme sources",
+    "Найти вызов get_header": "Find get_header call",
+    "Остановить поиск в теме": "Stop theme search"
+  }
+}

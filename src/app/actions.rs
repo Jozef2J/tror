@@ -93,6 +93,21 @@ impl TrorApp {
                 }
             }
             Action::OpenPath(path) => self.open_path(&path, now),
+            Action::OpenSource(root, relative, line) => {
+                if self.project.root() != Some(root.as_path()) {
+                    return;
+                }
+                let Ok(path) = crate::plugins::wasm::source_path(&root, &relative) else {
+                    self.notify(tr!("Этот путь недоступен для чтения исходников."), now);
+                    return;
+                };
+                self.open_path(&path, now);
+                if let Some(doc) = self.docs.get_mut(self.active)
+                    && doc.path.as_ref() == Some(&path)
+                {
+                    doc.goto_line(line);
+                }
+            }
             Action::CompareServer => {
                 let now = ctx.input(|i| i.time);
                 self.compare_server(now);

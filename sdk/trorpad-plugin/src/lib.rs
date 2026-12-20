@@ -319,6 +319,57 @@ pub mod host {
         request("peek", spec).map(|_| ())
     }
 
+    #[derive(Deserialize, Debug, PartialEq, Eq)]
+    pub struct SourceEntry {
+        pub name: String,
+        pub directory: bool,
+    }
+
+    #[derive(Deserialize, Debug, PartialEq, Eq)]
+    pub struct SourceList {
+        pub entries: Vec<SourceEntry>,
+        pub truncated: bool,
+    }
+
+    #[derive(Debug, Clone)]
+    pub struct Sources {
+        context: u64,
+    }
+
+    impl Sources {
+        pub fn current() -> Result<Self, String> {
+            if api() < 12 {
+                return Err("Update TrorPad to 0.65.1 or later".into());
+            }
+            let context = parse(request("source_context", json!({}))?)?;
+            Ok(Self { context })
+        }
+
+        pub fn list(&self, path: &str) -> Result<SourceList, String> {
+            parse(request(
+                "source_list",
+                json!({ "context": self.context, "path": path }),
+            )?)
+        }
+
+        pub fn read(&self, path: &str) -> Result<String, String> {
+            parse(request(
+                "source_read",
+                json!({ "context": self.context, "path": path }),
+            )?)
+        }
+
+        pub fn open(&self, path: &str, line: usize) -> Result<(), String> {
+            if line == 0 {
+                return Err("Line numbers start at one".into());
+            }
+            unit(
+                "source_open",
+                json!({ "context": self.context, "path": path, "line": line }),
+            )
+        }
+    }
+
     pub fn open_file(path: &str) -> Result<(), String> {
         request("open_file", json!({ "path": path })).map(|_| ())
     }
@@ -743,6 +794,19 @@ macro_rules! export {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn source_listing_and_older_host() {
+        let list: host::SourceList = serde_json::from_value(json!({
+            "entries": [{"name":"theme","directory":true}],
+            "truncated":true
+        }))
+        .unwrap();
+        assert!(list.truncated);
+        assert!(list.entries[0].directory);
+        assert_eq!(list.entries[0].name, "theme");
+        assert!(host::Sources::current().unwrap_err().contains("0.65.1"));
+    }
 
     #[derive(Default)]
     struct Probe {

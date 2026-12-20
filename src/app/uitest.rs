@@ -1413,3 +1413,36 @@ fn ui_reopen_skips_missing_files_and_restores_only_compatible_views() {
     assert!(doc.pinned && !doc.is_folded(0) && !doc.has_mark(3));
     assert_eq!(doc.cursor_line_col(), (1, 1));
 }
+
+#[test]
+#[ignore]
+fn ui_plugin_source_navigation_rechecks_project_and_path() {
+    let home = sandbox("source-navigation");
+    let root = home.join("theme");
+    let other = home.join("other");
+    for folder in [&root, &other] {
+        std::fs::create_dir_all(folder).unwrap();
+        std::fs::write(folder.join("page.php"), "<?php\nget_header();\n").unwrap();
+    }
+    let mut harness = app();
+    let jump = || Action::OpenSource(root.clone(), "page.php".into(), 2);
+    harness.state_mut().project.set_root(other);
+    harness.state_mut().queued.push(jump());
+    harness.run_steps(3);
+    assert!(harness.state().docs.iter().all(|doc| doc.path.is_none()));
+    harness.state_mut().project.set_root(root.clone());
+    harness.state_mut().queued.push(Action::OpenSource(
+        root.clone(),
+        "../other/page.php".into(),
+        2,
+    ));
+    harness.run_steps(3);
+    assert!(harness.state().docs.iter().all(|doc| doc.path.is_none()));
+    harness.state_mut().queued.push(jump());
+    harness.run_steps(3);
+    let state = harness.state();
+    let doc = &state.docs[state.active];
+    assert_eq!(doc.path.as_ref().unwrap().canonicalize().unwrap(), root.join("page.php").canonicalize().unwrap());
+    assert_eq!(doc.cursor_line_col(), (2, 1));
+    assert!(!doc.dirty());
+}
