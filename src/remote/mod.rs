@@ -266,11 +266,18 @@ pub struct Attrs {
     pub is_dir: bool,
 }
 
+impl Cmd {
+    fn retry_after_disconnect(&self) -> bool {
+        matches!(self, Self::List(_) | Self::Download(_) | Self::Stat(_) | Self::Walk(_) | Self::Sync { .. } | Self::Review { .. })
+    }
+}
+
 #[derive(Clone)]
 pub enum Cmd {
     TrustHost(bool),
     List(String),
     Download(String),
+    Review { path: String, doc: (u64, u64) },
     Upload {
         path: String,
         data: Vec<u8>,
@@ -446,6 +453,7 @@ fn describe(cmd: &Cmd) -> String {
     match cmd {
         Cmd::TrustHost(_) => String::new(),
         Cmd::List(path) => format!("[SFTP] opendir/readdir {path}"),
+        Cmd::Review { path, .. } => format!("[SFTP] read {path} before saving recovered edits"),
         Cmd::Download(path) => format!("[SFTP] open (read) {path}"),
         Cmd::Upload { path, data, .. } => {
             format!(
@@ -483,6 +491,8 @@ fn describe(cmd: &Cmd) -> String {
     }
 }
 
+const ALREADY_SAVED: &str = "already on server";
+
 fn execute(
     backend: &mut Backend,
     profile: &Profile,
@@ -502,6 +512,14 @@ fn execute(
                 summary,
             )
         }
+        Cmd::Review { path, doc } => (
+            Event::Conflict {
+                path: path.clone(),
+                doc: *doc,
+                server: backend.download(path, progress)?,
+            },
+            "recovered document, awaiting comparison".into(),
+        ),
         Cmd::Download(path) => {
             let data = backend.download(path, progress)?;
             let summary = format!("{} bytes read", data.len());
@@ -520,10 +538,12 @@ fn execute(
             expect,
         } => {
             let mut original = *expect;
+            let mut unchanged = false;
             if doc.is_some() && (expect.is_some() || backend.stat(path).is_ok()) {
                 trace::client(format!("[SFTP] read {path} (server copy before saving)"));
                 let server = backend.download(path, &|_, _| {})?;
-                if let (Some(expect), Some(doc)) = (expect, doc)
+                unchanged = server == *data;
+                if !unchanged && let (Some(expect), Some(doc)) = (expect, doc)
                     && crate::text::document::content_hash(&server) != *expect
                 {
                     return Ok((
@@ -538,17 +558,21 @@ fn execute(
                 if original.is_none() {
                     original = Some(crate::text::document::content_hash(&server));
                 }
-                if server != *data && backups_enabled() {
+                if !unchanged && backups_enabled() {
                     backup(profile, path, &server, false).map_err(|e| {
                         tf!("Не удалось сохранить копию {path}: {e}", "Could not back up {path}: {e}")
                     })?;
                 }
             }
-            if doc.is_some() {
+            if doc.is_some() && !unchanged {
                 trace::client(format!("[SFTP] write {path}"));
             }
             let fresh = doc.is_none() && new_mode(false).is_some() && backend.stat(path).is_err();
-            backend.upload(path, data, progress)?;
+            if !unchanged && doc.is_some() {
+                backend.write(path, data, progress)?;
+            } else if !unchanged {
+                backend.upload(path, data, progress)?;
+            }
             if let Some(mode) = new_mode(false).filter(|_| fresh) {
                 let _ = backend.chmod_one(path, mode);
             }
@@ -562,7 +586,7 @@ fn execute(
                         after: crate::text::document::content_hash(data),
                     })),
                 },
-                "written".into(),
+                if unchanged { ALREADY_SAVED } else { "written" }.into(),
             )
         }
         Cmd::Mkdir(path) => {
@@ -828,6 +852,25 @@ fn timed_out(error: &str) -> bool {
         .any(|needle| lower.contains(needle))
 }
 
+fn after_reconnect(
+    pending: &mut std::collections::VecDeque<Cmd>,
+    cmds: &Receiver<Cmd>,
+    send: &impl Fn(Event),
+) {
+    pending.extend(cmds.try_iter());
+    pending.retain(|cmd| {
+        if let Cmd::Upload { path, doc: Some(_), .. } = cmd {
+            send(Event::Failed {
+                path: path.clone(),
+                error: tr!("После подключения повторите сохранение.").into(),
+            });
+            false
+        } else {
+            true
+        }
+    });
+}
+
 fn serve(
     profile: Profile,
     known: Option<String>,
@@ -909,12 +952,13 @@ fn serve(
         },
         fingerprint,
     });
+    let mut pending = std::collections::VecDeque::new();
     let mut alive = true;
     loop {
         if watch.gone() {
             return;
         }
-        let cmd = match cmds.recv_timeout(idle) {
+        let cmd = match pending.pop_front().map_or_else(|| cmds.recv_timeout(idle), Ok) {
             Ok(cmd) => cmd,
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                 if alive && watch.guard(|| backend.ping()).is_err() {
@@ -950,7 +994,7 @@ fn serve(
             if let Err(e) = &result {
                 log(format!("{tag} {e}"), true);
             }
-            let retry = !alive || matches!(cmd, Cmd::List(_) | Cmd::Download(_) | Cmd::Stat(_) | Cmd::Walk(_) | Cmd::Sync { .. });
+            let retry = cmd.retry_after_disconnect();
             backend.abandon();
             if !RECONNECT.load(Ordering::Relaxed) {
                 send(Event::Closed(tr!("соединение потеряно").into()));
@@ -968,6 +1012,7 @@ fn serve(
                     if hangup.load(Ordering::Relaxed) {
                         break;
                     }
+                    after_reconnect(&mut pending, &cmds, &send);
                     if retry {
                         log(format!("{tag} reconnected, retrying"), false);
                         if sftp && !quiet {
@@ -997,7 +1042,7 @@ fn serve(
                         crate::widgets::size_label(data.len()),
                         started.elapsed().as_secs_f32()
                     )),
-                    (Cmd::Upload { path, data, .. }, Event::Uploaded { .. }) => trace::transfer(format!("↑ {path} · {} · {:.1} s", crate::widgets::size_label(data.len()), started.elapsed().as_secs_f32())),
+                    (Cmd::Upload { path, data, .. }, Event::Uploaded { .. }) if summary != ALREADY_SAVED => trace::transfer(format!("↑ {path} · {} · {:.1} s", crate::widgets::size_label(data.len()), started.elapsed().as_secs_f32())),
                     _ => {}
                 }
                 send(event);
@@ -1008,7 +1053,7 @@ fn serve(
                     trace::transfer(format!("✕ {path}: {e}"));
                 }
                 match &cmd {
-                    Cmd::Download(path) | Cmd::Upload { path, .. } | Cmd::Touch { path, .. } => {
+                    Cmd::Download(path) | Cmd::Review { path, .. } | Cmd::Upload { path, .. } | Cmd::Touch { path, .. } => {
                         send(Event::Failed {
                             path: path.clone(),
                             error: e,

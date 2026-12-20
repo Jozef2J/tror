@@ -614,7 +614,7 @@ impl TrorApp {
         let name = crate::remote::file_name(&conflict.path).to_owned();
         let mut choice = None;
         let modal = dialog("tror_conflict", &pal).show(ctx, |ui| {
-            ui.set_width(380.0);
+            ui.set_width(396.0);
             ui.label(tf!("Файл «{name}» изменился на сервере после того, как вы его открыли. Ваши правки пока не записаны.", "File \"{name}\" was changed on the server after you opened it. Your edits are not written yet."
             ));
             ui.add_space(4.0);
@@ -639,6 +639,20 @@ impl TrorApp {
                     choice = Some(2);
                 }
             });
+            ui.add_space(6.0);
+            ui.separator();
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                if dialog_button(ui, &pal, tr!("Сохранить копию…"), false) {
+                    choice = Some(3);
+                }
+                if dialog_button(ui, &pal, tr!("Взять с сервера"), false) {
+                    choice = Some(4);
+                }
+            });
+            ui.add_space(6.0);
+            ui.label(RichText::new(tr!("При выборе версии с сервера ваши правки останутся в отдельной вкладке."))
+                .small().color(pal.subtext));
         });
         if modal.should_close() && choice.is_none() {
             choice = Some(2);
@@ -646,6 +660,12 @@ impl TrorApp {
         let Some(choice) = choice else {
             return;
         };
+        if choice == 3 {
+            if let Some(path) = crate::system::picker::files().set_file_name(name).save_file() {
+                self.copy_conflict(index, path, now);
+            }
+            return;
+        }
         let Some(conflict) = self.conflicts.pop_front() else {
             return;
         };
@@ -661,8 +681,37 @@ impl TrorApp {
                 let confirmed = crate::text::document::content_hash(&conflict.server);
                 self.save_inner(index, now, false, Some(confirmed));
             }
+            4 => match self.docs[index].take_server_version(self.next_id, conflict.server) {
+                Ok(server) => {
+                    self.next_id += 1;
+                    self.close_after_upload.remove(&conflict.doc);
+                    self.docs.push(server);
+                    self.active = self.docs.len() - 1;
+                    self.focus_editor = true;
+                    self.notify(tr!("Версия с сервера открыта. Ваши правки в соседней вкладке."), now);
+                }
+                Err(e) => self.notify(e, now),
+            },
             _ => self.notify(tr!("Сохранение отменено"), now),
         }
+    }
+
+    fn copy_conflict(&mut self, index: usize, path: PathBuf, now: f64) {
+        let data = match self.docs[index].encoded() {
+            Ok(data) => data,
+            Err(e) => {
+                self.notify(tf!("Не сохранено: {e}", "Not saved: {e}"), now);
+                return;
+            }
+        };
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            match crate::text::document::write_safely(&path, &data) {
+                Ok(()) => crate::system::trace::popup(tr!("Локальная копия сохранена"), true),
+                Err(e) => crate::system::trace::popup(tf!("Не сохранено: {e}", "Not saved: {e}"), false),
+            }
+            ctx.request_repaint();
+        });
     }
 
     pub(super) fn show_server_diff(

@@ -135,6 +135,19 @@ impl TrorApp {
         let Some(index) = self.docs.iter().position(|d| d.id == id) else {
             return;
         };
+        if let Some(stream) = self.follows.get_mut(&id) {
+            let panel = self.remotes.iter_mut().find(|p| stream.on_host(p.journal_host()));
+            let profile = panel.as_ref().and_then(|p| p.selected_profile());
+            if let Some((path, line)) = stream.toolbar(ui, pal, &self.docs[index], profile)
+                && let Some(panel) = panel
+            {
+                if let Some(doc) = self.docs.iter().find(|d| stream.is_source(d, &path)) {
+                    actions.push(Action::Goto(doc.id, line));
+                } else {
+                    panel.open_remote_at(path, Some(line));
+                }
+            }
+        }
         let active = index == self.active;
         if active && ui.ctx().viewport_id() == egui::ViewportId::ROOT {
             self.find.anchor = Some(ui.max_rect());

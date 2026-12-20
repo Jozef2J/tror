@@ -149,20 +149,32 @@ impl Document {
         self.set_syntax(syntax);
     }
 
-    pub fn append_tail(&mut self, text: &str) -> usize {
+    pub fn refresh_tail(&mut self, text: &str) {
+        let previous = self.sel;
         let end = self.len();
-        let follow = self.sel.1 >= end;
-        let keep = self.sel;
-        self.sel = (end, end);
-        self.insert_text(text);
-        self.sel = if follow {
-            (self.len(), self.len())
-        } else {
-            keep
-        };
+        self.set_text(text);
         self.forget_history();
         self.mark_saved(self.version);
-        end
+        if previous == (end, end) {
+            self.move_to(self.len(), false);
+        } else {
+            self.sel = (previous.0.min(self.len()), previous.1.min(self.len()));
+        }
+    }
+
+    pub fn take_server_version(&mut self, id: u64, data: Vec<u8>) -> Result<Document, String> {
+        let Some((profile, path)) = &self.remote else {
+            return Err(tr!("Этот файл открыт не с сервера").into());
+        };
+        let mut server = Self::open_remote(id, profile, path, data)?;
+        server.set_syntax(self.syntax.clone());
+        server.goto_line(self.cursor_line_col().0);
+        let title = self.title();
+        self.present_as(tf!("{title} (мои правки)", "{title} (my edits)"), self.syntax.clone());
+        self.server_hash = None;
+        self.set_missing(false);
+        self.mark_modified();
+        Ok(server)
     }
 
     pub fn start_as(&mut self, eol: u8, cp1251: bool) {

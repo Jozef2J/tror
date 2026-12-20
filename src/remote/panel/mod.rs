@@ -105,7 +105,6 @@ const SAVER_IDLE: std::time::Duration = std::time::Duration::from_secs(30);
 struct Saver {
     conn: Connection,
     connected: bool,
-    queue: Vec<Cmd>,
     waiting: usize,
     idle: Option<std::time::Instant>,
 }
@@ -806,6 +805,7 @@ impl RemotePanel {
         self.connected = false;
         self.queue.clear();
         self.new_files.clear();
+        self.open_at.clear();
         self.transfers.clear();
         self.running = None;
         self.failed.clear();
@@ -827,6 +827,7 @@ impl RemotePanel {
 
     fn connect(&mut self, ctx: &egui::Context) {
         self.stop_sync();
+        self.open_at.clear();
         let Some((profile, known)) = self.selected_profile() else {
             return;
         };
@@ -854,22 +855,26 @@ impl RemotePanel {
         doc: (u64, u64),
         expect: Option<u64>,
     ) -> Result<&'static str, String> {
-        let cmd = Cmd::Upload {
-            path: path.to_owned(),
-            data,
-            doc: Some(doc),
-            expect,
+        let cmd = match expect {
+            Some(hash) => Cmd::Upload {
+                path: path.to_owned(),
+                data,
+                doc: Some(doc),
+                expect: Some(hash),
+            },
+            None => Cmd::Review { path: path.to_owned(), doc },
         };
-        let busy = tf!("Загрузка {}…", "Uploading {}…", remote::file_name(path));
+        let repeat = || tr!("После подключения повторите сохранение.").to_owned();
         if let Some(conn) = &self.conn
             && conn.profile == profile
         {
-            if self.connected {
-                self.send(cmd, busy);
-                return Ok(tr!("Загрузка на сервер…"));
+            if !self.connected {
+                return Err(repeat());
             }
-            self.queue.push(cmd);
-            return Ok(tr!("Файл будет загружен после подключения…"));
+            conn.tx.send(cmd).map_err(|_| repeat())?;
+            self.busy = Some(tf!("Загрузка {}…", "Uploading {}…", remote::file_name(path)));
+            self.pending += 1;
+            return Ok(tr!("Загрузка на сервер…"));
         }
         let Some(index) = self.store.position::<Profile>(profile) else {
             return Err(tf!("профиль «{profile}» не найден", "profile \"{profile}\" not found"));
@@ -877,18 +882,19 @@ impl RemotePanel {
         if self.conn.is_none() {
             self.selected = index;
             self.connect(ctx);
-            self.queue.push(cmd);
-            return Ok(tr!("Подключаюсь к серверу, чтобы сохранить файл…"));
+            return Err(repeat());
         }
         match &mut self.saver {
             Some(saver) if saver.conn.profile == profile => {
+                if !saver.connected {
+                    return Err(repeat());
+                }
+                saver.conn.tx.send(cmd).map_err(|_| repeat())?;
                 saver.waiting += 1;
                 saver.idle = None;
-                if saver.connected {
-                    let _ = saver.conn.tx.send(cmd);
-                } else {
-                    saver.queue.push(cmd);
-                }
+            }
+            Some(saver) if saver.waiting > 0 => {
+                return Err(tr!("Дождитесь завершения сохранения на другом хосте.").into());
             }
             _ => {
                 let Some(target) = self.store.get::<Profile>(index) else {
@@ -899,10 +905,10 @@ impl RemotePanel {
                 self.saver = Some(Saver {
                     conn: remote::connect(target, known, move || ctx.request_repaint()),
                     connected: false,
-                    queue: vec![cmd],
-                    waiting: 1,
+                    waiting: 0,
                     idle: None,
                 });
+                return Err(repeat());
             }
         }
         Ok(tr!("Сохраняю через отдельное подключение…"))
@@ -1018,7 +1024,7 @@ impl RemotePanel {
                 saver.waiting = saver.waiting.saturating_sub(1);
             }
         }
-        if saver.waiting == 0 && saver.idle.is_none() {
+        if saver.connected && saver.waiting == 0 && saver.idle.is_none() {
             saver.idle = Some(std::time::Instant::now());
         }
         let close = dead || saver.idle.is_some_and(|t| t.elapsed() > SAVER_IDLE);
@@ -1026,9 +1032,11 @@ impl RemotePanel {
             match event {
                 Event::Connected { .. } => {
                     saver.connected = true;
-                    for cmd in saver.queue.drain(..) {
-                        let _ = saver.conn.tx.send(cmd);
-                    }
+                    out.push(PanelEvent::Toast(tf!(
+                        "Подключено к {}. Повторите сохранение.",
+                        "Connected to {}. Save again.",
+                        saver.conn.profile
+                    )));
                 }
                 Event::Uploaded {
                     change,
@@ -1551,6 +1559,7 @@ impl RemotePanel {
                         self.push_log(tr!("Удаление пропущено. Повторите сравнение папок.").to_owned(), true);
                     }
                     self.new_files.remove(&path);
+                    self.open_at.remove(&path);
                     self.finished();
                     self.push_log(tf!("Не удалось: {path}: {error}", "Failed: {path}: {error}"), true);
                     if let Some(batch) = &mut self.batch
@@ -1706,6 +1715,30 @@ impl RemotePanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn connecting_does_not_queue_editor_writes() {
+        let mut panel = RemotePanel::new(7);
+        let (tx, commands) = std::sync::mpsc::channel();
+        let (_, rx) = std::sync::mpsc::channel();
+        let profile = Profile::new("fixture".into());
+        panel.conn = Some(Connection {
+            journal_host: remote::JournalHost::from(&profile),
+            profile: profile.name,
+            tx, rx, hangup: Default::default(),
+        });
+        let ctx = egui::Context::default();
+        let save = |panel: &mut RemotePanel, expect| {
+            panel.upload(&ctx, "fixture", "/index.php", vec![1], (1, 2), expect)
+        };
+        assert!(save(&mut panel, Some(9)).is_err());
+        assert!(panel.queue.is_empty() && commands.try_recv().is_err());
+        panel.connected = true;
+        save(&mut panel, None).unwrap();
+        assert!(matches!(commands.try_recv(), Ok(Cmd::Review { .. })));
+        save(&mut panel, Some(9)).unwrap();
+        assert!(matches!(commands.try_recv(), Ok(Cmd::Upload { expect: Some(9), .. })));
+    }
 
     #[test]
     fn upload_dialog_stays_inside_the_editor_after_refocus() {

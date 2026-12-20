@@ -372,22 +372,42 @@ pub fn search(
     SearchJob { rx, cancel }
 }
 
-pub fn follow(profile: &Profile, known: Option<String>, path: &str, wake: impl Fn() + Send + 'static) -> SearchJob {
-    let (tx, rx) = channel();
+pub fn follow(profile: &Profile, known: Option<String>, path: &str, resume: bool, wake: impl Fn() + Send + 'static) -> SearchJob {
+    let (tx, rx) = std::sync::mpsc::sync_channel(32);
     let cancel = Arc::new(AtomicBool::new(false));
     let flag = cancel.clone();
     let (profile, path) = (profile.clone(), path.to_owned());
     std::thread::spawn(move || {
-        let emit = |event: SearchEvent| {
-            let _ = tx.send(event);
-            wake();
+        let emit = |mut event: SearchEvent| {
+            use std::sync::mpsc::TrySendError;
+            while !flag.load(Ordering::Relaxed) {
+                match tx.try_send(event) {
+                    Ok(()) => {
+                        wake();
+                        return;
+                    }
+                    Err(TrySendError::Disconnected(_)) => {
+                        flag.store(true, Ordering::Relaxed);
+                        return;
+                    }
+                    Err(TrySendError::Full(held)) => {
+                        event = held;
+                        std::thread::sleep(Duration::from_millis(25));
+                    }
+                }
+            }
         };
         let run = || -> Result<(), String> {
             let (session, _) = open_session(&profile, known.as_deref(), &|_, _| false)?;
             let mut channel = session.channel_session().map_err(|e| e.to_string())?;
-            let command = format!("tail -n 500 -F -- {}", quote(&path));
+            if flag.load(Ordering::Relaxed) {
+                return Ok(());
+            }
+            let count = if resume { 0 } else { 500 };
+            let command = format!("tail -n {count} -F -- {}", quote(&path));
             trace::client(format!("[SSH] exec: {command}"));
             channel.exec(&command).map_err(|e| e.to_string())?;
+            channel.handle_extended_data(ssh2::ExtendedData::Ignore).map_err(|e| e.to_string())?;
             session.set_blocking(false);
             let mut buf = [0u8; 16 * 1024];
             let mut pending: Vec<u8> = Vec::new();
@@ -398,7 +418,7 @@ pub fn follow(profile: &Profile, known: Option<String>, path: &str, wake: impl F
                     Ok(0) => std::thread::sleep(Duration::from_millis(50)),
                     Ok(n) => {
                         pending.extend_from_slice(&buf[..n]);
-                        if pending.len() > 1024 * 1024 {
+                        if pending.len() > 64 * 1024 {
                             pending.push(b'\n');
                         }
                         if let Some(end) = pending.iter().rposition(|b| *b == b'\n') {
@@ -416,8 +436,15 @@ pub fn follow(profile: &Profile, known: Option<String>, path: &str, wake: impl F
                     Err(e) => return Err(e.to_string()),
                 }
             }
-            session.set_blocking(true);
+            if !pending.is_empty() {
+                emit(SearchEvent::Hit {
+                    path: path.clone(), line: None, text: String::from_utf8_lossy(&pending).into_owned(),
+                });
+            }
             let _ = channel.close();
+            if channel.eof() && let Ok(code) = channel.exit_status() && code != 0 {
+                return Err(tf!("tail завершился с кодом {code}", "tail exited with code {code}"));
+            }
             Ok(())
         };
         match run() {
