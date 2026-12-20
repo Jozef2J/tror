@@ -1,5 +1,6 @@
 use super::*;
 pub(super) mod history;
+pub(super) mod logs;
 
 impl TrorApp {
     pub(super) fn recover(&mut self) {

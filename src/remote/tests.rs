@@ -332,6 +332,13 @@ fn exercise(protocol: Protocol, port: u16) {
         path: moved.clone(), data: changed.clone(), doc: None, expect: None,
     }).unwrap();
     assert!(matches!(next(), Event::Uploaded { .. }));
+    conn.tx.send(Cmd::Review { path: moved.clone(), doc: (7, 10) }).unwrap();
+    assert!(matches!(next(), Event::Conflict { server, .. } if server == changed));
+    conn.tx.send(Cmd::Upload {
+        path: moved.clone(), data: changed.clone(), doc: Some((7, 10)),
+        expect: Some(crate::text::document::content_hash(&body)),
+    }).unwrap();
+    assert!(matches!(next(), Event::Uploaded { doc: Some((7, 10)), .. }));
     conn.tx.send(save(&moved)).unwrap();
     assert!(matches!(next(), Event::Conflict { server, .. } if server == changed));
     conn.tx.send(Cmd::Download(deep)).unwrap();
@@ -699,7 +706,7 @@ fn live_forced_sftp_account_saves_without_hanging() {
 #[test]
 #[ignore]
 fn live_sftp_upload_overwrites_in_place() {
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let base = std::env::temp_dir().join("tror-upload-test");
     let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(&base).unwrap();
@@ -754,6 +761,23 @@ fn live_sftp_upload_overwrites_in_place() {
         .map(|e| e.file_name())
         .collect();
     assert_eq!(left.len(), 1, "{left:?}");
+    let before = std::fs::metadata(&target).unwrap();
+    let link = base.join("linked.php");
+    std::os::unix::fs::symlink("index.php", &link).unwrap();
+    conn.tx.send(Cmd::Upload {
+        path: link.to_string_lossy().into_owned(),
+        data: b"edited via link".to_vec(),
+        doc: Some((11, 2)),
+        expect: Some(crate::text::document::content_hash(b"new content")),
+    }).unwrap();
+    assert!(matches!(next(), Event::Uploaded { .. }));
+    assert!(link.is_symlink());
+    assert_eq!(std::fs::read(&target).unwrap(), b"edited via link");
+    let after = std::fs::metadata(&target).unwrap();
+    assert_eq!(after.ino(), before.ino());
+    assert_eq!(after.mode(), before.mode());
+    assert_eq!((after.uid(), after.gid()), (before.uid(), before.gid()));
+    assert_eq!(std::fs::read_dir(&base).unwrap().count(), 2);
 }
 
 #[cfg(unix)]
@@ -1151,4 +1175,35 @@ fn live_jump_host_reaches_the_target() {
     let mut out = String::new();
     std::io::Read::read_to_string(&mut channel, &mut out).unwrap();
     assert_eq!(out.trim(), "via-jump");
+}
+
+#[test]
+fn reconnect_retries_reads_only() {
+    let path = "/www/index.php".to_owned();
+    assert!(Cmd::Download(path.clone()).retry_after_disconnect());
+    assert!(Cmd::Review { path: path.clone(), doc: (1, 3) }.retry_after_disconnect());
+    assert!(!Cmd::Upload {
+        path: path.clone(), data: vec![1], doc: Some((1, 3)), expect: Some(4),
+    }.retry_after_disconnect());
+    assert!(!Cmd::Delete { path, dir: false }.retry_after_disconnect());
+}
+
+#[test]
+fn reconnect_cancels_pending_editor_saves_and_keeps_reads_in_order() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (events, received) = std::sync::mpsc::channel();
+    let mut pending = std::collections::VecDeque::from([Cmd::List("/".into())]);
+    for i in 1..=2 {
+        tx.send(Cmd::Upload {
+            path: format!("/{i}"), data: vec![1], doc: Some((i, 3)), expect: Some(4),
+        }).unwrap();
+        tx.send(Cmd::Download(format!("/{i}"))).unwrap();
+    }
+    after_reconnect(&mut pending, &rx, &|event| events.send(event).unwrap());
+    assert!(matches!(pending.pop_front(), Some(Cmd::List(_))));
+    for i in 1..=2 {
+        assert!(matches!(received.try_recv(), Ok(Event::Failed { path, .. }) if path == format!("/{i}")));
+        assert!(matches!(pending.pop_front(), Some(Cmd::Download(path)) if path == format!("/{i}")));
+    }
+    assert!(pending.is_empty());
 }

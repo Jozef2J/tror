@@ -40,52 +40,22 @@ impl TrorApp {
     }
 
     pub(super) fn poll_follows(&mut self, now: f64) {
-        let mut ended = Vec::new();
         let mut notes = Vec::new();
-        for (id, job) in &self.follows {
+        self.follows.retain(|id, stream| {
             let Some(doc) = self.docs.iter_mut().find(|d| d.id == *id) else {
-                job.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
-                ended.push(*id);
-                continue;
+                self.decorations.remove(id);
+                return false;
             };
-            while let Ok(event) = job.rx.try_recv() {
-                match event {
-                    crate::remote::SearchEvent::Hit { text, .. } => {
-                        let start = doc.append_tail(&text);
-                        let marks = self.decorations.entry(*id).or_default();
-                        let mut at = start;
-                        for line in text.split_inclusive('\n') {
-                            let size = line.chars().count();
-                            let lower = line.to_lowercase();
-                            let color = if ["fatal error", "parse error", "php error", "uncaught", "[error]", "[crit]", "[emerg]", " error:"].iter().any(|k| lower.contains(k)) {
-                                Some([243, 139, 168])
-                            } else if ["warning", "[warn]", "deprecated"].iter().any(|k| lower.contains(k)) {
-                                Some([249, 226, 175])
-                            } else {
-                                None
-                            };
-                            if color.is_some() {
-                                marks.push(crate::text::editor::Decoration {
-                                    kind: crate::text::editor::DecoKind::Highlight,
-                                    start: at,
-                                    end: at + size.saturating_sub(1),
-                                    color,
-                                    message: String::new(),
-                                });
-                            }
-                            at += size;
-                        }
-                    }
-                    crate::remote::SearchEvent::Failed(e) => {
-                        notes.push(tf!("Слежение за файлом: {e}", "Following the file: {e}"));
-                        ended.push(*id);
-                    }
-                    crate::remote::SearchEvent::Done(_) => ended.push(*id),
-                    crate::remote::SearchEvent::Status(_) => {}
-                }
+            if doc.dirty() || doc.has_path() {
+                self.decorations.remove(id);
+                notes.push(tr!("Слежение остановлено, чтобы сохранить правки во вкладке.").to_owned());
+                return false;
             }
-        }
-        self.follows.retain(|(id, _)| !ended.contains(id));
+            if let Some(e) = stream.poll(&self.ctx, doc, self.decorations.entry(*id).or_default()) {
+                notes.push(tf!("Слежение за файлом: {e}", "Following the file: {e}"));
+            }
+            true
+        });
         for note in notes {
             self.notify(note, now);
         }
@@ -173,12 +143,21 @@ impl TrorApp {
                     let Some((profile, known)) = self.remotes.get(from).and_then(|p| p.selected_profile()) else {
                         continue;
                     };
-                    let wake = ctx.clone();
-                    let job = crate::remote::follow(profile, known, &path, move || wake.request_repaint());
+                    let host = crate::remote::JournalHost::from(profile);
+                    if self.remotes[from].journal_host() != Some(&host) {
+                        continue;
+                    }
+                    if let Some(index) = self.docs.iter().position(|d| self.follows.get(&d.id).is_some_and(|s| s.matches(&host, &path))) {
+                        self.active = index;
+                        if let Some(stream) = self.follows.get_mut(&self.docs[index].id) {
+                            stream.start(profile, known, ctx, true);
+                        }
+                        continue;
+                    }
                     let mut doc = Document::empty(self.next_id, 0);
                     doc.present_as(format!("{} · tail", crate::remote::file_name(&path)), "Plain Text".into());
                     self.next_id += 1;
-                    self.follows.push((doc.id, job));
+                    self.follows.insert(doc.id, files::logs::Stream::new(profile, path, known, ctx));
                     self.docs.push(doc);
                     self.active = self.docs.len() - 1;
                 }
