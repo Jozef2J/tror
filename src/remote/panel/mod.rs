@@ -805,6 +805,7 @@ impl RemotePanel {
         self.connected = false;
         self.queue.clear();
         self.new_files.clear();
+        self.open_at.clear();
         self.transfers.clear();
         self.running = None;
         self.failed.clear();
@@ -826,6 +827,7 @@ impl RemotePanel {
 
     fn connect(&mut self, ctx: &egui::Context) {
         self.stop_sync();
+        self.open_at.clear();
         let Some((profile, known)) = self.selected_profile() else {
             return;
         };
@@ -1557,6 +1559,7 @@ impl RemotePanel {
                         self.push_log(tr!("Удаление пропущено. Повторите сравнение папок.").to_owned(), true);
                     }
                     self.new_files.remove(&path);
+                    self.open_at.remove(&path);
                     self.finished();
                     self.push_log(tf!("Не удалось: {path}: {error}", "Failed: {path}: {error}"), true);
                     if let Some(batch) = &mut self.batch

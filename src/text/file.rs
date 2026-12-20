@@ -162,6 +162,21 @@ impl Document {
         }
     }
 
+    pub fn take_server_version(&mut self, id: u64, data: Vec<u8>) -> Result<Document, String> {
+        let Some((profile, path)) = &self.remote else {
+            return Err(tr!("Этот файл открыт не с сервера").into());
+        };
+        let mut server = Self::open_remote(id, profile, path, data)?;
+        server.set_syntax(self.syntax.clone());
+        server.goto_line(self.cursor_line_col().0);
+        let title = self.title();
+        self.present_as(tf!("{title} (мои правки)", "{title} (my edits)"), self.syntax.clone());
+        self.server_hash = None;
+        self.set_missing(false);
+        self.mark_modified();
+        Ok(server)
+    }
+
     pub fn start_as(&mut self, eol: u8, cp1251: bool) {
         match eol {
             1 => self.eol = Eol::Lf,

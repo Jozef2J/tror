@@ -290,11 +290,14 @@ impl RemotePanel {
             self.folded.insert(path);
         }
         if let Some((path, line)) = open {
-            if let Some(line) = line {
-                self.open_at.insert(path.clone(), line);
-            }
-            let name = remote::file_name(&path).to_owned();
-            self.send(Cmd::Download(path), tf!("Скачивание {name}…", "Downloading {name}…"));
+            self.open_remote_at(path, line);
         }
+    }
+
+    pub fn open_remote_at(&mut self, path: String, line: Option<usize>) {
+        if let Some(line) = line {
+            self.open_at.insert(path.clone(), line);
+        }
+        self.open_remote(path);
     }
 }

@@ -1446,3 +1446,39 @@ fn ui_plugin_source_navigation_rechecks_project_and_path() {
     assert_eq!(doc.cursor_line_col(), (2, 1));
     assert!(!doc.dirty());
 }
+
+#[test]
+#[ignore]
+fn ui_conflict_keeps_my_edits_when_taking_the_server_file() {
+    let _home = sandbox("conflict-take");
+    let mut h = app();
+    let ctx = h.state().ctx.clone();
+    let app = h.state_mut();
+    let id = app.next_id;
+    app.next_id += 1;
+    let mut doc = Document::open_remote(id, "site", "/test.php", b"base".to_vec()).unwrap();
+    doc.set_text("mine");
+    let event = PanelEvent::Conflict {
+        doc: (id, doc.version),
+        profile: "site".into(),
+        path: "/test.php".into(),
+        server: b"theirs".to_vec(),
+    };
+    app.docs.push(doc);
+    app.remote_events(&ctx, 0, vec![event]);
+    h.run_steps(4);
+    h.get_by_label("Сохранить копию…");
+    h.get_by_label("Взять с сервера").click();
+    h.run_steps(4);
+    let app = h.state_mut();
+    let server = &app.docs[app.active];
+    assert_eq!(server.remote, Some(("site".into(), "/test.php".into())));
+    assert_eq!(server.text(), "theirs");
+    assert!(!server.dirty());
+    assert_eq!(server.server_hash, Some(crate::text::document::content_hash(b"theirs")));
+    let mine = app.docs.iter_mut().find(|d| d.id == id).unwrap();
+    assert!(mine.dirty() && mine.is_new() && mine.server_hash.is_none());
+    assert_eq!(mine.text(), "mine");
+    mine.undo();
+    assert_eq!(mine.text(), "base");
+}
