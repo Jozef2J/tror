@@ -1,6 +1,6 @@
 cask "trorpad" do
-  version "0.65.0"
-  sha256 "77f77e4fda88a38865a22e0571dd4c0d77cbcddc68265dc352741a60599d4865"
+  version "0.65.1"
+  sha256 "e2bd7a1961fe3c74c1274ffb862f5797b4e575b87c5d32d1d3da2dc91ac44fe6"
 
   url "https://github.com/Jozef2J/tror/releases/download/v#{version}/TrorPad-macos.zip"
   name "TrorPad"
