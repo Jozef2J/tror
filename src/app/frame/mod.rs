@@ -330,6 +330,7 @@ impl eframe::App for TrorApp {
             .collect();
         self.find_files.note_unsaved(&unsaved);
         self.poll_follows(now);
+        self.poll_navigation(&ctx);
         let found = self.find_files.poll().or(self.find_out.take());
         match found {
             Some(crate::remote::findfiles::Out::Open(path, line)) => {

@@ -424,15 +424,22 @@ impl Drop for Tunnel {
 
 pub(super) fn forward(
     session: &ssh2::Session,
-    mut stream: TcpStream,
+    stream: TcpStream,
     host: &str,
     port: u16,
     stop: &AtomicBool,
 ) -> Result<(), String> {
     session.set_blocking(true);
-    let mut channel = session
-        .channel_direct_tcpip(host, port, None)
-        .map_err(|e| e.to_string())?;
+    let channel = session.channel_direct_tcpip(host, port, None).map_err(|e| e.to_string())?;
+    relay_channel(session,channel,stream,stop)
+}
+
+fn relay_channel(
+    session:&ssh2::Session,
+    mut channel:ssh2::Channel,
+    mut stream:TcpStream,
+    stop:&AtomicBool,
+)->Result<(),String>{
     session.set_blocking(false);
     stream.set_nonblocking(true).map_err(|e| e.to_string())?;
     let limit = 1024 * 1024;
@@ -468,7 +475,7 @@ pub(super) fn forward(
         }
         if down.len() < limit {
             match channel.read(&mut buf) {
-                Ok(0) if channel.eof() => break Ok(()),
+                Ok(0) if channel.eof() && down.is_empty() => break Ok(()),
                 Ok(n) => {
                     down.extend_from_slice(&buf[..n]);
                     active |= n > 0;
@@ -509,6 +516,10 @@ pub fn tunnel(
     let (session, _) = open_session(profile, known, &|_, _| false).map_err(|e| {
         tf!("{e} (для туннеля сначала подключитесь к хосту «{}» в панели хостов и подтвердите его ключ)", "{e} (for a tunnel, first connect to host \"{}\" in the hosts panel and confirm its key)", profile.name)
     })?;
+    let mut session=session;
+    let profile=profile.clone();
+    let known=known.map(str::to_owned);
+    session.set_keepalive(true,KEEPALIVE.as_secs() as u32);
     let listener = std::net::TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
     let local = listener.local_addr().map_err(|e| e.to_string())?.port();
@@ -524,7 +535,19 @@ pub fn tunnel(
         while !flag.load(Ordering::Relaxed) {
             match listener.accept() {
                 Ok((stream, _)) => {
-                    if let Err(e) = forward(&session, stream, &host, port, &flag) {
+                    session.set_blocking(true);
+                    let channel=session.channel_direct_tcpip(&host,port,None).map_err(|e|e.to_string()).or_else(|e|{
+                        if !RECONNECT.load(Ordering::Relaxed)||flag.load(Ordering::Relaxed)||known.is_none(){
+                            return Err(e)
+                        }
+                        let (new,_)=open_session(&profile,known.as_deref(),&|_,_|false)?;
+                        if flag.load(Ordering::Relaxed){return Err(e)}
+                        new.set_keepalive(true,KEEPALIVE.as_secs() as u32);
+                        session=new;
+                        trace::line(format!("[SSH] tunnel restored on 127.0.0.1:{local}"),false);
+                        session.channel_direct_tcpip(&host,port,None).map_err(|e|e.to_string())
+                    });
+                    if let Err(e)=channel.and_then(|c|relay_channel(&session,c,stream,&flag)){
                         trace::line(format!("[SSH] tunnel: {e}"), true);
                     }
                 }

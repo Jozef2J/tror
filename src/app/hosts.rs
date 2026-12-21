@@ -181,6 +181,9 @@ impl TrorApp {
                     }
                 }
                 PanelEvent::Uploaded { doc, path, change } => {
+                    if let Some(host)=self.remotes.get(from).and_then(|r|r.journal_host()) {
+                        self.navigation.changed(host,&path);
+                    }
                     let saved = change.as_ref().map(|change| change.after);
                     let profile = change.as_ref().map(|s| s.host.name.as_str());
                     let target = self.docs.iter().position(|d| {

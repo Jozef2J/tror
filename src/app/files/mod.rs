@@ -1,6 +1,7 @@
 use super::*;
 pub(super) mod history;
 pub(super) mod logs;
+pub(super) mod navigation;
 
 impl TrorApp {
     pub(super) fn recover(&mut self) {

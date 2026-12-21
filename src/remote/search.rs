@@ -1,4 +1,5 @@
 use super::*;
+pub use symbols::*;
 
 pub struct SearchParams {
     pub root: String,
@@ -453,4 +454,241 @@ pub fn follow(profile: &Profile, known: Option<String>, path: &str, resume: bool
         }
     });
     SearchJob { rx, cancel }
+}
+
+mod symbols {
+use super::*;
+use regex::Regex;
+use std::sync::LazyLock;
+
+const MAX_FILES: usize = 2500;
+const MAX_BYTES: u64 = 24 * 1024 * 1024;
+const MAX_SIZE: u64 = 512 * 1024;
+const MAX_ROWS: usize = 80000;
+static DEFINITION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b(?:function\s*\*?|class|interface|trait|enum|def|fn|struct|impl|type|const|let|var)\s+&?\s*([\p{L}_][\w]*)").unwrap());
+static LINK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?i)\b(?:include(?:_once)?|require(?:_once)?|from|import|extends|src|href|use|mod)\b\s*(?:=|\()?\s*(__DIR__\s*\.\s*)?["']([^"'\r\n$?#]+)["']"#).unwrap());
+static NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\p{L}_]\w*").unwrap());
+
+#[derive(Clone,Debug)]
+pub struct SymbolHit {
+    pub path:String,
+    pub line:usize,
+    pub text:String,
+    pub kind:u8,
+}
+struct Source {
+    stamp:(u64,Option<u64>),
+    rows:Vec<(usize,String)>,
+    definitions:Vec<(usize,String)>,
+    links:Vec<(usize,String)>,
+}
+#[derive(Default)]
+pub struct SourceIndex {
+    files:BTreeMap<String,Arc<Source>>,
+    pub partial:bool,
+}
+
+fn under(path:&str,root:&str)->bool{
+    path.starts_with('/') && path.strip_prefix(root.trim_end_matches('/')).is_some_and(|s|s.starts_with('/'))
+}
+fn resolve(path:&str,value:&str,relative:bool)->Option<String>{
+    if value.contains([':', '\\']) || value.chars().any(char::is_control) {return None}
+    let mut parts=Vec::new();
+    let full=if !relative && value.starts_with('/') {value.to_owned()}else{join(&parent(path),value.trim_start_matches('/'))};
+    for s in full.split('/'){
+        match s {""|"."=>{}, ".."=>{parts.pop()?;},_=>parts.push(s)}
+    }
+    Some(format!("/{}",parts.join("/")))
+}
+
+pub fn symbol_at(path:&str,line:&str,col:usize)->Option<String>{
+    let at=line.char_indices().nth(col).map_or(line.len(),|p|p.0);
+    for cap in LINK.captures_iter(line){
+        let target=cap.get(2)?;
+        if (target.start()..target.end()).contains(&at) {
+            return resolve(path,target.as_str(),cap.get(1).is_some())
+        }
+    }
+    let word=NAME.find_iter(line).find(|m|(m.start()..m.end()).contains(&at))?;
+    Some(word.as_str().to_owned())
+}
+fn matches_name(line:&str,q:&str)->bool{
+    line.match_indices(q).any(|(start,_)|{
+        let word=|c:char|c.is_alphanumeric()||c=='_';
+        !line[..start].chars().next_back().is_some_and(word)&&!line[start+q.len()..].chars().next().is_some_and(word)
+    })
+}
+impl SourceIndex{
+    pub fn count(&self)->usize{self.files.len()}
+    pub fn invalidate(&mut self,path:&str){self.files.remove(path);}
+    fn target(&self,q:&str)->Option<String>{
+        ["",".js",".ts",".jsx",".tsx",".php","/index.js","/index.ts"]
+            .into_iter().map(|suffix|format!("{q}{suffix}")).find(|p|self.files.contains_key(p))
+    }
+    pub fn lookup(&self,q:&str,source:&str,filter:u8)->Vec<SymbolHit>{
+        let mut out=Vec::new();
+        if q.starts_with('/') && filter!=3 {
+            if let Some(path)=self.target(q){
+                out.push(SymbolHit{path,line:1,text:q.into(),kind:3});
+            }
+            return out;
+        }
+        if q.is_empty() && filter!=3{return out}
+        for (path,file) in &self.files{
+            if filter==3{
+                for (row,value) in &file.links{
+                    let Some((line,text))=file.rows.get(*row) else{continue};
+                    if path==source{
+                        if let Some(target)=self.target(value){
+                            out.push(SymbolHit{path:target,line:1,text:text.clone(),kind:3});
+                        }
+                    }else if (value==source||source.starts_with(value))&&self.target(value).as_deref()==Some(source){
+                        out.push(SymbolHit{path:path.clone(),line:*line,text:text.clone(),kind:3});
+                    }
+                    if out.len()>=1000{return out}
+                }
+            }else if filter!=2{
+                for (row,name) in &file.definitions{
+                    if name==q && let Some((line,text))=file.rows.get(*row){
+                        out.push(SymbolHit{path:path.clone(),line:*line,text:text.clone(),kind:1});
+                        if out.len()>=1000{return out}
+                    }
+                }
+            }
+        }
+        if filter==0||filter==2{
+            for (path,file) in &self.files{
+                for (i,(line,text)) in file.rows.iter().enumerate(){
+                    if text.contains(q)&&matches_name(text,q) && !file.definitions.iter().skip(file.definitions.partition_point(|(row,_)|*row<i)).take_while(|(row,_)|*row==i).any(|(_,name)|name==q){
+                        out.push(SymbolHit{path:path.clone(),line:*line,text:text.clone(),kind:2});
+                        if out.len()>=1000{return out}
+                    }
+                }
+            }
+        }
+        out
+    }
+    pub fn suggestions(&self,q:&str,filter:u8)->Vec<SymbolHit>{
+        let mut out=Vec::new();
+        if q.is_empty()||q.starts_with('/')||filter>1{return out}
+        let needle=q.to_lowercase();
+        for (path,file) in &self.files{
+            for (row,name) in &file.definitions{
+                if name.to_lowercase().contains(&needle) && let Some((line,text))=file.rows.get(*row){
+                    out.push(SymbolHit{path:path.clone(),line:*line,text:text.clone(),kind:1});
+                    if out.len()>=1000{return out}
+                }
+            }
+            if filter==0&&path.rsplit('/').next().is_some_and(|s|s.to_lowercase().contains(&needle)){
+                out.push(SymbolHit{path:path.clone(),line:1,text:path.clone(),kind:3});
+                if out.len()>=1000{return out}
+            }
+        }
+        out
+    }
+}
+
+fn allowed(name:&str)->bool{
+    !name.starts_with('.') && !name.contains(['/', '\\']) && !name.chars().any(char::is_control) && name.len()<=255
+}
+fn source_file(name:&str)->bool{
+    name.rsplit_once('.').is_some_and(|(_,ext)|matches!(ext.to_ascii_lowercase().as_str(),
+    "php"|"phtml"|"inc"|"twig"|"html"|"htm"|"js"|"mjs"|"jsx"|"ts"|"tsx"|"vue"|"css"|"scss"|"py"|"rs"|"go"|"java"|"c"|"h"|"cpp"|"hpp"|"rb"|"cs"))
+}
+fn parse_source(path:&str,bytes:Vec<u8>,stamp:(u64,Option<u64>))->Option<Source>{
+    let text=String::from_utf8(bytes).ok()?;
+    if text.contains('\0'){return None}
+    let rows:Vec<_>=text.lines().enumerate().filter_map(|(n,s)|{
+        let s=s.trim();
+        (!s.is_empty()&&s.len()<=1024&&!s.starts_with("//")&&!s.starts_with("/*")&&!s.starts_with('#')).then(||(n+1,s.to_owned()))
+    }).collect();
+    let mut definitions=Vec::new();
+    let mut links=Vec::new();
+    for (row,(_,text)) in rows.iter().enumerate(){
+        for cap in DEFINITION.captures_iter(text){
+            definitions.push((row,cap[1].to_owned()));
+        }
+        for cap in LINK.captures_iter(text){
+            if let Some(value)=resolve(path,&cap[2],cap.get(1).is_some()){
+                links.push((row,value));
+            }
+        }
+    }
+    Some(Source{stamp,rows,definitions,links})
+}
+fn scan(backend:&mut Backend,root:&str,mut old:SourceIndex,stop:&AtomicBool)->Result<SourceIndex,String>{
+    let mut result=SourceIndex::default();
+    let mut dirs=vec![root.to_owned()];
+    let mut seen=0;
+    let mut bytes=0;
+    let mut rows=0;
+    'walk: while let Some(dir)=dirs.pop(){
+        if stop.load(Ordering::Relaxed){break}
+        let list=match backend.list(&dir){
+            Ok(v)=>v,
+            Err(e) if dir==root=>return Err(e),
+            Err(_)=>{result.partial=true;continue}
+        };
+        for e in list {
+            if stop.load(Ordering::Relaxed){break 'walk}
+            seen+=1;
+            if seen>20000||result.files.len()>=MAX_FILES||rows>=MAX_ROWS{result.partial=true;break 'walk}
+            if e.link || !allowed(&e.name){continue}
+            let path=join(&dir,&e.name);
+            if !under(&path,root)||path.len()>2048{continue}
+            if e.is_dir{
+                if !matches!(e.name.as_str(),"node_modules"|"vendor"|"cache"|"target"|"dist"|"build"|"uploads") && path.matches('/').count() <= root.matches('/').count()+12 {dirs.push(path)}
+                continue
+            }
+            if !source_file(&e.name){continue}
+            if e.size>MAX_SIZE{result.partial=true;continue}
+            bytes+=e.size;
+            if bytes>MAX_BYTES{result.partial=true;break 'walk}
+            let stamp=(e.size,e.mtime);
+            let entry=if let Some(f)=old.files.remove(&path).filter(|v|e.mtime.is_some()&&v.stamp==stamp){f}
+            else {
+                let Ok(data)=backend.download_limited(&path,&|_,_|{},MAX_SIZE as usize) else{result.partial=true;continue};
+                if data.len() as u64!=e.size{result.partial=true;continue}
+                let Some(f)=parse_source(&path,data,stamp) else {result.partial=true;continue};
+                Arc::new(f)
+            };
+            rows+=entry.rows.len();
+            if rows>MAX_ROWS{result.partial=true;break 'walk}
+            result.files.insert(path,entry);
+        }
+    }
+    Ok(result)
+}
+
+pub struct SourceJob{
+    pub rx:Receiver<Result<SourceIndex,String>>,
+    stop:Arc<AtomicBool>,
+}
+impl Drop for SourceJob{
+    fn drop(&mut self){self.stop.store(true,Ordering::Relaxed)}
+}
+pub fn index_sources(profile:&Profile,known:Option<String>,root:String,old:&SourceIndex,wake:impl Fn()+Send+'static)->SourceJob{
+    let profile=profile.clone();
+    let old=SourceIndex{files:old.files.clone(),partial:false};
+    let stop=Arc::new(AtomicBool::new(false));
+    let flag=stop.clone();
+    let (tx,rx)=channel();
+    std::thread::spawn(move||{
+        let run=||{
+            if !root.starts_with('/')||root.split('/').any(|s|s=="..")||root.chars().any(char::is_control){return Err(tr!("Проверьте папку на сервере").to_owned())}
+            let mut backend=match profile.protocol{
+                Protocol::Sftp=>{
+                    let (session,_)=open_session(&profile,known.as_deref(),&|_,_|false)?;
+                    Backend::sftp(session,None)?
+                }
+                _=>connect_ftp(&profile)?.0,
+            };
+            scan(&mut backend,&root,old,&flag)
+        };
+        let _=tx.send(run());
+        wake();
+    });
+    SourceJob{rx,stop}
+}
+
 }

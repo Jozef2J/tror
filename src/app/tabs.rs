@@ -192,6 +192,7 @@ impl TrorApp {
                 &mut self.docs[index],
                 &mut self.search,
                 editor::View {
+                    remote_symbol:files::navigation::remote_symbol,
                     syn: &self.syntaxes,
                     pal,
                     focus,
@@ -208,6 +209,9 @@ impl TrorApp {
                         .unwrap_or(&[]),
                 },
             );
+            if let Some(word)=ui.ctx().data_mut(|d|d.remove_temp::<String>(egui::Id::unique(("tror_symbol",id)))) {
+                actions.push(Action::Navigate(word,true));
+            }
             if let Some((line, at)) = picked {
                 self.gutter_pick(id, line, at);
             }
@@ -221,6 +225,7 @@ impl TrorApp {
             &mut self.docs[index],
             &mut search,
             editor::View {
+                    remote_symbol:files::navigation::remote_symbol,
                 syn: &self.syntaxes,
                 pal,
                 focus: false,
@@ -237,6 +242,10 @@ impl TrorApp {
                     .unwrap_or(&[]),
             },
         );
+        if let Some(word)=ui.ctx().data_mut(|d|d.remove_temp::<String>(egui::Id::unique(("tror_symbol",id)))) {
+            actions.push(Action::Activate(index));
+            actions.push(Action::Navigate(word,true));
+        }
         if ui.memory(|m| m.has_focus(editor::editor_id(id))) {
             actions.push(Action::Activate(index));
         }
@@ -643,8 +652,9 @@ impl TabViewer for TrorApp {
                     copy_select: app.settings.copy_select,
                     confirm_paste: app.settings.confirm_paste,
                 };
-                side.show(ui, |ui| app.console.ui(ui, &pal, dark, font_size, &prefs));
-                app.settings.remember_console(app.console.recent());
+                let location=side.show(ui, |ui| app.console.ui(ui, &pal, dark, font_size, &prefs)).inner;
+                app.settings.remember_console(&app.console);
+                if let Some((host,path,line))=location{actions.push(Action::SourceLine(host,path,line));}
             }
             Pane::FileHistory => {
                 side.show(ui, |ui| app.history.ui(ui, &pal, &mut app.docs, &app.remotes, app.active, actions));
@@ -660,6 +670,9 @@ impl TabViewer for TrorApp {
             Pane::Log => app.log_pane(ui, &pal),
             Pane::ServerSearch => {
                 side.show(ui, |ui| app.remotes[0].search_ui(ui, &pal));
+            }
+            Pane::Navigation => {
+                side.show(ui, |ui| app.navigation.ui(ui,&pal,actions));
             }
             Pane::FindFiles => {}
             Pane::Settings => {

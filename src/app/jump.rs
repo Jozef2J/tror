@@ -23,6 +23,7 @@ enum Item {
     File(PathBuf),
     Remote(usize, String),
     Command(usize),
+    Symbols(String),
     Line(usize),
 }
 
@@ -111,6 +112,16 @@ impl TrorApp {
                     });
                 }
             }
+        } else if let Some(word) = query.strip_prefix('@') {
+            rows.push(Row {
+                item: Item::Symbols(word.trim().to_owned()),
+                name: tr!("Навигация по коду").into(),
+                hits: Vec::new(),
+                detail: word.trim().into(),
+                key: String::new(),
+                remote: true,
+                score: 1,
+            });
         } else if let Some(line) = query.strip_prefix(':') {
             if let Ok(line) = line.trim().parse::<usize>() {
                 rows.push(Row {
@@ -272,7 +283,7 @@ impl TrorApp {
                             TextEdit::singleline(&mut self.jump.query)
                                 .desired_width(f32::INFINITY)
                                 .margin(Margin::symmetric(10, 7))
-                                .hint_text(tr!("Имя файла · > команда · : строка")),
+                                .hint_text(tr!("Имя файла · @ символ · > команда · : строка")),
                         );
                         if std::mem::take(&mut self.jump.focus) {
                             field.request_focus();
@@ -395,6 +406,7 @@ impl TrorApp {
                         doc.goto_line(line);
                     }
                 }
+                Item::Symbols(query) => actions.push(Action::Navigate(query, false)),
                 Item::Command(index) => {
                     let id = crate::system::keys::COMMANDS[index].0;
                     actions.push(self.command(id));
@@ -430,7 +442,7 @@ impl TrorApp {
             true
         });
         let query = jump.query.trim();
-        if query.starts_with(['>', ':']) || query.chars().count() < 2 || query == jump.asked {
+        if query.starts_with(['>', ':', '@']) || query.chars().count() < 2 || query == jump.asked {
             return;
         }
         let wait = 0.35 - (ctx.input(|i| i.time) - jump.typed_at);

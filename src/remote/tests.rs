@@ -1207,3 +1207,62 @@ fn reconnect_cancels_pending_editor_saves_and_keeps_reads_in_order() {
     }
     assert!(pending.is_empty());
 }
+
+#[test]
+fn symbol_click_resolves_unicode_and_relative_links(){
+    let path="/srv/shop/views/card.php";
+    assert_eq!(symbol_at(path,"цена = formatPrice(1)",9).as_deref(),Some("formatPrice"));
+    assert_eq!(symbol_at(path,"require_once __DIR__ . '/../src/Price.php';",30).as_deref(),Some("/srv/shop/src/Price.php"));
+    assert_eq!(symbol_at(path,"import {foo} from './foo'",22).as_deref(),Some("/srv/shop/views/foo"));
+    assert!(symbol_at(path,"include '../../../../secret.php';",25).is_none());
+    assert!(symbol_at(path,"   ",0).is_none());
+}
+#[test]
+#[ignore]
+fn live_code_index(){
+    for (protocol,port) in [(Protocol::Ftp,2121),(Protocol::Ftps,2122),(Protocol::Sftp,2222)]{
+        let profile=Profile{name:"test".into(),host:"127.0.0.1".into(),port,user:"jozef".into(),password:"secret".into(),protocol,insecure_tls:protocol==Protocol::Ftps,..Default::default()};
+        let known=if protocol==Protocol::Sftp{open_session(&profile,None,&|_,_|true).unwrap().1}else{None};
+        let refresh=|index:&SourceIndex|{
+            let job=index_sources(&profile,known.clone(),"/srv/shop".into(),index,||{});
+            job.rx.recv_timeout(Duration::from_secs(10)).unwrap().unwrap()
+        };
+        let mut idx=refresh(&SourceIndex::default());
+        assert_eq!(idx.count(),2,"{protocol:?}");
+        assert!(!idx.partial);
+        let src="/srv/shop/views/card.php";
+        let def="/srv/shop/src/Price.php";
+        let hits=idx.lookup("formatPrice",src,0);
+        assert_eq!(hits.len(),2);
+        assert_eq!((hits[0].path.as_str(),hits[0].line),(def,3));
+        assert_eq!(idx.lookup("formatPrice",src,2)[0].path,src);
+        assert_eq!(idx.lookup("",src,3)[0].path,def);
+        assert_eq!(idx.lookup("",def,3)[0].path,src);
+        assert!(idx.lookup("Price",src,1).is_empty());
+        assert_eq!(idx.suggestions("price",1)[0].line,3);
+        assert_eq!(idx.suggestions("card.php",0)[0].path,src);
+        assert!(idx.lookup("/etc/passwd",src,0).is_empty());
+        idx.invalidate(def);
+        assert_eq!(idx.count(),1);
+        let idx=refresh(&idx);
+        assert_eq!(idx.count(),2);
+    }
+}
+#[test]
+#[ignore]
+fn live_reopen_tunnel(){
+    let profile=Profile{name:"shop".into(),host:"127.0.0.1".into(),port:2222,user:"jozef".into(),password:"secret".into(),..Default::default()};
+    let (_,known)=open_session(&profile,None,&|_,_|true).unwrap();
+    let first=tunnel(&profile,known.as_deref(),"127.0.0.1",2234).unwrap();
+    let other=tunnel(&profile,known.as_deref(),"127.0.0.1",2234).unwrap();
+    assert_ne!(first.port,other.port);
+    for port in [first.port,other.port,first.port]{
+        let mut stream=TcpStream::connect(("127.0.0.1",port)).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(4))).unwrap();
+        stream.write_all(b"hello").unwrap();
+        let mut reply=[0;5];
+        stream.read_exact(&mut reply).unwrap();
+        assert_eq!(&reply,b"hello");
+        std::thread::sleep(Duration::from_millis(220));
+    }
+}
