@@ -389,6 +389,7 @@ pub enum Event {
         total: u64,
     },
     Scanned { dialog: Box<sync::Dialog>, verified: bool },
+    WalkFailed { root: String, error: String },
     Walked {
         root: String,
         files: Vec<(String, u64)>,
@@ -498,11 +499,12 @@ fn execute(
     profile: &Profile,
     cmd: &Cmd,
     progress: &dyn Fn(u64, u64),
+    alive: &dyn Fn(),
 ) -> Result<(Event, String), String> {
     Ok(match cmd {
         Cmd::TrustHost(_) => (Event::Log(String::new(), false), String::new()),
         Cmd::List(path) => {
-            let entries = backend.list(path)?;
+            let entries = backend.list_entries(path, false, alive)?;
             let summary = format!("{} entries", entries.len());
             (
                 Event::Listing {
@@ -607,7 +609,7 @@ fn execute(
             )
         }
         Cmd::Sync { dialog, verify } => {
-            let snapshot = dialog.scan(*verify, profile.tune.hide_dotfiles, |dir| backend.list_entries(dir, true))?;
+            let snapshot = dialog.scan(*verify, profile.tune.hide_dotfiles, |dir| backend.list_entries(dir, true, alive))?;
             let summary = format!("{} local, {} remote", snapshot.local.len(), snapshot.remote.len());
             (Event::Scanned { dialog: Box::new(snapshot), verified: *verify }, summary)
         }
@@ -619,7 +621,7 @@ fn execute(
         }
         Cmd::Walk(root) => {
             let mut files = Vec::new();
-            backend.walk(root, &mut files)?;
+            backend.walk(root, &mut files, alive)?;
             let summary = format!("{} files", files.len());
             (
                 Event::Walked {
@@ -979,7 +981,7 @@ fn serve(
         }
         let started = std::time::Instant::now();
         let mut result = if alive {
-            watch.guard(|| execute(&mut backend, &profile, &cmd, &progress))
+            watch.guard(|| execute(&mut backend, &profile, &cmd, &progress, &|| watch.alive()))
         } else {
             Err("connection closed".into())
         };
@@ -1018,7 +1020,11 @@ fn serve(
                         if sftp && !quiet {
                             trace::client(describe(&cmd));
                         }
-                        result = watch.guard(|| execute(&mut backend, &profile, &cmd, &progress));
+                        result = watch.guard(|| execute(&mut backend, &profile, &cmd, &progress, &|| watch.alive()));
+                        if watch.fired() || result.as_ref().is_err_and(|e| timed_out(e)) {
+                            backend.abandon();
+                            alive = false;
+                        }
                     } else {
                         log(format!("{tag} reconnected, write not repeated"), true);
                         result = Err(tr!("Связь прервалась. Проверьте результат на сервере перед повтором операции.").to_owned());
@@ -1059,6 +1065,7 @@ fn serve(
                             error: e,
                         })
                     }
+                    Cmd::Walk(root) => send(Event::WalkFailed { root: root.clone(), error: e }),
                     _ => send(Event::Error(e)),
                 }
             }
