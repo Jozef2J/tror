@@ -112,6 +112,9 @@ impl TrorApp {
                 let now = ctx.input(|i| i.time);
                 self.compare_server(now);
             }
+            Action::Navigate(query,direct) => self.navigate(ctx,query,direct),
+            Action::Travel(forward) => self.travel(forward),
+            Action::SourceLine(host,path,line) => self.open_location(host,path,line),
             Action::Jump(prefix) => {
                 let root = self.project.root().map(std::path::Path::to_path_buf);
                 self.jump.show(prefix, root);

@@ -171,6 +171,7 @@ pub struct View<'a> {
     pub edit: Edit,
     pub macros: &'a mut Macro,
     pub complete: &'a mut Completion,
+    pub remote_symbol: fn(&Document,usize)->Option<String>,
     pub decos: &'a [Decoration],
 }
 
@@ -319,6 +320,7 @@ pub fn show(ui: &mut Ui, doc: &mut Document, search: &mut SearchState, view: Vie
         macros,
         complete,
         decos,
+        remote_symbol,
     } = view;
     let font = FontId::new(font_size, code_family());
     let (char_w, font_h) = ui.fonts_mut(|f| (f.glyph_width(&font, '0'), f.row_height(&font)));
@@ -508,6 +510,9 @@ pub fn show(ui: &mut Ui, doc: &mut Document, search: &mut SearchState, view: Vie
             if let Err(e) = crate::text::preview::open_url(&url) {
                 crate::system::trace::popup(tf!("Не удалось открыть ссылку: {e}", "Could not open the link: {e}"), false);
             }
+        } else if !modifiers.alt && let Some(word) = remote_symbol(doc, pos) {
+            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(("tror_symbol", doc.id)), word));
+            state.adding = None;
         } else {
             doc.add_cursor(pos);
             state.adding = Some(pos);
@@ -599,6 +604,10 @@ pub fn show(ui: &mut Ui, doc: &mut Document, search: &mut SearchState, view: Vie
         response
             .clone()
             .on_hover_text_at_pointer(tr!("Ctrl+щелчок — открыть ссылку в браузере"));
+    } else if modifiers.command && !modifiers.alt && response.hovered()
+        && let Some(p)=pointer && remote_symbol(doc,char_at(ui,doc,p)).is_some(){
+        ctx.set_cursor_icon(CursorIcon::PointingHand);
+        response.clone().on_hover_text_at_pointer(tr!("Перейти к определению · Ctrl+Alt+щелчок — добавить курсор"));
     }
     ui.data_mut(|d| d.insert_temp(id, state));
     if response.secondary_clicked()

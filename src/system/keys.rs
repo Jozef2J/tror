@@ -106,7 +106,7 @@ pub fn keys_section(ui: &mut Ui, pal: &Palette, keys: KeysEdit, note: &mut Optio
         });
 }
 
-pub const COMMANDS: [(&str, &str, &str, bool); 50] = [
+pub const COMMANDS: [(&str, &str, &str, bool); 53] = [
     ("new", "Новый файл", "Ctrl+N", true),
     ("open", "Открыть файл", "Ctrl+O", true),
     ("open_folder", "Открыть папку", "Ctrl+Shift+O", true),
@@ -114,6 +114,9 @@ pub const COMMANDS: [(&str, &str, &str, bool); 50] = [
     ("save_as", "Сохранить как", "Ctrl+Shift+S", true),
     ("save_all", "Сохранить все", "", true),
     ("print", "Печать", "Ctrl+Alt+Shift+P", true),
+    ("symbols", "Навигация по коду", "Ctrl+Shift+J", true),
+    ("nav_back", "Назад по переходам", "Alt+Left", true),
+    ("nav_forward", "Вперёд по переходам", "Alt+Right", true),
     ("quick_open", "Быстрое открытие файла", "Ctrl+P", false),
     ("palette", "Палитра команд", "F1", false),
     ("close_tab", "Закрыть вкладку", "Ctrl+W", true),

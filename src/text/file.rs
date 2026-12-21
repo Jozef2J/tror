@@ -34,6 +34,13 @@ impl Document {
         state.finish()
     }
 
+    pub fn restore_location(&mut self, pos: usize, x: f64, y: f64) {
+        self.move_to(pos.min(self.len()), false);
+        self.scroll_x = x;
+        self.scroll_y = y;
+        self.stop_reveal();
+    }
+
     pub fn closed_tab(&self) -> ClosedTab {
         ClosedTab {
             path: self.path.clone(),

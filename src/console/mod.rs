@@ -4,6 +4,9 @@ pub mod mosh;
 pub mod local;
 pub mod make;
 mod echo;
+mod commands;
+pub use commands::CommandBook;
+use commands::Prompt;
 mod view;
 
 use std::path::PathBuf;
@@ -76,6 +79,9 @@ pub struct ConsolePanel {
     pub store: Store,
     store_seen: u64,
     sessions: Vec<Session>,
+    book: CommandBook,
+    prompt: Option<Prompt>,
+
     active: usize,
     split: Split,
     next_id: u64,
@@ -158,12 +164,13 @@ impl ConsolePanel {
         }
     }
 
-    pub fn new(recent: Vec<String>) -> Self {
+    pub fn new(recent: Vec<String>,book:CommandBook) -> Self {
         let path = eframe::storage_dir("Tror").map(|dir| dir.join("connections.json"));
         Self {
             store: Store::load(path),
             store_seen: Store::generation(),
             sessions: Vec::new(),
+            book, prompt:None,
             active: 0,
             split: Split::Single,
             next_id: 1,
@@ -179,6 +186,10 @@ impl ConsolePanel {
             find_keep: false,
             find_miss: false,
         }
+    }
+
+    pub fn remember_book(&self,book:&mut CommandBook) {
+        if book!=&self.book{book.clone_from(&self.book)}
     }
 
     pub fn recent(&self) -> &[String] {
@@ -197,7 +208,7 @@ impl ConsolePanel {
     }
 
     pub fn modal_open(&self) -> bool {
-        self.sessions.iter().any(|s| s.host_key.is_some())
+        self.prompt.is_some() || self.sessions.iter().any(|s| s.host_key.is_some())
     }
 
     pub fn fonts(&self) -> Vec<PathBuf> {
@@ -223,14 +234,11 @@ impl ConsolePanel {
         let same = |s: &Session| {
             s.connected
                 && s.profile.protocol == profile.protocol
-                && match (&s.profile.origin, &profile.origin) {
-                    (Some(a), Some(b)) => a == b,
-                    _ => {
-                        s.profile.host.trim() == profile.host.trim()
-                            && s.profile.port == profile.port
-                            && s.profile.user.trim() == profile.user.trim()
-                    }
-                }
+                && s.profile.origin == profile.origin
+                && s.profile.host.trim() == profile.host.trim()
+                && s.profile.port == profile.port
+                && s.profile.user.trim() == profile.user.trim()
+                && s.profile.jump == profile.jump
         };
         let at = self.sessions.get(self.active).filter(|s| same(s)).map(|_| self.active);
         match at.or_else(|| self.sessions.iter().position(same)) {
@@ -289,7 +297,7 @@ impl ConsolePanel {
                 &session.profile.ssh(),
                 known,
                 size,
-                session.profile.startup.clone(),
+                std::mem::take(&mut session.profile.startup),
                 wake,
             ),
             TermProtocol::Telnet => crate::console::telnet::open(&session.profile, size, wake),
@@ -322,6 +330,7 @@ impl ConsolePanel {
         }
         let mut notes = Vec::new();
         let mut trusted = Vec::new();
+        let focus_id=self.sessions.get(self.active).map(|s|s.id);
         for session in &mut self.sessions {
             let mut events = Vec::new();
             if let Some(shell) = &session.shell {
@@ -337,7 +346,7 @@ impl ConsolePanel {
                     } => session.host_key = Some((fingerprint, changed)),
                     ShellEvent::Connected { fingerprint } => {
                         session.connected = true;
-                        session.screen.ask_focus();
+                        if focus_id==Some(session.id) {session.screen.ask_focus();}
                         session.status.clear();
                         if let Some(fingerprint) = fingerprint {
                             trusted.push((session.profile.address(), fingerprint));
@@ -430,7 +439,8 @@ impl ConsolePanel {
         }
     }
 
-    pub fn ui(&mut self, ui: &mut Ui, pal: &Palette, dark: bool, font_size: f32, prefs: &Prefs) {
+    pub fn ui(&mut self, ui: &mut Ui, pal: &Palette, dark: bool, font_size: f32, prefs: &Prefs) -> Option<(remote::JournalHost,String,usize)> {
+        let mut location=None;
         let ctx = ui.ctx().clone();
         let names: Vec<(String, String)> = self
             .store
@@ -451,7 +461,8 @@ impl ConsolePanel {
         let mut look: Option<(String, f32)> = None;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            let reserve = if self.tabs_overflow { 186.0 } else { 144.0 };
+            let wide=ui.available_width()>=420.;
+            let reserve = if self.tabs_overflow { 186.0 } else { 144.0 } + if wide{120.}else{0.};
             let strip_w = (ui.available_width() - reserve).max(40.0);
             let mut strip = ScrollArea::horizontal()
                 .id_salt("tror_console_tabs")
@@ -467,7 +478,8 @@ impl ConsolePanel {
                         ui.spacing_mut().item_spacing.x = 3.0;
                         for (index, session) in self.sessions.iter().enumerate() {
                             let active = index == self.active;
-                            let title = session.title();
+                            let env=self.environment(&session.profile);
+                            let title = if env.is_empty(){session.title()}else{format!("{env} · {}",session.title())};
                             let font = FontId::proportional(12.5);
                             let text_w = ui.fonts_mut(|f| {
                                 f.layout_no_wrap(title.clone(), font.clone(), pal.text)
@@ -484,7 +496,9 @@ impl ConsolePanel {
                                 Color32::TRANSPARENT
                             };
                             ui.painter().rect_filled(rect, 6.0, fill);
-                            let dot = if session.connected {
+                            let dot = if session.connected && env=="PROD" {crate::widgets::DANGER}
+                            else if session.connected && env=="TEST" {pal.warn}
+                            else if session.connected {
                                 crate::widgets::ok_color(ui)
                             } else if session.shell.is_some() {
                                 pal.warn
@@ -590,6 +604,8 @@ impl ConsolePanel {
                     .show(|ui| {
                         ui.set_min_width(220.0);
                         let has = !self.sessions.is_empty();
+                        if !wide {self.command_tools(ui,pal,false);}
+                        self.label_menu(ui);
                         if ui.add_enabled(has, Button::new(tr!("Переподключить"))).clicked()
                         {
                             reconnect = Some(self.active);
@@ -646,6 +662,7 @@ impl ConsolePanel {
                             ui.close();
                         }
                     });
+                if wide {self.command_tools(ui,pal,true);}
                 let layout = split_icon(ui, pal, self.split, tr!("Расположение сеансов"));
                 egui::Popup::menu(&layout)
                     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
@@ -704,6 +721,7 @@ impl ConsolePanel {
         }
         if let Some(index) = reconnect.filter(|&i| i < self.sessions.len()) {
             let mut session = self.sessions.remove(index);
+            self.prompt=None;
             self.connect(&mut session, &ctx);
             self.sessions.insert(index, session);
         }
@@ -713,7 +731,7 @@ impl ConsolePanel {
             ui.allocate_rect(rect, Sense::hover());
             self.empty(ui, rect, pal, &ctx);
             self.focused = false;
-            return;
+            return None;
         }
         rect.max.y -= 20.0;
         ui.allocate_rect(rect, Sense::hover());
@@ -735,6 +753,7 @@ impl ConsolePanel {
             let Some(&pane) = rects.get(slot) else {
                 break;
             };
+            let env=self.environment(&self.sessions[*index].profile);
             let session = &mut self.sessions[*index];
             let theme = if session.profile.theme.is_empty() { &prefs.theme } else { &session.profile.theme };
             let colors = crate::theme::colors(theme, pal, dark);
@@ -753,16 +772,15 @@ impl ConsolePanel {
                 let label =
                     Rect::from_min_max(pane.min, egui::pos2(pane.right(), pane.top() + top));
                 ui.painter().rect_filled(label, 0.0, colors.bg);
-                ui.painter().text(
+                if ui.interact(label,egui::Id::unique(("tror_session_header",session.id)),Sense::click()).clicked(){
+                    clicked=Some(*index);session.screen.ask_focus();
+                }
+                let color=match env.as_str(){"PROD"=>crate::widgets::DANGER,"DEV"=>crate::widgets::ok_color(ui),"TEST"=>pal.warn,_=>colors.fg};
+                ui.painter().with_clip_rect(label).text(
                     label.left_center() + egui::vec2(8.0, 0.0),
                     egui::Align2::LEFT_CENTER,
-                    session.title(),
-                    FontId::proportional(11.5),
-                    if *index == self.active {
-                        colors.fg
-                    } else {
-                        colors.fg.gamma_multiply(0.55)
-                    },
+                    format!("{}  {}  {}",env,session.title(),if *index==self.active{tr!("Ввод здесь")}else{""}),
+                    FontId::proportional(11.5),color,
                 );
             }
             let (cols, rows) = session.screen.grid(&font, ui, body);
@@ -787,8 +805,22 @@ impl ConsolePanel {
                 active: show_labels && *index == self.active,
                 copy_select: prefs.copy_select,
                 confirm_paste: prefs.confirm_paste,
+                links: session.profile.protocol==TermProtocol::Ssh,
+                blocked: self.prompt.is_some() || !session.connected,
             };
-            let typed = session.screen.show(ui, body, id, &look);
+            let terminal::Output {typed,paste,source} = session.screen.show(ui, body, id, &look);
+            if let Some(text)=paste && session.connected {
+                self.prompt=Some(Prompt::new(session.id,Some(text)));
+            }
+            if let Some((path,line))=source {
+                let mut host=session.profile.ssh();
+                if let Some(origin)=&session.profile.origin{host.name=origin.clone()}
+                if session.profile.origin.is_none(){
+                    let mut matching=self.store.iter::<Profile>().filter(|p|p.protocol==remote::Protocol::Sftp&&p.host.eq_ignore_ascii_case(&host.host)&&p.user==host.user&&p.port==host.port&&p.tune.jump==host.tune.jump);
+                    if let Some(p)=matching.next() && matching.next().is_none(){host.name=p.name.clone()}
+                }
+                location=Some((remote::JournalHost::from(&host),path,line));
+            }
             if !session.connected && session.shell.is_none() {
                 if Self::lost_banner(ui, pal, body, &session.status, session.id) {
                     reconnect_index = Some(*index);
@@ -809,7 +841,7 @@ impl ConsolePanel {
                 );
             }
             for bytes in typed {
-                session.send(bytes);
+                if self.prompt.is_none(){session.send(bytes);}
             }
             if session.screen.focused {
                 focused = true;
@@ -819,17 +851,20 @@ impl ConsolePanel {
             }
         }
         if let Some(index) = clicked {
+            if self.active!=index {self.prompt=None;}
             self.active = index;
         }
         self.focused = focused;
         if let Some(index) = reconnect_index {
             let mut session = self.sessions.remove(index);
+            self.prompt=None;
             self.connect(&mut session, &ctx);
             self.sessions.insert(index, session);
         }
         let line = Rect::from_min_max(egui::pos2(rect.left() + 6.0, rect.bottom() + 2.0), egui::pos2(rect.right() - 6.0, rect.bottom() + 20.0));
         let mut strip = ui.new_child(egui::UiBuilder::new().max_rect(line).layout(egui::Layout::left_to_right(egui::Align::Center)));
         self.status_line(&mut strip, pal);
+        location
     }
 
     fn restyle(&mut self, theme: String, size: f32) {
@@ -866,7 +901,8 @@ impl ConsolePanel {
     }
 
     pub fn dialogs(&mut self, ctx: &egui::Context, pal: &Palette) {
-        self.host_key_dialog(ctx, pal);
+        if self.sessions.iter().any(|s|s.host_key.is_some()){self.prompt=None; self.host_key_dialog(ctx,pal);}
+        else {self.prompt_dialog(ctx,pal)}
     }
 
     fn sync_looks(&mut self) {

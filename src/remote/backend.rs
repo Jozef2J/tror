@@ -458,6 +458,10 @@ impl Backend {
     }
 
     pub(super) fn download(&mut self, path: &str, progress: &dyn Fn(u64, u64)) -> Result<Vec<u8>, String> {
+        self.download_limited(path,progress,usize::MAX)
+    }
+
+    pub(super) fn download_limited(&mut self,path:&str,progress:&dyn Fn(u64,u64),limit:usize)->Result<Vec<u8>,String>{
         let mut data = Vec::new();
         let mut buf = vec![0u8; CHUNK];
         match self {
@@ -469,6 +473,7 @@ impl Backend {
                     if n == 0 {
                         break;
                     }
+                    if data.len().saturating_add(n)>limit { return Err(tr!("Файл слишком большой").into()); }
                     data.extend_from_slice(&buf[..n]);
                     progress(data.len() as u64, total);
                 }
@@ -483,6 +488,7 @@ impl Backend {
                         if n == 0 {
                             break;
                         }
+                        if data.len().saturating_add(n)>limit { return Err(suppaftp::FtpError::ConnectionError(std::io::Error::other(tr!("Файл слишком большой")))); }
                         data.extend_from_slice(&buf[..n]);
                         progress(data.len() as u64, total);
                     }

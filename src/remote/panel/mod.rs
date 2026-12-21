@@ -410,6 +410,10 @@ impl RemotePanel {
         Some((name, files))
     }
 
+    pub fn source_session(&self) -> Option<std::sync::Weak<std::sync::atomic::AtomicBool>> {
+        self.conn.as_ref().filter(|_| self.connected).map(|conn| std::sync::Arc::downgrade(&conn.hangup))
+    }
+
     pub fn journal_host(&self) -> Option<&remote::JournalHost> {
         self.conn.as_ref().filter(|_| self.connected).map(|conn| &conn.journal_host)
     }
@@ -1684,6 +1688,10 @@ impl RemotePanel {
             return;
         }
         let mut term = remote::TermProfile::from_host(profile);
+        if !dir.starts_with('/')||dir.chars().any(char::is_control){
+            self.notes.push(PanelEvent::Toast(tr!("Проверьте папку на сервере").into()));
+            return
+        }
         term.startup = format!("cd {}", remote::quote(dir));
         self.notes.push(PanelEvent::Console(Box::new(term)));
     }

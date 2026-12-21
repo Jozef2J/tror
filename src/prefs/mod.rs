@@ -131,6 +131,7 @@ pub struct Startup {
     pub projects: [Option<PathBuf>; 2],
     pub hosts: usize,
     pub console_recent: Vec<String>,
+    pub console_book: crate::console::CommandBook,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -157,6 +158,7 @@ pub struct Settings {
     pub dictionaries: BTreeMap<String, String>,
     pub hosts: usize,
     pub console_recent: Vec<String>,
+    pub console_book: crate::console::CommandBook,
     pub tab_colors: BTreeMap<String, u8>,
     pub edit: Edit,
     pub restore: bool,
@@ -226,6 +228,7 @@ impl Default for Settings {
             dictionaries: BTreeMap::new(),
             hosts: 1,
             console_recent: Vec::new(),
+            console_book:Default::default(),
             tab_colors: BTreeMap::new(),
             edit: Edit::default(),
             restore: true,
@@ -306,6 +309,7 @@ impl Settings {
             panel_sizes: self.panel_sizes.clone(),
             projects: [self.project.clone(), self.project2.clone()],
             console_recent: self.console_recent.clone(),
+            console_book:self.console_book.clone(),
             hosts: self.hosts.max(
                 self.detached
                     .iter()
@@ -336,7 +340,9 @@ impl Settings {
         changed
     }
 
-    pub fn remember_console(&mut self, recent: &[String]) {
+    pub fn remember_console(&mut self,console:&crate::console::ConsolePanel) {
+        console.remember_book(&mut self.console_book);
+        let recent=console.recent();
         if self.console_recent != recent {
             self.console_recent = recent.to_vec();
         }

@@ -236,6 +236,12 @@ impl TrorApp {
                     actions.push(Action::FindPrev);
                 }
                 ui.separator();
+                if item(ui,tr!("Навигация по коду"),&key("symbols"),has_doc) {
+                    actions.push(Action::Navigate(String::new(),false));
+                }
+                for (forward,id,label) in [(false,"nav_back",tr!("Назад по переходам")),(true,"nav_forward",tr!("Вперёд по переходам"))] {
+                    if item(ui,label,&key(id),has_doc){actions.push(Action::Travel(forward));}
+                }
                 if item(ui, tr!("Перейти к строке…"), &key("goto"), has_doc) {
                     actions.push(Action::GotoLine);
                 }

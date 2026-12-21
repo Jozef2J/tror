@@ -7,6 +7,20 @@ use crate::theme::Colors;
 
 pub static SCROLLBACK: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(5000);
 
+fn source_at(text:&str,col:usize)->Option<(String,usize,usize,usize)>{
+    static SOURCE:std::sync::LazyLock<regex::Regex>=std::sync::LazyLock::new(||
+        regex::Regex::new(r#"(?i)(?:^|[\s"'(])(/[\p{L}\p{N}_.@+/-]+\.[a-z0-9]{1,12})(?: on line |:|\()([1-9][0-9]*)\b"#).unwrap());
+    for c in SOURCE.captures_iter(text){
+        let path=c.get(1)?;
+        let start=text[..path.start()].chars().count();
+        let end=text[..c.get(2)?.end()].chars().count();
+        if (start..end).contains(&col)&&path.as_str()[1..].split('/').all(|p|!matches!(p,""|"."|"..")){
+            return Some((path.as_str().to_owned(),c[2].parse().ok()?,start,end))
+        }
+    }
+    None
+}
+
 fn nz(value: u16) -> std::num::NonZeroU16 {
     std::num::NonZeroU16::new(value.max(1)).unwrap_or(std::num::NonZeroU16::MIN)
 }
@@ -233,6 +247,14 @@ pub struct Look<'a> {
     pub active: bool,
     pub copy_select: bool,
     pub confirm_paste: bool,
+    pub links:bool,
+    pub blocked:bool,
+}
+
+pub struct Output{
+    pub typed:Vec<Vec<u8>>,
+    pub paste:Option<String>,
+    pub source:Option<(String,usize)>,
 }
 
 pub struct Screen {
@@ -278,6 +300,8 @@ impl Screen {
 
     pub fn reset(&mut self) {
         self.parser = new_parser(self.size.0, self.size.1);
+        self.held=None;
+        self.tail.clear();
         self.select = None;
     }
 
@@ -459,7 +483,8 @@ impl Screen {
         (cols, rows)
     }
 
-    pub fn show(&mut self, ui: &mut Ui, rect: Rect, id: egui::Id, look: &Look) -> Vec<Vec<u8>> {
+    pub fn show(&mut self, ui: &mut Ui, rect: Rect, id: egui::Id, look: &Look) -> Output {
+        let mut source=None;
         let mut out = Vec::new();
         let font = &look.font;
         let c = look.colors;
@@ -539,7 +564,7 @@ impl Screen {
         {
             ui.ctx().copy_text(text);
         }
-        if response.secondary_clicked() {
+        if response.secondary_clicked() && !look.blocked {
             if let Some(text) = self.selected_text() {
                 ui.ctx().copy_text(text);
                 self.select = None;
@@ -550,7 +575,7 @@ impl Screen {
             }
         }
         self.focused = ui.memory(|m| m.has_focus(id));
-        if self.focused {
+        if self.focused && !look.blocked {
             ui.memory_mut(|m| {
                 m.set_focus_lock_filter(
                     id,
@@ -578,38 +603,6 @@ impl Screen {
         if self.echo.waiting() {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
         }
-        if let Some(text) = self.held.clone() {
-            let lines = text.lines().count();
-            let mut answer = None;
-            egui::Area::new(id.with("tror_paste_ask"))
-                .order(egui::Order::Foreground)
-                .fixed_pos(rect.center() - egui::vec2(160.0, 40.0))
-                .show(ui.ctx(), |ui| {
-                    egui::Frame::popup(ui.style()).show(ui, |ui| {
-                        ui.set_width(320.0);
-                        ui.label(tf!("Вставить {lines} строк в консоль?", "Paste {lines} lines into the console?"));
-                        ui.label(
-                            egui::RichText::new(text.lines().next().unwrap_or_default())
-                                .monospace()
-                                .small(),
-                        );
-                        ui.horizontal(|ui| {
-                            if ui.button(tr!("Вставить")).clicked() {
-                                answer = Some(true);
-                            }
-                            if ui.button(tr!("Отмена")).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                                answer = Some(false);
-                            }
-                        });
-                    });
-                });
-            if let Some(yes) = answer {
-                self.held = None;
-                if yes {
-                    out.push(self.paste_bytes(&text));
-                }
-            }
-        }
         if response.hovered() {
             let delta = ui.input(|i| i.smooth_scroll_delta.y);
             self.wheel += delta;
@@ -619,6 +612,17 @@ impl Screen {
                 let screen = self.parser.screen_mut();
                 let target = (screen.scrollback() as isize + lines).max(0) as usize;
                 screen.set_scrollback(target);
+            }
+        }
+        if look.links && response.hovered() && let Some(pos)=response.hover_pos() {
+            let (row,col)=cell_at(pos);
+            let row=(row+back) as u16;
+            let text=self.parser.screen().contents_between(row,0,row,cols);
+            if let Some((path,line,from,to))=source_at(&text,col as usize){
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                let start=area.left_bottom()+egui::vec2(char_w*from as f32,(row+1) as f32*row_h-area.height());
+                ui.painter_at(rect).line_segment([start,start+egui::vec2(char_w*(to-from) as f32,0.)],Stroke::new(1.,c.fg));
+                if response.clicked(){source=Some((path,line));}
             }
         }
         let selection = self.selection();
@@ -771,7 +775,14 @@ impl Screen {
                 egui::StrokeKind::Inside,
             );
         }
-        out
+        Output{typed:out,paste:self.held.take(),source}
+    }
+
+    pub(super) fn safe_insert(&self,raw:&str)->Option<Vec<u8>>{
+        let text=raw.trim_end_matches(['\n','\r']);
+        if text.is_empty()||text.len()>65536||text.chars().any(|c|c.is_control()&&!matches!(c,'\r'|'\n')||matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')) {return None}
+        if text.contains(['\r','\n'])&&!self.parser.screen().bracketed_paste(){return None}
+        Some(self.paste_bytes(text))
     }
 
     fn paste_bytes(&self, text: &str) -> Vec<u8> {
@@ -791,9 +802,13 @@ impl Screen {
             let bytes = match event {
                 Event::Text(text) => Some(text.into_bytes()),
                 Event::Ime(egui::ImeEvent::Commit(text)) => Some(text.into_bytes()),
-                Event::Paste(text) if confirm && text.trim_end().contains('\n') => {
-                    self.held = Some(text);
+                Event::Paste(text) if text.len()>65536 => {
+                    crate::system::trace::popup(tr!("Вставляйте не более 64 КиБ за раз"),false);
                     None
+                }
+                Event::Paste(text) if (confirm && text.contains(['\r','\n'])) || text.contains('\x1b') => {
+                    self.held=Some(text);
+                    break
                 }
                 Event::Paste(text) => Some(self.paste_bytes(&text)),
                 Event::Copy if self.has_selection() => {
@@ -1113,5 +1128,30 @@ mod tests {
                 at.elapsed().as_secs_f64() * 1e3
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod navigation_tests {
+    use super::*;
+    #[test]
+    fn paste_does_not_submit_or_escape_brackets(){
+        let mut screen=Screen::new();
+        assert_eq!(screen.safe_insert("pwd\r\n").unwrap(),b"pwd");
+        assert!(screen.safe_insert("pwd\nls").is_none());
+        screen.process(b"\x1b[?2004h");
+        assert_eq!(screen.safe_insert("pwd\r\nls\n").unwrap(),b"\x1b[200~pwd\rls\x1b[201~");
+        assert!(screen.safe_insert("pwd\x1b[201~\nls").is_none());
+        assert!(screen.safe_insert("\t").is_none());
+        assert!(screen.safe_insert("\r\n").is_none());
+    }
+    #[test]
+    fn source_click_respects_column_and_unicode(){
+        let text="ошибка /srv/цена.php:21 /srv/b.ts:13";
+        assert!(source_at(text,1).is_none());
+        assert_eq!(source_at(text,11).unwrap().1,21);
+        assert_eq!(source_at(text,29).unwrap().0,"/srv/b.ts");
+        assert!(source_at("/srv/../a.php:1",4).is_none());
+        assert!(source_at("/srv/a.php:0",4).is_none());
     }
 }

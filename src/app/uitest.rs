@@ -2,7 +2,7 @@ use super::*;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 
-fn sandbox(name: &str) -> PathBuf {
+pub(super) fn sandbox(name: &str) -> PathBuf {
     let home = std::env::temp_dir().join(format!("tror-ui-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);
     std::fs::create_dir_all(&home).unwrap();
@@ -19,7 +19,7 @@ fn stored(state: &TrorApp) -> Option<PathBuf> {
     state.remotes[0].store.path().map(Path::to_path_buf)
 }
 
-fn app<'a>() -> Harness<'a, TrorApp> {
+pub(super) fn app<'a>() -> Harness<'a, TrorApp> {
     let mut harness = Harness::builder()
         .with_size(egui::vec2(1280.0, 800.0))
         .build_eframe(|cc| TrorApp::new(cc));
@@ -47,7 +47,7 @@ fn labels(harness: &Harness<'_, TrorApp>) -> Vec<String> {
         .collect()
 }
 
-fn wait(
+pub(super) fn wait(
     harness: &mut Harness<'_, TrorApp>,
     what: &str,
     done: impl Fn(&Harness<'_, TrorApp>) -> bool,
@@ -1481,4 +1481,16 @@ fn ui_conflict_keeps_my_edits_when_taking_the_server_file() {
     assert_eq!(mine.text(), "mine");
     mine.undo();
     assert_eq!(mine.text(), "base");
+}
+
+#[test]
+#[ignore]
+fn ui_navigation_opens_without_a_server(){
+    sandbox("navigation");
+    let mut h=app();
+    let ctx=h.state().ctx.clone();
+    h.state_mut().run(Action::Navigate(String::new(),false),&ctx);
+    h.run_steps(5);
+    h.get_by_label("Навигация");
+    assert!(dock::has(&h.state().dock,Pane::Navigation));
 }
