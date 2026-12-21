@@ -809,54 +809,44 @@ impl RemotePanel {
                 {
                     self.footer_open = !open;
                 }
-                if speed > 1.0 {
-                    ui.label(
-                        RichText::new(tf!("{}/с", "{}/s", size_label(speed as usize)))
-                            .small()
-                            .color(pal.faint),
-                    );
-                }
+                let stat = |ui: &mut Ui, value: String, color| {
+                    let width = (ui.available_width() - 64.0).max(0.0);
+                    if width >= 44.0 {
+                        ui.add_sized(
+                            [width.min(88.0), 18.0],
+                            egui::Label::new(RichText::new(value).small().color(color)).truncate(),
+                        );
+                    }
+                };
                 let queued = waiting + self.pending.saturating_sub(1);
                 if self.busy.is_some() && queued > 0 {
-                    ui.label(
-                        RichText::new(tf!("ещё {queued}", "{queued} more"))
-                            .small()
-                            .color(pal.faint),
-                    );
+                    stat(ui, tf!("ещё {queued}", "{queued} more"), pal.faint);
                 }
                 if !self.failed.is_empty() && self.busy.is_some() {
-                    ui.label(
-                        RichText::new(tf!("ошибок: {}", "failed: {}", self.failed.len()))
-                            .small()
-                            .color(pal.warn),
-                    );
+                    stat(ui, tf!("ошибок: {}", "failed: {}", self.failed.len()), pal.warn);
                 }
-                ui.add(
-                    egui::Label::new(RichText::new(text).small().color(
-                        if self.busy.is_none() && waiting == 0 {
-                            pal.warn
-                        } else {
-                            pal.subtext
-                        },
-                    ))
-                    .truncate(),
-                );
+                if speed > 1.0 {
+                    stat(ui, tf!("{}/с", "{}/s", size_label(speed as usize)), pal.faint);
+                }
+                let color = if self.busy.is_none() && waiting == 0 { pal.warn } else { pal.subtext };
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.add(egui::Label::new(RichText::new(text).small().color(color)).truncate());
+                });
             });
         });
         if row.response.interact(Sense::click()).clicked() {
             self.footer_open = !open;
         }
-        if let Some((done, total)) = self.progress
-            && total > 0
-            && self.busy.is_some()
-        {
+        if self.busy.is_some() {
             ui.add_space(4.0);
             let (rect, _) =
                 ui.allocate_exact_size(egui::vec2(ui.available_width(), 3.0), Sense::hover());
-            ui.painter().rect_filled(rect, 1.5, pal.surface);
-            let mut filled = rect;
-            filled.set_width(rect.width() * (done as f32 / total as f32).min(1.0));
-            ui.painter().rect_filled(filled, 1.5, pal.accent);
+            if let Some((done, total)) = self.progress && total > 0 {
+                ui.painter().rect_filled(rect, 1.5, pal.surface);
+                let mut filled = rect;
+                filled.set_width(rect.width() * (done as f32 / total as f32).min(1.0));
+                ui.painter().rect_filled(filled, 1.5, pal.accent);
+            }
         }
         if open || (self.busy.is_none() && !self.failed.is_empty()) {
             self.transfers_ui(ui, pal);
@@ -922,6 +912,32 @@ fn parse_quick(text: &str) -> Option<Profile> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ui_transfer_footer_holds_its_position() {
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable;
+        let pal = crate::theme::palette(true, 0, &Default::default());
+        for width in [240.0, 378.0, 560.0] {
+            let mut panel = RemotePanel::new(9);
+            let name = "project";
+            panel.busy = Some(tf!("Скачивание папки {name}…", "Downloading folder {name}…"));
+            let mut h = Harness::builder().with_size(egui::vec2(width, 120.0))
+                .build_ui_state(|ui, panel: &mut RemotePanel| panel.footer(ui, &pal), panel);
+            let mut first = None;
+            for n in [4063, 4015, 4000, 3999, 1111, 999, 9, 0] {
+                let state = h.state_mut();
+                state.pending = n + 1;
+                state.progress = (n % 2 == 0).then_some((30, 100));
+                state.rate = (Some((std::time::Instant::now(), 0)), 125_000.0);
+                h.run_steps(3);
+                let label = h.get_by_label_contains(tf!("Скачивание папки {name}", "Downloading folder {name}").as_str()).rect();
+                let position = (label.min, h.state().footer_h);
+                assert_eq!(*first.get_or_insert(position), position, "width={width}, n={n}");
+                assert!(label.right() <= width);
+            }
+        }
+    }
 
     #[test]
     fn quick_address_is_split_into_a_profile() {

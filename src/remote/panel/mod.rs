@@ -141,6 +141,7 @@ struct Batch {
     cleanup_failed: bool,
     failed: HashSet<String>,
     walking: usize,
+    folder_errors: usize,
     cancelled: bool,
     lost: bool,
     finished: Option<std::time::Duration>,
@@ -173,6 +174,7 @@ impl Batch {
             cleanup_failed: false,
             failed: HashSet::new(),
             walking: 0,
+            folder_errors: 0,
             cancelled: false,
             lost: false,
             finished: None,
@@ -489,7 +491,11 @@ impl RemotePanel {
         if let Some(paths) = self.drag_out_ready()
             && let Some(promise) = self.promise.take()
         {
-            promise.fulfil(paths);
+            if self.batch.as_ref().is_some_and(|b| b.drag && (b.folder_errors > 0 || !b.failed.is_empty() || b.lost || b.cancelled)) {
+                promise.fail();
+            } else {
+                promise.fulfil(paths);
+            }
             self.out_drag = None;
         }
     }
@@ -1537,22 +1543,23 @@ impl RemotePanel {
                         self.list(self.cwd.clone());
                     }
                 }
+                Event::WalkFailed { root, error } => {
+                    self.finished();
+                    let Some(walk) = self.walks.remove(&root) else {
+                        continue;
+                    };
+                    let message = tf!("Не удалось прочитать папку {root}: {error}", "Could not read folder {root}: {error}");
+                    self.push_log(message.clone(), true);
+                    if matches!(walk, Walk::Download(_)) && let Some(batch) = &mut self.batch {
+                        batch.walking = batch.walking.saturating_sub(1);
+                        batch.folder_errors += 1;
+                    } else {
+                        out.push(PanelEvent::Toast(message));
+                    }
+                }
                 Event::Error(e) => {
                     self.finished();
                     self.loading.clear();
-                    if let Some(batch) = &mut self.batch
-                        && batch.walking > 0
-                        && let Some(root) = self
-                            .walks
-                            .iter()
-                            .find(|(_, w)| matches!(w, Walk::Download(_)))
-                            .map(|(r, _)| r.clone())
-                    {
-                        self.walks.remove(&root);
-                        batch.walking -= 1;
-                        self.push_log(tf!("Не удалось прочитать папку {root}: {e}", "Could not read folder {root}: {e}"), true);
-                        continue;
-                    }
                     out.push(PanelEvent::Toast(tf!("Ошибка сервера: {e}", "Server error: {e}")));
                 }
                 Event::Failed { path, error } => {

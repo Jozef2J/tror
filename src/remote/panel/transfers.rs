@@ -86,13 +86,14 @@ impl RemotePanel {
         if !lost && (!batch.idle() || batch.cleaning.is_some()) {
             return None;
         }
-        if batch.cleanup.is_some() && !lost && !batch.cancelled && batch.failed.is_empty()
+        let complete = !lost && !batch.cancelled && batch.folder_errors == 0 && batch.failed.is_empty();
+        if batch.cleanup.is_some() && complete
             && (self.paused || self.running.is_some() || !self.transfers.is_empty() || self.lanes.iter().any(|lane| lane.busy()))
         {
             return None;
         }
         if let Some(dialog) = batch.cleanup.take() {
-            if !lost && !batch.cancelled && batch.failed.is_empty() && batch.done == batch.files
+            if complete && batch.done == batch.files
                 && let Some(conn) = &self.conn
             {
                 let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -108,7 +109,7 @@ impl RemotePanel {
         batch.lost = lost;
         let spent = batch.start.elapsed();
         batch.finished = Some(spent);
-        let failed = batch.failed.len() + usize::from(batch.cleanup_failed);
+        let failed = batch.failed.len() + batch.folder_errors + usize::from(batch.cleanup_failed);
         let summary = tf!("{} из {}, {} за {}", "{} of {}, {} in {}",
             batch.done,
             batch.files,
@@ -120,6 +121,8 @@ impl RemotePanel {
             (tf!("{what}: прервано, соединение закрыто ({summary})", "{what}: interrupted, connection closed ({summary})"), true)
         } else if batch.cancelled {
             (tf!("{what}: отменено ({summary})", "{what}: cancelled ({summary})"), false)
+        } else if batch.folder_errors > 0 && batch.files == 0 {
+            (tf!("{what}: не удалось прочитать папки ({failed})", "{what}: could not read folders ({failed})"), true)
         } else if failed > 0 {
             (tf!("{what}: завершено с ошибками ({failed}), {summary}", "{what}: finished with errors ({failed}), {summary}"), true)
         } else {
@@ -187,7 +190,7 @@ impl RemotePanel {
         } else {
             0.0
         };
-        let failed = batch.failed.len() + usize::from(batch.cleanup_failed);
+        let failed = batch.failed.len() + batch.folder_errors + usize::from(batch.cleanup_failed);
         let outcome = if batch.lost {
             tr!("Прервано: соединение закрыто")
         } else if batch.cancelled {
@@ -354,6 +357,82 @@ impl RemotePanel {
 mod tests {
     use super::*;
     use std::sync::{Arc, atomic::{AtomicBool, Ordering}, mpsc::channel};
+
+    #[test]
+    fn failed_walk_only_finishes_the_matching_folder() {
+        let mut panel = RemotePanel::new(9);
+        let (tx, _commands) = channel();
+        let (events, rx) = channel();
+        let profile = Profile::new("test".into());
+        panel.conn = Some(remote::Connection {
+            profile: profile.name.clone(),
+            journal_host: remote::JournalHost::from(&profile),
+            tx, rx, hangup: Default::default(),
+        });
+        panel.connected = true;
+        let dir = tempfile::tempdir().unwrap();
+        panel.download_into(vec![("/a".into(), true), ("/b".into(), true)], dir.path());
+        events.send(Event::Error("unrelated".into())).unwrap();
+        panel.poll();
+        assert_eq!(panel.walks.len(), 2);
+        events.send(Event::WalkFailed { root: "/b".into(), error: "timeout".into() }).unwrap();
+        panel.poll();
+        panel.batch_tick();
+        assert!(panel.walks.contains_key("/a") && !panel.walks.contains_key("/b"));
+        assert!(panel.batch.as_ref().unwrap().finished.is_none());
+        events.send(Event::Walked { root: "/a".into(), files: Vec::new() }).unwrap();
+        panel.poll();
+        let batch = panel.batch.as_mut().unwrap();
+        batch.open = false;
+        assert_eq!(batch.folder_errors, 1);
+        assert_eq!(batch.walking, 0);
+        let summary = panel.batch_tick().unwrap();
+        assert!(summary.contains("(1)") && !summary.contains("0 из 0") && !summary.contains("0 of 0"), "{summary}");
+    }
+
+    #[test]
+    #[ignore]
+    fn live_recursive_folder_download() {
+        let mut panel = RemotePanel::new(9);
+        panel.store = Store::default();
+        panel.store.profiles.push(Profile {
+            protocol: Protocol::Ftp,
+            host: "127.0.0.1".into(),
+            port: 2121,
+            user: "jozef".into(),
+            password: "secret".into(),
+            ..Profile::new("ftp".into())
+        });
+        panel.selected = 0;
+        panel.connect(&egui::Context::default());
+        let start = std::time::Instant::now();
+        let poll = |panel: &mut RemotePanel| {
+            assert!(start.elapsed().as_secs() < 100);
+            panel.poll();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        while !panel.connected || panel.pending > 0 {
+            poll(&mut panel);
+        }
+        let dir = tempfile::tempdir().unwrap();
+        panel.download_into(vec![("/www".into(), true)], dir.path());
+        while panel.batch.as_ref().unwrap().finished.is_none() {
+            poll(&mut panel);
+            panel.batch_tick();
+        }
+        let batch = panel.batch.as_ref().unwrap();
+        assert_eq!(batch.folder_errors, 0);
+        assert!(!batch.lost && batch.failed.is_empty() && batch.done > 0);
+        assert_eq!(batch.done, batch.files);
+        assert!(dir.path().join("www/index.php").is_file());
+        eprintln!("{} files, {} bytes in {:?}", batch.done, batch.bytes, start.elapsed());
+        panel.download_into(vec![("/missing-directory".into(), true)], dir.path());
+        while panel.batch.as_ref().unwrap().finished.is_none() {
+            poll(&mut panel);
+            panel.batch_tick();
+        }
+        assert_eq!(panel.batch.as_ref().unwrap().folder_errors, 1);
+    }
 
     #[test]
     fn mirror_waits_for_confirmed_download_and_dispatches_cleanup_once() {

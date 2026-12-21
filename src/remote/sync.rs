@@ -339,7 +339,7 @@ impl Dialog {
             dialog.scan(verify, profile.tune.hide_dotfiles, |dir| {
                 active()?;
                 progress(0, 1);
-                backend.list_entries(dir, true)
+                backend.list_entries(dir, true, &|| progress(0, 1))
             })
         };
         active()?;

@@ -319,10 +319,10 @@ impl Backend {
     }
 
     pub(super) fn list(&mut self, path: &str) -> Result<Vec<Entry>, String> {
-        self.list_entries(path, false)
+        self.list_entries(path, false, &|| {})
     }
 
-    pub(super) fn list_entries(&mut self, path: &str, strict: bool) -> Result<Vec<Entry>, String> {
+    pub(super) fn list_entries(&mut self, path: &str, strict: bool, alive: &dyn Fn()) -> Result<Vec<Entry>, String> {
         let mut incomplete = false;
         let mut entries = match self {
             Backend::Sftp { sftp, .. } => sftp
@@ -385,6 +385,7 @@ impl Backend {
                         }
                         Err(e) => return Err(e.to_string()),
                     }
+                    alive();
                     LISTING.set(opts);
                 }
                 let shift = if files.is_some() { 0 } else { opts.shift };
@@ -422,6 +423,9 @@ impl Backend {
                 let entries = files.into_iter().map(|f| {
                     let link = f.is_symlink() || links.contains(f.name());
                     let link_dir = link && !f.is_directory() && ftp.cwd(join(path, f.name())).is_ok();
+                    if link_dir {
+                        alive();
+                    }
                     moved |= link_dir;
                     Entry {
                         name: f.name().to_owned(),
@@ -448,6 +452,7 @@ impl Backend {
                 entries
             }
         };
+        alive();
         let opts = LISTING.get();
         if strict && incomplete {
             return Err(tf!("Неполный список файлов: {path}", "Incomplete directory listing: {path}"));
@@ -561,14 +566,15 @@ impl Backend {
         &mut self,
         root: &str,
         files: &mut Vec<(String, u64)>,
+        alive: &dyn Fn(),
     ) -> Result<(), String> {
-        for entry in self.list(root)? {
+        for entry in self.list_entries(root, false, alive)? {
             let path = join(root, &entry.name);
             if entry.is_dir && entry.link {
                 continue;
             }
             if entry.is_dir {
-                self.walk(&path, files)?;
+                self.walk(&path, files, alive)?;
             } else {
                 files.push((path, entry.size));
             }
