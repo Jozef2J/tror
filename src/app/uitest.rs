@@ -117,8 +117,7 @@ fn ui_database_search_finds_rows() {
                 ..Default::default()
             }])
             .unwrap();
-        let floats = state.settings.floats.clone();
-        dock::show(&mut state.dock, Pane::Db, &floats);
+        state.settings.show(&mut state.dock, Pane::Db);
     }
     harness.run_steps(3);
     harness.get_by_label("Подключить «shop»").click();
@@ -167,13 +166,13 @@ fn ui_database_profiles_add_and_save() {
     let mut harness = app();
     {
         let state = harness.state_mut();
-        let floats = state.settings.floats.clone();
-        dock::show(&mut state.dock, Pane::Db, &floats);
+        state.settings.show(&mut state.dock, Pane::Db);
     }
     harness.run_steps(3);
     let databases = |h: &Harness<'_, TrorApp>| crate::remote::Store::load(stored(h.state())).count::<crate::db::DbProfile>();
     let before = databases(&harness);
-    harness.get_by_label("Создать профиль").click();
+    harness.get_all_by_label("Создать профиль")
+        .min_by(|a, b| a.rect().left().total_cmp(&b.rect().left())).unwrap().click();
     harness.run_steps(3);
     harness.get_by_label(&format!("Базы данных · {}", before + 1));
     harness.get_by_label("Рабочая база (PROD)").click();
@@ -201,8 +200,7 @@ fn ui_database_profiles_sort_filter_and_edit() {
             crate::db::DbProfile { name: "zeta".into(), host: "db-zeta.example".into(), ..Default::default() },
             crate::db::DbProfile { name: "Alpha".into(), host: "db-alpha.example".into(), ..Default::default() },
         ]).unwrap();
-        let floats = state.settings.floats.clone();
-        dock::show(&mut state.dock, Pane::Db, &floats);
+        state.settings.show(&mut state.dock, Pane::Db);
     }
     harness.run_steps(3);
     assert!(harness.get_by_label("Alpha").rect().top() < harness.get_by_label("zeta").rect().top());
@@ -214,7 +212,8 @@ fn ui_database_profiles_sort_filter_and_edit() {
     harness.get_by_label("Сохранить");
     harness.get_by_label("Отмена").click();
     harness.run_steps(3);
-    harness.get_by_role(egui::accesskit::Role::TextInput).click();
+    harness.get_all_by_role(egui::accesskit::Role::TextInput)
+        .min_by(|a, b| a.rect().left().total_cmp(&b.rect().left())).unwrap().click();
     harness.run_steps(1);
     harness.event(egui::Event::Text("DB-ZETA".into()));
     harness.run_steps(2);
@@ -229,8 +228,7 @@ fn ui_remote_hosts_explains_empty_state() {
     let mut harness = app();
     {
         let state = harness.state_mut();
-        let floats = state.settings.floats.clone();
-        dock::show(&mut state.dock, Pane::Hosts, &floats);
+        state.settings.show(&mut state.dock, Pane::Hosts);
     }
     harness.run_steps(3);
     harness.get_by_label("Создать профиль");
@@ -249,16 +247,17 @@ fn ui_settings_open_and_switch_page() {
     let mut harness = app();
     {
         let state = harness.state_mut();
-        let floats = state.settings.floats.clone();
-        dock::show(&mut state.dock, Pane::Settings, &floats);
+        state.settings.show(&mut state.dock, Pane::Settings);
     }
     harness.run_steps(3);
     harness.get_by_label("Обновления и язык").click();
     harness.run_steps(2);
     harness.get_by_label_contains("Установлена версия");
-    harness.get_by_role(egui::accesskit::Role::TextInput).click();
+    harness.get_all_by_role(egui::accesskit::Role::TextInput)
+        .min_by(|a, b| a.rect().left().total_cmp(&b.rect().left())).unwrap().click();
     harness.run_steps(2);
-    harness.get_by_role(egui::accesskit::Role::TextInput).type_text("пробел");
+    harness.get_all_by_role(egui::accesskit::Role::TextInput)
+        .min_by(|a, b| a.rect().left().total_cmp(&b.rect().left())).unwrap().type_text("пробел");
     harness.run_steps(4);
     harness.get_by_label_contains("Редактор · ");
     harness.get_by_label_contains("Показывать пробелы и табуляции");
@@ -448,8 +447,7 @@ fn ui_import_filezilla_sites() {
     let mut harness = app();
     {
         let state = harness.state_mut();
-        let floats = state.settings.floats.clone();
-        dock::show(&mut state.dock, Pane::Hosts, &floats);
+        state.settings.show(&mut state.dock, Pane::Hosts);
     }
     harness.run_steps(3);
     harness.get_by_label("Создать профиль").click();
@@ -566,8 +564,7 @@ fn ui_database_structure_renames_column() {
                 ..Default::default()
             }])
             .unwrap();
-        let floats = state.settings.floats.clone();
-        dock::show(&mut state.dock, Pane::Db, &floats);
+        state.settings.show(&mut state.dock, Pane::Db);
     }
     harness.run_steps(3);
     harness.get_by_label("Подключить «shop»").click();
@@ -759,11 +756,14 @@ fn ui_plugin_catalog_filters_incompatible_entries() {
     assert!(h.query_by_label("Later").is_none());
     h.get_by_label("Demo");
     let search = egui::accesskit::Role::TextInput;
-    h.get_by_role(search).hover();
+    h.get_all_by_role(search)
+        .min_by(|a, b| a.rect().left().total_cmp(&b.rect().left())).unwrap().hover();
     h.run_steps(3);
-    h.get_by_role(search).click();
+    h.get_all_by_role(search)
+        .min_by(|a, b| a.rect().left().total_cmp(&b.rect().left())).unwrap().click();
     h.run_steps(3);
-    h.get_by_role(search).type_text("missing");
+    h.get_all_by_role(search)
+        .min_by(|a, b| a.rect().left().total_cmp(&b.rect().left())).unwrap().type_text("missing");
     h.run_steps(4);
     h.get_by_label("Ничего не найдено");
 }
@@ -1041,8 +1041,7 @@ fn ui_database_view_only_browses_without_editing() {
         read_only: true,
         ..Default::default()
     }]).unwrap();
-    let floats = state.settings.floats.clone();
-    dock::show(&mut state.dock, Pane::Db, &floats);
+    state.settings.show(&mut state.dock, Pane::Db);
     h.run_steps(3);
     h.get_by_label("Подключить «shop»").click();
     wait(&mut h, "список таблиц", |h| h.query_by_label("goods").is_some());
@@ -1078,8 +1077,7 @@ fn ui_database_prod_requires_confirmation_before_running_sql() {
         production: true,
         ..Default::default()
     }]).unwrap();
-    let floats = state.settings.floats.clone();
-    dock::show(&mut state.dock, Pane::Db, &floats);
+    state.settings.show(&mut state.dock, Pane::Db);
     h.run_steps(3);
     h.get_by_label("Подключить «shop»").click();
     wait(&mut h, "список таблиц", |h| h.query_by_label("goods").is_some());
@@ -1129,8 +1127,7 @@ fn ui_database_editor_runs_current_selection_or_whole_script() {
             ..Default::default()
         }])
         .unwrap();
-    let floats = state.settings.floats.clone();
-    dock::show(&mut state.dock, Pane::Db, &floats);
+    state.settings.show(&mut state.dock, Pane::Db);
     h.run_steps(3);
     h.get_by_label("Подключить «shop»").click();
     wait(&mut h, "список таблиц", |h| {
@@ -1217,8 +1214,7 @@ fn ui_database_editor_stops_and_resumes() {
             ..Default::default()
         }])
         .unwrap();
-    let floats = state.settings.floats.clone();
-    dock::show(&mut state.dock, Pane::Db, &floats);
+    state.settings.show(&mut state.dock, Pane::Db);
     h.run_steps(3);
     h.get_by_label("Подключить «shop»").click();
     wait(&mut h, "список таблиц", |h| {
@@ -1294,8 +1290,7 @@ fn ui_database_pages_keep_view_only_and_reset_position() {
         read_only: true,
         ..Default::default()
     }]).unwrap();
-    let floats = state.settings.floats.clone();
-    dock::show(&mut state.dock, Pane::Db, &floats);
+    state.settings.show(&mut state.dock, Pane::Db);
     h.run_steps(3);
     h.get_by_label("Подключить «pages»").click();
     wait(&mut h, "список таблиц", |h| h.query_by_label("items").is_some());
@@ -1328,8 +1323,7 @@ fn ui_database_compares_tables_across_view_only_profiles() {
         });
     }
     store.replace(profiles).unwrap();
-    let floats = state.settings.floats.clone();
-    dock::show(&mut state.dock, Pane::Db, &floats);
+    state.settings.show(&mut state.dock, Pane::Db);
     h.run_steps(3);
     for name in ["Alpha", "Beta"] {
         h.get_by_label(name).click();
@@ -1364,7 +1358,7 @@ fn ui_database_compares_tables_across_view_only_profiles() {
             assert!(h.query_by_label("Сравнение структуры").is_none());
             h.get_all_by_label("Ещё").find(|node| node.rect().top() < 32.0).unwrap().click();
             h.run_steps(3);
-            h.get_by_label("Подключения");
+            h.get(egui_kittest::kittest::by().role(egui::accesskit::Role::Button).label("Подключения"));
             h.get_by_label("Плагины");
             h.get_by_label("Справка");
         }
@@ -1493,4 +1487,49 @@ fn ui_navigation_opens_without_a_server(){
     h.run_steps(5);
     h.get_by_label("Навигация");
     assert!(dock::has(&h.state().dock,Pane::Navigation));
+}
+
+#[test]
+#[ignore]
+fn ui_switch_layout_keeps_documents_and_tools() {
+    sandbox("switch-layout");
+    let mut h = app();
+    let state = h.state_mut();
+    assert_eq!(state.settings.layout, dock::Preset::Focus);
+    state.new_doc();
+    state.new_doc();
+    h.run_steps(4);
+    let state = h.state_mut();
+    let first = Pane::Doc(state.docs[0].id);
+    let next = Pane::Doc(state.docs[1].id);
+    let pos = state.dock.find_tab(&first).unwrap().node;
+    dock::hide(&mut state.dock, next);
+    state.dock.main_surface_mut().split_below(pos, 0.5, vec![next]);
+    state.settings.show(&mut state.dock, Pane::Settings);
+    h.run_steps(4);
+    h.get_by_label("Вкладки и сеанс").click();
+    h.run_steps(4);
+    for (name, preset) in [
+        ("Холст", dock::Preset::Canvas),
+        ("Сервер", dock::Preset::Server),
+        ("Фокус", dock::Preset::Focus),
+        ("Фокус", dock::Preset::Focus),
+    ] {
+        h.get_by_label(name).click();
+        h.run_steps(5);
+        let state = h.state();
+        assert_eq!(state.settings.layout, preset);
+        let dock = &state.dock;
+        let rect = |pane| dock.main_surface()[dock.find_tab(&pane).unwrap().node].rect().unwrap();
+        assert_ne!(rect(first), rect(next));
+        assert_eq!(rect(first).left(), rect(next).left());
+        assert_eq!(rect(first).right(), rect(next).right());
+        let hosts = rect(Pane::Hosts);
+        let term = rect(Pane::Console);
+        match preset {
+            dock::Preset::Focus => assert!(hosts.left() > rect(first).right() && hosts.left() == term.left()),
+            dock::Preset::Canvas => assert!(hosts.right() < rect(first).left() && term.left() == rect(first).left()),
+            dock::Preset::Server => assert!(hosts.left() > rect(first).right() && term.width() > rect(first).width()),
+        }
+    }
 }

@@ -349,6 +349,7 @@ impl Backend {
                         name,
                         is_dir,
                         link,
+                        unresolved: false,
                         size: stat.size.unwrap_or(0),
                         mtime: stat.mtime,
                         perm: stat.perm.map(|p| p & 0o7777),
@@ -420,18 +421,40 @@ impl Backend {
                     }
                 };
                 let mut moved = false;
-                let entries = files.into_iter().map(|f| {
+                let mut entries = Vec::with_capacity(files.len());
+                for f in files {
                     let link = f.is_symlink() || links.contains(f.name());
-                    let link_dir = link && !f.is_directory() && ftp.cwd(join(path, f.name())).is_ok();
-                    if link_dir {
+                    let mut is_dir = f.is_directory();
+                    let mut size = f.size() as u64;
+                    let mut unresolved = false;
+                    if link && !is_dir {
+                        let alias = join(path, f.name());
+                        match ftp.cwd(&alias) {
+                            Ok(_) => {
+                                is_dir = true;
+                                moved = true;
+                            }
+                            Err(suppaftp::FtpError::UnexpectedResponse(r)) if r.status.code() >= 500 => {
+                                alive();
+                                match ftp.size(&alias) {
+                                    Ok(bytes) => size = bytes as u64,
+                                    Err(suppaftp::FtpError::UnexpectedResponse(r)) if r.status.code() >= 500 => {
+                                        is_dir = true;
+                                        unresolved = true;
+                                    }
+                                    Err(e) => return Err(e.to_string()),
+                                }
+                            }
+                            Err(e) => return Err(e.to_string()),
+                        }
                         alive();
                     }
-                    moved |= link_dir;
-                    Entry {
+                    entries.push(Entry {
                         name: f.name().to_owned(),
-                        is_dir: f.is_directory() || link_dir,
+                        is_dir,
                         link,
-                        size: f.size() as u64,
+                        unresolved,
+                        size,
                         mtime: f
                             .modified()
                             .duration_since(std::time::UNIX_EPOCH)
@@ -444,8 +467,8 @@ impl Backend {
                             (Some(u), Some(g)) => format!("{u}:{g}"),
                             _ => String::new(),
                         },
-                    }
-                }).collect();
+                    });
+                }
                 if moved {
                     let _ = ftp.cwd(path);
                 }
@@ -878,6 +901,27 @@ mod tests {
         let mut list: Vec<String> = backend.list(&home).unwrap().into_iter().map(|e| e.name).collect();
         list.sort();
         list
+    }
+
+    #[test]
+    #[ignore]
+    fn live_aliases_on_restricted_ftp() {
+        for no_mlsd in [false, true] {
+            let mut profile = ftp(2124);
+            profile.tune.no_mlsd = no_mlsd;
+            let (mut backend, _) = connect_ftp(&profile).unwrap();
+            let entries = backend.list("/").unwrap();
+            let entry = |name: &str| entries.iter().find(|e| e.name == name).unwrap();
+            for name in ["shared", "assets"] {
+                let folder = entry(name);
+                assert!(folder.link && folder.is_dir && folder.unresolved);
+            }
+            assert!(entry("file").link && !entry("file").is_dir && !entry("file").unresolved);
+            assert!(entry("folder").link && entry("folder").is_dir && !entry("folder").unresolved);
+            assert!(backend.list("/shared").unwrap().iter().any(|e| e.name == "index.php"));
+            assert!(backend.list("/assets").is_err());
+            assert_eq!(backend.download("/file", &|_, _| {}).unwrap(), b"hello");
+        }
     }
 
     #[test]

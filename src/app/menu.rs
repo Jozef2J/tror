@@ -5,6 +5,26 @@ impl TrorApp {
         dock::has(&self.dock, pane) || self.settings.is_detached(pane)
     }
 
+    pub(super) fn panel_tools(&self, ui: &mut Ui, pal: &Palette, actions: &mut Vec<Action>, labels: bool) {
+        use crate::widgets::{self, Icon};
+        for (pane, icon) in [
+            (Pane::Hosts, Icon::Server),
+            (Pane::FileHistory, Icon::History),
+            (Pane::Db, Icon::Database),
+            (Pane::Console, Icon::Terminal),
+        ] {
+            let title = pane.title();
+            let response = if labels {
+                widgets::chip(ui, pal, self.pane_open(pane), Some(icon), &title)
+            } else {
+                widgets::icon_hint(ui, pal, icon, &title)
+            };
+            if response.clicked() {
+                actions.push(Action::Toggle(pane));
+            }
+        }
+    }
+
     pub(super) fn menu(&mut self, ui: &mut Ui, pal: &Palette, actions: &mut Vec<Action>) {
         let has_doc = !self.docs.is_empty();
         let item = |ui: &mut Ui, label: &str, shortcut: &str, enabled: bool| {
@@ -563,6 +583,11 @@ impl TrorApp {
             } else {
                 sections(ui);
             }
+            let layout = self.settings.layout;
+            let tools = ui.available_width() > 360.0;
+            if tools && layout != dock::Preset::Canvas {
+                self.panel_tools(ui, pal, actions, layout == dock::Preset::Focus && ui.available_width() > 710.0);
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 let theme_hint = if self.settings.look.dark {
@@ -590,23 +615,25 @@ impl TrorApp {
                         actions.push(Action::ToggleVisual);
                     }
                 }
-                if Self::tool_button(
-                    ui,
-                    pal,
-                    1,
-                    dock::has(&self.dock, Pane::Console),
-                    tr!("Консоль"),
-                ) {
-                    actions.push(Action::Toggle(Pane::Console));
-                }
-                if Self::tool_button(
-                    ui,
-                    pal,
-                    0,
-                    dock::has(&self.dock, Pane::Hosts),
-                    tr!("Удалённые хосты"),
-                ) {
-                    actions.push(Action::Toggle(Pane::Hosts));
+                if !tools {
+                    if Self::tool_button(
+                        ui,
+                        pal,
+                        1,
+                        dock::has(&self.dock, Pane::Console),
+                        tr!("Консоль"),
+                    ) {
+                        actions.push(Action::Toggle(Pane::Console));
+                    }
+                    if Self::tool_button(
+                        ui,
+                        pal,
+                        0,
+                        dock::has(&self.dock, Pane::Hosts),
+                        tr!("Удалённые хосты"),
+                    ) {
+                        actions.push(Action::Toggle(Pane::Hosts));
+                    }
                 }
                 if crate::widgets::plus_button(ui, pal, egui::vec2(30.0, 26.0))
                     .on_hover_text(tr!("Новая вкладка"))

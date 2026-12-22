@@ -8,7 +8,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
-    self, Color32, FontId, Pos2, Rect, RichText, ScrollArea, Sense, Shape, Stroke, TextEdit, Ui,
+    self, Color32, FontId, Pos2, Rect, RichText, ScrollArea, Sense, Shape, Stroke, Ui,
 };
 
 use crate::system::trace;
@@ -303,7 +303,7 @@ impl MakePanel {
             ui.spacing_mut().item_spacing.x = 4.0;
             let width = (ui.available_width() - 3.0 * 30.0 - 8.0).max(60.0);
             ui.add(
-                TextEdit::singleline(&mut self.filter)
+                crate::widgets::search_field(&mut self.filter)
                     .id_salt("tror_make_filter")
                     .hint_text(tr!("Поиск цели"))
                     .desired_width(width),

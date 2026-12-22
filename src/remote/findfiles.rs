@@ -630,7 +630,7 @@ impl FindFiles {
                 changed |= tiny(ui, &mut self.word, "ab", tr!("Слово целиком"));
                 changed |= tiny(ui, &mut self.case, "Aa", tr!("Учитывать регистр"));
                 let query = ui.add(
-                    egui::TextEdit::singleline(&mut self.query)
+                    crate::widgets::search_field(&mut self.query)
                         .frame(egui::Frame::NONE)
                         .margin(egui::Margin::ZERO)
                         .min_size(egui::vec2(0.0, 20.0))

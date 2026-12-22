@@ -249,6 +249,7 @@ pub struct Entry {
     pub name: String,
     pub is_dir: bool,
     pub link: bool,
+    pub unresolved: bool,
     pub size: u64,
     pub mtime: Option<u64>,
     pub perm: Option<u32>,
@@ -353,6 +354,7 @@ pub enum Event {
         home: String,
         fingerprint: Option<String>,
     },
+    ListingFailed { path: String, error: String },
     Listing {
         path: String,
         entries: Vec<Entry>,
@@ -1065,6 +1067,7 @@ fn serve(
                             error: e,
                         })
                     }
+                    Cmd::List(path) => send(Event::ListingFailed { path: path.clone(), error: e }),
                     Cmd::Walk(root) => send(Event::WalkFailed { root: root.clone(), error: e }),
                     _ => send(Event::Error(e)),
                 }

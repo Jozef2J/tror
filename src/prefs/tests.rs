@@ -45,6 +45,7 @@ fn old_flat_settings_are_migrated() {
     let old = r#"(dark:false,accent:3,font_size:17.0,line_spacing:1.8,wrap:true,remote_panel:true,terminal_panel:false,recent:["/tmp/r.css"],session:["/tmp/a.php","/tmp/b.js"],active:1)"#;
     let mut settings: Settings = ron::from_str(old).unwrap();
     settings.migrate();
+    assert_eq!(settings.layout, Preset::Focus);
     assert!(!settings.look.dark && settings.wrap);
     assert_eq!(settings.look.accent, 3);
     assert_eq!(settings.look.font_size, 17.0);
@@ -65,4 +66,14 @@ fn old_flat_settings_are_migrated() {
     let mut fresh = Settings::default();
     fresh.migrate();
     assert!(fresh.look == Look::default());
+}
+
+#[test]
+fn panel_layout_roundtrips() {
+    for layout in [Preset::Canvas, Preset::Server, Preset::Focus] {
+        let settings = Settings { layout, ..Default::default() };
+        let saved = ron::ser::to_string(&settings).unwrap();
+        let restored: Settings = ron::from_str(&saved).unwrap();
+        assert_eq!(restored.layout, layout);
+    }
 }

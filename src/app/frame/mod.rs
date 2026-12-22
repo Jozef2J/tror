@@ -424,19 +424,25 @@ impl eframe::App for TrorApp {
             .map(|d| d.id)
             .filter(|id| !self.settings.is_detached(Pane::Doc(*id)))
             .collect();
-        dock::sync_with(&mut self.dock, &ids, self.docs.is_empty());
+        dock::sync_with(&mut self.dock, &ids, self.docs.is_empty(), self.settings.layout);
         if self.focus_editor
             && let Some(doc) = self.docs.get(self.active)
             && let Some(path) = self.dock.find_tab(&Pane::Doc(doc.id))
         {
             let _ = self.dock.focus_tab(path);
         }
+        if self.settings.layout == dock::Preset::Canvas {
+            Panel::left("tror_panel_tools").exact_size(40.0).resizable(false)
+                .frame(egui::Frame::new().fill(pal.crust).inner_margin(Margin::symmetric(5, 8)))
+                .show_separator_line(false)
+                .show(ui, |ui| self.panel_tools(ui, &pal, &mut actions, false));
+        }
         self.refresh_tab_orders();
         let mut dock = std::mem::replace(&mut self.dock, DockState::new(Vec::new()));
         let style = dock::style(&pal, ui.style(), self.settings.look.radius);
         self.console_shown = false;
         self.settings_shown = false;
-        CentralPanel::no_frame().show(ui, |ui| {
+        CentralPanel::default().frame(egui::Frame::new().fill(pal.crust).inner_margin(8)).show(ui, |ui| {
             dock::enforce_min(&mut dock);
             dock::prepare_sizes(&mut dock, &mut self.sizes, ui.available_rect_before_wrap(), ui.ctx().pixels_per_point());
             DockArea::new(&mut dock)

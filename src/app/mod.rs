@@ -109,6 +109,7 @@ enum Action {
     Zoom(i8),
     Toggle(Pane),
     Show(Pane),
+    ApplyLayout,
     ResetLayout,
     Preview,
     Compare,
@@ -362,7 +363,7 @@ impl TrorApp {
         let mut dock = cc
             .storage
             .and_then(|s| eframe::get_value::<DockState<Pane>>(s, DOCK_KEY))
-            .unwrap_or_else(dock::new);
+            .unwrap_or_else(|| settings.default_dock());
         dock::translate(&mut dock);
         dock::hide(&mut dock, Pane::Preview);
         dock::hide(&mut dock, Pane::ServerSearch);
@@ -627,6 +628,7 @@ struct FindWindow {
     pub focus: bool,
     moved: bool,
     height: f32,
+    resize_start: Option<f32>,
     content: f32,
     placed: Option<egui::Pos2>,
     faded: Option<bool>,
@@ -645,6 +647,7 @@ impl Default for FindWindow {
             focus: false,
             moved: false,
             height: 460.0,
+            resize_start: None,
             content: 0.0,
             placed: None,
             faded: None,

@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use egui_stack::DockState;
 
-use crate::dock::Pane;
+use crate::dock::{Pane, Preset};
 use crate::text::editor::Edit;
 use crate::text::highlight::{self, SYNTAX_PARTS};
 use crate::theme::{self, PARTS, Palette};
@@ -143,6 +143,9 @@ pub struct Settings {
     pub recent: Vec<PathBuf>,
     pub open: Vec<(u64, PathBuf)>,
     pub active: usize,
+    pub layout: Preset,
+    #[serde(skip)]
+    layout_requested: bool,
     pub floats: crate::dock::Floats,
     pub keys: BTreeMap<String, String>,
     pub detached: Vec<crate::dock::Pane>,
@@ -213,6 +216,8 @@ impl Default for Settings {
             recent: Vec::new(),
             open: Vec::new(),
             active: 0,
+            layout: Preset::default(),
+            layout_requested: false,
             floats: Vec::new(),
             keys: BTreeMap::new(),
             detached: Vec::new(),
@@ -384,8 +389,16 @@ impl Settings {
         self.detached.retain(keep);
     }
 
+    pub fn default_dock(&self) -> DockState<Pane> {
+        let mut dock = crate::dock::new();
+        for pane in [Pane::Hosts, Pane::Console, Pane::Welcome] {
+            self.show_attached(&mut dock, pane);
+        }
+        dock
+    }
+
     pub fn show(&self, dock: &mut DockState<Pane>, pane: Pane) {
-        crate::dock::show(dock, pane, &self.floats);
+        crate::dock::show(dock, pane, self.layout);
     }
 
     pub fn show_attached(&self, dock: &mut DockState<Pane>, pane: Pane) {
@@ -398,7 +411,7 @@ impl Settings {
         if self.is_detached(pane) {
             self.attach(pane);
         } else {
-            crate::dock::toggle(dock, pane, &self.floats);
+            crate::dock::toggle(dock, pane, self.layout);
         }
     }
 
@@ -938,7 +951,7 @@ impl Settings {
         counts
     }
 
-    pub fn ui(&mut self, ui: &mut Ui, pal: &Palette, capturing: &mut Option<usize>) -> Option<String> {
+    pub fn ui(&mut self, ui: &mut Ui, pal: &Palette, capturing: &mut Option<usize>) -> (Option<String>, bool) {
         let mut note = None;
         let ctx = ui.ctx().clone();
         self.section = self.section.min(SECTIONS.len() - 1);
@@ -994,7 +1007,7 @@ impl Settings {
                     |ui| {
                         ui.add_space(14.0);
                         ui.add(
-                            egui::TextEdit::singleline(&mut query)
+                            crate::widgets::search_field(&mut query)
                                 .id_salt("tror_prefs_search")
                                 .hint_text(tr!("Поиск настроек"))
                                 .margin(egui::Margin::symmetric(8, 5)),
@@ -1042,7 +1055,7 @@ impl Settings {
                         }
                     });
                 ui.add(
-                    egui::TextEdit::singleline(&mut query)
+                    crate::widgets::search_field(&mut query)
                         .id_salt("tror_prefs_search")
                         .hint_text(tr!("Поиск настроек"))
                         .desired_width(180.0),
@@ -1051,7 +1064,7 @@ impl Settings {
             page(ui, self);
         }
         ctx.data_mut(|d| d.insert_temp(query_id, query));
-        note
+        (note, std::mem::take(&mut self.layout_requested))
     }
 
     fn editor_section(&mut self, ui: &mut Ui, pal: &Palette) {
@@ -1066,6 +1079,7 @@ impl Settings {
             &[(0, tr!("Как у строки")), (2, tr!("Без отступа"))],
         );
         toggle_row(ui, pal, &mut self.edit.line_numbers, tr!("Номера строк"), "");
+        toggle_row(ui, pal, &mut self.edit.minimap, tr!("Мини-карта кода"), "");
         toggle_row(ui, pal, &mut self.edit.current_line, tr!("Подсвечивать строку с курсором"), "");
         toggle_row(
             ui,
@@ -1176,6 +1190,22 @@ impl Settings {
     }
 
     fn tabs_section(&mut self, ui: &mut Ui, pal: &Palette) {
+        heading(ui, pal, tr!("Раскладка панелей"), tr!("Можно перемещать панели и менять их размеры после выбора раскладки."));
+        let choices = [
+            (Preset::Focus, tr!("Фокус"), tr!("Редактор на всю высоту, хосты и консоль справа.")),
+            (Preset::Canvas, tr!("Холст"), tr!("Хосты слева, консоль под редактором.")),
+            (Preset::Server, tr!("Сервер"), tr!("Хосты справа, консоль на всю ширину окна.")),
+        ];
+        let labels = choices.map(|(_, name, hint)| format!("{} {name} {hint}", tr!("Раскладка панелей")));
+        let visible = grid_gate(ui, pal, &labels.each_ref().map(String::as_str));
+        for ((preset, title, hint), shown) in choices.into_iter().zip(visible) {
+            if shown {
+                ui.horizontal_wrapped(|ui| {
+                    self.layout_requested |= ui.radio_value(&mut self.layout, preset, title).clicked();
+                    ui.label(RichText::new(hint).small().color(pal.subtext));
+                });
+            }
+        }
         heading(ui, pal, tr!("Вкладки"), "");
         toggle_row(
             ui,

@@ -97,6 +97,13 @@ pub fn form_row<R>(ui: &mut Ui, pal: &Palette, label: &str, add: impl FnOnce(&mu
     .inner
 }
 
+pub fn search_field(text: &mut String) -> TextEdit<'_> {
+    TextEdit::singleline(text)
+        .margin(egui::Margin::symmetric(8, 4))
+        .min_size(egui::vec2(0.0, 26.0))
+        .align(egui::Align2::LEFT_CENTER)
+}
+
 pub fn form_field<'a>(text: &'a mut String, hint: impl Into<egui::WidgetText>) -> TextEdit<'a> {
     TextEdit::singleline(text)
         .hint_text(hint)
@@ -1149,11 +1156,8 @@ pub fn profile_list(
     let filter_id = id.with("filter");
     let mut filter: String = ui.data(|d| d.get_temp(filter_id)).unwrap_or_default();
     let field = ui.add(
-        TextEdit::singleline(&mut filter)
+        search_field(&mut filter)
             .hint_text(tr!("Поиск…"))
-            .margin(egui::Margin::symmetric(8, 4))
-            .min_size(egui::vec2(0.0, 26.0))
-            .align(egui::Align2::LEFT_CENTER)
             .desired_width(f32::INFINITY),
     );
     if ui
