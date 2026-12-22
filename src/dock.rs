@@ -52,6 +52,14 @@ pub fn plugin_key(plugin: &str, panel: &str) -> u64 {
         .fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x0100_0000_01b3))
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Preset {
+    Canvas,
+    Server,
+    #[default]
+    Focus,
+}
+
 #[derive(PartialEq)]
 enum Zone {
     Center,
@@ -404,7 +412,7 @@ pub fn prepare_sizes(dock: &mut DockState<Pane>, sizes: &mut Sizes, rect: egui::
                 (linear.dir == egui_stack::LinearDir::Vertical && tree[child].is_collapsed())
                     .then(|| tree[child].collapsed_leaf_count())
             }).collect();
-            let rects = linear.child_rects(&collapsed, pixels_per_point, 1.0, 34.0, rect);
+            let rects = linear.child_rects(&collapsed, pixels_per_point, GAP, 34.0, rect);
             for (child, part) in rects {
                 tree[child].set_rect(part);
             }
@@ -533,12 +541,34 @@ fn adjust_size(
     }
 }
 
-pub fn show(dock: &mut DockState<Pane>, pane: Pane, floats: &Floats) {
+pub fn arrange(dock: &mut DockState<Pane>, preset: Preset) {
+    let focused = dock.find_active_focused().map(|(_, pane)| *pane);
+    let active: Vec<_> = dock.iter_leaves()
+        .filter(|(path, _)| path.surface == SurfaceIndex::main())
+        .filter_map(|(_, leaf)| leaf.tabs().get(leaf.active.0).copied())
+        .collect();
+    let panels: Vec<_> = dock.iter_all_tabs()
+        .filter(|(path, tab)| path.surface == SurfaceIndex::main() && tab.zone() != Zone::Center)
+        .map(|(_, tab)| *tab)
+        .collect();
+    for &pane in &panels {
+        hide(dock, pane);
+    }
+    for pane in panels {
+        show(dock, pane, preset);
+    }
+    for pane in active.into_iter().chain(focused) {
+        if let Some(path) = dock.find_tab(&pane) {
+            let _ = dock.focus_tab(path);
+        }
+    }
+}
+
+pub fn show(dock: &mut DockState<Pane>, pane: Pane, preset: Preset) {
     if let Some(path) = dock.find_tab(&pane) {
         let _ = dock.focus_tab(path);
         return;
     }
-    let _ = floats;
     if steady(&pane) && go_home(dock, pane) {
         if let Some(path) = dock.find_tab(&pane) {
             let _ = dock.focus_tab(path);
@@ -570,47 +600,67 @@ pub fn show(dock: &mut DockState<Pane>, pane: Pane, floats: &Floats) {
     } else if dock.main_surface().is_empty() {
         dock.main_surface_mut().push_to_first_leaf(pane);
     } else {
-        let center = zone_leaf(dock, Zone::Center)
+        let main_leaf = |zone| zone_leaf(dock, zone)
             .filter(|path| path.surface == SurfaceIndex::main())
             .map(|path| path.node);
+        let side = main_leaf(Zone::Left);
+        let bottom = main_leaf(Zone::Bottom);
+        let root = NodeIndex::root();
+        let mut editor = main_leaf(Zone::Center).unwrap_or(root);
         let main = dock.main_surface_mut();
-        match pane.zone() {
-            Zone::Left => {
-                main.split_left(NodeIndex::root(), 0.25, vec![pane]);
+        while let Some(parent) = main.parent(editor) {
+            if parent == root && (side.is_some() || bottom.is_some()) {
+                break;
             }
-            Zone::Bottom => {
-                main.split_below(center.unwrap_or(NodeIndex::root()), 0.66, vec![pane]);
-            }
-            Zone::Center => {
-                main.split_right(NodeIndex::root(), 0.3, vec![pane]);
-            }
+            editor = parent;
         }
+        match (preset, pane.zone()) {
+            (Preset::Canvas, Zone::Left) => main.split_left(root, 0.23, vec![pane]),
+            (Preset::Canvas, Zone::Bottom) => main.split_below(editor, 0.72, vec![pane]),
+            (Preset::Server, Zone::Left) => main.split_right(editor, 0.73, vec![pane]),
+            (Preset::Server, Zone::Bottom) => main.split_below(root, 0.71, vec![pane]),
+            (Preset::Focus, Zone::Left) => match bottom {
+                Some(node) => main.split_above(node, 0.61, vec![pane]),
+                None => main.split_right(root, 0.64, vec![pane]),
+            },
+            (Preset::Focus, Zone::Bottom) => match side {
+                Some(node) => main.split_below(node, 0.61, vec![pane]),
+                None => main.split_right(root, 0.64, vec![pane]),
+            },
+            (Preset::Canvas, Zone::Center) => match bottom {
+                Some(node) => main.split_above(node, 0.72, vec![pane]),
+                None => main.split_right(root, 0.23, vec![pane]),
+            },
+            (Preset::Server, Zone::Center) if bottom.is_some() && side.is_none() => main.split_above(root, 0.71, vec![pane]),
+            (Preset::Server, Zone::Center) => main.split_left(side.unwrap_or(root), 0.73, vec![pane]),
+            (Preset::Focus, Zone::Center) => main.split_left(root, 0.64, vec![pane]),
+        };
     }
     if let Some(path) = dock.find_tab(&pane) {
         let _ = dock.focus_tab(path);
     }
 }
 
-pub fn toggle(dock: &mut DockState<Pane>, pane: Pane, floats: &Floats) {
+pub fn toggle(dock: &mut DockState<Pane>, pane: Pane, preset: Preset) {
     if has(dock, pane) {
         hide(dock, pane);
     } else {
-        show(dock, pane, floats);
+        show(dock, pane, preset);
     }
 }
 
 #[cfg(test)]
 pub fn sync(dock: &mut DockState<Pane>, docs: &[u64]) {
-    sync_with(dock, docs, docs.is_empty());
+    sync_with(dock, docs, docs.is_empty(), Preset::Canvas);
 }
 
-pub fn sync_with(dock: &mut DockState<Pane>, docs: &[u64], welcome: bool) {
+pub fn sync_with(dock: &mut DockState<Pane>, docs: &[u64], welcome: bool, preset: Preset) {
     if welcome && !has(dock, Pane::Welcome) {
-        show(dock, Pane::Welcome, &Vec::new());
+        show(dock, Pane::Welcome, preset);
     }
     for id in docs {
         if !has(dock, Pane::Doc(*id)) {
-            show(dock, Pane::Doc(*id), &Vec::new());
+            show(dock, Pane::Doc(*id), preset);
         }
     }
     let stale: Vec<Pane> = dock
@@ -669,11 +719,27 @@ pub fn pins_first(dock: &mut DockState<Pane>, pinned: &[u64]) {
     }
 }
 
+const GAP: f32 = 8.0;
+
 pub struct TabPainter;
 
 impl egui_stack::DockPainter for TabPainter {
     fn tab(&self, painter: &egui::Painter, tab: &egui_stack::TabPaint<'_>) {
         egui_stack::DockPainter::tab(&egui_stack::StylePainter, painter, tab);
+        if tab.state.contains(egui_stack::PartState::SELECTED)
+            && !tab.state.contains(egui_stack::PartState::DRAGGED)
+            && !tab.folded
+        {
+            let r = f32::from(tab.tab_style.active.corner_radius.ne);
+            let x = tab.rect.right();
+            if r > 0.0 && x + r <= tab.bar.right() {
+                let corner = egui::Rect::from_min_size(egui::pos2(x, tab.bar.bottom() - r), egui::Vec2::splat(r));
+                let clip = painter.with_clip_rect(painter.clip_rect().intersect(corner));
+                clip.rect_filled(corner.expand(1.0), 0.0, tab.tab_style.active.bg_fill);
+                let top = egui::Rect::from_min_max(corner.min - egui::vec2(0.0, r), corner.max + egui::vec2(r, 0.0));
+                clip.rect_filled(top, r, tab.style.tab_bar.bg_fill);
+            }
+        }
         let Some(close) = tab.close else {
             return;
         };
@@ -830,22 +896,22 @@ pub fn style(pal: &Palette, egui_style: &egui::Style, radius: u8) -> Style {
     style.dock_area_padding = None;
     style.main_surface_border_stroke = Stroke::NONE;
 
-    style.separator.width = 1.0;
-    style.separator.extra_interact_width = 6.0;
-    style.separator.color_idle = pal.border;
+    style.separator.width = GAP;
+    style.separator.extra_interact_width = 0.0;
+    style.separator.color_idle = pal.crust;
     style.separator.color_hovered = theme::blend(pal.border, pal.accent, 0.45);
     style.separator.color_dragged = theme::blend(pal.border, pal.accent, 0.8);
 
     style.tab_bar.bg_fill = pal.mantle;
     style.tab_bar.height = 34.0;
-    style.tab_bar.hline_color = pal.border;
-    style.tab_bar.corner_radius = CornerRadius::ZERO;
+    style.tab_bar.hline_color = Color32::TRANSPARENT;
+    style.tab_bar.corner_radius = round;
     style.tab_bar.fill_tab_bar = false;
     style.tab_bar.show_scroll_bar_on_overflow = false;
     style.tab_bar.inner_margin = Margin {
-        left: 6,
+        left: 0,
         right: 6,
-        top: 4,
+        top: 0,
         bottom: 0,
     };
 
@@ -855,8 +921,8 @@ pub fn style(pal: &Palette, egui_style: &egui::Style, radius: u8) -> Style {
         bg_fill: fill,
         text_color: text,
     };
-    style.tab.active = state(pal.base, pal.text, pal.border);
-    style.tab.focused = state(pal.base, pal.text, pal.border);
+    style.tab.active = state(pal.base, pal.text, Color32::TRANSPARENT);
+    style.tab.focused = state(pal.base, pal.text, Color32::TRANSPARENT);
     style.tab.inactive = state(Color32::TRANSPARENT, pal.subtext, Color32::TRANSPARENT);
     style.tab.hovered = state(pal.crust, pal.text, Color32::TRANSPARENT);
     style.tab.active_with_kb_focus = style.tab.active.clone();
@@ -866,8 +932,8 @@ pub fn style(pal: &Palette, egui_style: &egui::Style, radius: u8) -> Style {
     style.tab.spacing = 2.0;
     style.tab.tab_body.inner_margin = Margin::ZERO;
     style.tab.tab_body.stroke = Stroke::NONE;
-    style.tab.tab_body.corner_radius = CornerRadius::ZERO;
-    style.tab.tab_body.bg_fill = pal.mantle;
+    style.tab.tab_body.corner_radius = CornerRadius::same(radius);
+    style.tab.tab_body.bg_fill = pal.base;
 
     style.buttons.close_tab_color = Color32::TRANSPARENT;
     style.buttons.close_tab_active_color = Color32::TRANSPARENT;
@@ -920,10 +986,34 @@ mod tests {
     }
 
     #[test]
+    fn presets_keep_their_geometry_in_both_opening_orders() {
+        for preset in [Preset::Canvas, Preset::Server, Preset::Focus] {
+            for order in [[Pane::Hosts, Pane::Console], [Pane::Console, Pane::Hosts]] {
+                set_homes(Vec::new());
+                let mut dock = new();
+                for pane in order {
+                    show(&mut dock, pane, preset);
+                }
+                let area = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0));
+                layout(dock.main_surface_mut(), NodeIndex::root(), area);
+                let rect = |pane| dock.main_surface()[dock.find_tab(&pane).unwrap().node].rect().unwrap();
+                let editor = rect(Pane::Welcome);
+                let hosts = rect(Pane::Hosts);
+                let term = rect(Pane::Console);
+                match preset {
+                    Preset::Focus => assert!(hosts.left() == term.left() && editor.height() == area.height()),
+                    Preset::Canvas => assert!(hosts.height() == area.height() && editor.left() == term.left()),
+                    Preset::Server => assert!(term.width() == area.width() && hosts.left() > editor.left()),
+                }
+            }
+        }
+    }
+
+    #[test]
     fn side_panels_keep_their_width() {
         let mut dock = new();
         sync(&mut dock, &[1]);
-        show(&mut dock, Pane::Project, &Vec::new());
+        show(&mut dock, Pane::Project, Preset::Canvas);
         let doc = dock.find_tab(&Pane::Doc(1)).unwrap().node;
         dock.main_surface_mut().split_right(doc, 0.6, vec![Pane::Db]);
         let mut sizes = Sizes::default();
@@ -948,7 +1038,7 @@ mod tests {
         layout(dock.main_surface_mut(), NodeIndex::root(), area);
         assert!((width(&dock, Pane::Project) - project).abs() < 1.0, "{project} -> {}", width(&dock, Pane::Project));
         frame(&mut dock, &mut sizes, false);
-        show(&mut dock, Pane::Db, &Vec::new());
+        show(&mut dock, Pane::Db, Preset::Canvas);
         keep_sizes(&mut dock, &mut sizes, false);
         layout(dock.main_surface_mut(), NodeIndex::root(), area);
         assert!((width(&dock, Pane::Db) - db).abs() < 1.0, "{db} -> {}", width(&dock, Pane::Db));
@@ -959,7 +1049,7 @@ mod tests {
     fn resize_keeps_side_width_before_rendering() {
         let mut dock = new();
         sync(&mut dock, &[1]);
-        show(&mut dock, Pane::Project, &Vec::new());
+        show(&mut dock, Pane::Project, Preset::Canvas);
         let mut sizes = Sizes::default();
         frame(&mut dock, &mut sizes, false);
         let original = width(&dock, Pane::Project);
@@ -975,7 +1065,7 @@ mod tests {
     fn window_resize_does_not_feed_back_into_host_width() {
         let mut dock = new();
         sync(&mut dock, &[1]);
-        show(&mut dock, Pane::Hosts, &Vec::new());
+        show(&mut dock, Pane::Hosts, Preset::Canvas);
         let mut sizes = Sizes::default();
         let area = |w| egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, 800.0));
         prepare_sizes(&mut dock, &mut sizes, area(1200.0), 1.0);
@@ -996,7 +1086,7 @@ mod tests {
     fn deliberate_host_divider_change_is_remembered() {
         let mut dock = new();
         sync(&mut dock, &[1]);
-        show(&mut dock, Pane::Hosts, &Vec::new());
+        show(&mut dock, Pane::Hosts, Preset::Canvas);
         let mut sizes = Sizes::default();
         let area = |width| egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 800.0));
         prepare_sizes(&mut dock, &mut sizes, area(1200.0), 1.0);
@@ -1020,7 +1110,7 @@ mod tests {
     fn resize_keeps_nested_panel_width_in_the_same_frame() {
         let mut dock = new();
         sync(&mut dock, &[1]);
-        show(&mut dock, Pane::Project, &Vec::new());
+        show(&mut dock, Pane::Project, Preset::Canvas);
         let doc = dock.find_tab(&Pane::Doc(1)).unwrap().node;
         dock.main_surface_mut().split_right(doc, 0.6, vec![Pane::Db]);
         let mut sizes = Sizes::default();
@@ -1038,7 +1128,7 @@ mod tests {
         for ppi in [1.0_f32, 1.25, 1.5, 2.0] {
             let mut dock = new();
             sync(&mut dock, &[1]);
-            show(&mut dock, Pane::Hosts, &Vec::new());
+            show(&mut dock, Pane::Hosts, Preset::Canvas);
             let doc = dock.find_tab(&Pane::Doc(1)).unwrap().node;
             dock.main_surface_mut().split_right(doc, 0.6, vec![Pane::Db]);
             let mut sizes = Sizes::default();
@@ -1089,7 +1179,7 @@ mod tests {
             let probe = Probe(Default::default());
             let mut dock = new();
             sync(&mut dock, &[1]);
-            show(&mut dock, Pane::Hosts, &Vec::new());
+            show(&mut dock, Pane::Hosts, Preset::Canvas);
             let doc = dock.find_tab(&Pane::Doc(1)).unwrap().node;
             dock.main_surface_mut().split_right(doc, 0.6, vec![Pane::Db]);
             let mut sizes = Sizes {
@@ -1142,10 +1232,10 @@ mod tests {
         let mut dock = new();
         sync(&mut dock, &[1, 2]);
         assert_eq!(zones(&dock), [vec![Pane::Doc(1), Pane::Doc(2)]]);
-        show(&mut dock, Pane::Hosts, &Vec::new());
-        show(&mut dock, Pane::Console, &Vec::new());
-        show(&mut dock, Pane::Log, &Vec::new());
-        show(&mut dock, Pane::Settings, &Vec::new());
+        show(&mut dock, Pane::Hosts, Preset::Canvas);
+        show(&mut dock, Pane::Console, Preset::Canvas);
+        show(&mut dock, Pane::Log, Preset::Canvas);
+        show(&mut dock, Pane::Settings, Preset::Canvas);
         let mut leaves = zones(&dock);
         leaves.sort_by_key(|l| format!("{l:?}"));
         assert_eq!(
@@ -1156,7 +1246,7 @@ mod tests {
                 vec![Pane::Hosts],
             ]
         );
-        toggle(&mut dock, Pane::Hosts, &Vec::new());
+        toggle(&mut dock, Pane::Hosts, Preset::Canvas);
         assert!(!has(&dock, Pane::Hosts));
         sync(&mut dock, &[]);
         assert!(has(&dock, Pane::Welcome) && !has(&dock, Pane::Doc(1)));
@@ -1173,22 +1263,22 @@ mod tests {
         set_homes(Vec::new());
         let mut dock = new();
         sync(&mut dock, &[1]);
-        show(&mut dock, Pane::Hosts, &Vec::new());
-        show(&mut dock, Pane::Project, &Vec::new());
+        show(&mut dock, Pane::Hosts, Preset::Canvas);
+        show(&mut dock, Pane::Project, Preset::Canvas);
         let project = dock.find_tab(&Pane::Project).unwrap();
         let hosts = dock.find_tab(&Pane::Hosts).unwrap();
         assert_eq!(project.node, hosts.node);
         remember_homes(&dock);
         hide(&mut dock, Pane::Project);
-        show(&mut dock, Pane::Log, &Vec::new());
-        show(&mut dock, Pane::Project, &Vec::new());
+        show(&mut dock, Pane::Log, Preset::Canvas);
+        show(&mut dock, Pane::Project, Preset::Canvas);
         let back = dock.find_tab(&Pane::Project).unwrap();
         assert_eq!(back.node, dock.find_tab(&Pane::Hosts).unwrap().node);
         let log = dock.find_tab(&Pane::Log).unwrap();
         remember_homes(&dock);
         let before = dock.main_surface()[log.node].rect();
         hide(&mut dock, Pane::Log);
-        show(&mut dock, Pane::Log, &Vec::new());
+        show(&mut dock, Pane::Log, Preset::Canvas);
         let again = dock.find_tab(&Pane::Log).unwrap();
         assert_ne!(again.node, back.node);
         assert_eq!(dock.main_surface()[again.node].rect().is_some(), before.is_some());
@@ -1198,8 +1288,8 @@ mod tests {
     fn layout_survives_serialization() {
         let mut dock = new();
         sync(&mut dock, &[3]);
-        show(&mut dock, Pane::Hosts, &Vec::new());
-        show(&mut dock, Pane::Log, &Vec::new());
+        show(&mut dock, Pane::Hosts, Preset::Canvas);
+        show(&mut dock, Pane::Log, Preset::Canvas);
         let text = ron::ser::to_string(&dock).unwrap();
         let back: DockState<Pane> = ron::from_str(&text).unwrap();
         assert_eq!(zones(&back), zones(&dock));

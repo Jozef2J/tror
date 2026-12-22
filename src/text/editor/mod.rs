@@ -15,6 +15,7 @@ use crate::theme::Palette;
 mod block;
 mod input;
 mod layout;
+mod minimap;
 
 pub use input::copy_selection;
 use crate::theme::code_family;
@@ -336,9 +337,10 @@ pub fn show(ui: &mut Ui, doc: &mut Document, search: &mut SearchState, view: Vie
     ui.allocate_rect(full, Sense::hover());
     ui.painter().rect_filled(full, 0.0, pal.base);
     let gutter_rect = Rect::from_min_max(full.min, egui::pos2(full.min.x + gutter_w, full.max.y));
+    let map_w = minimap::width(full.width() - gutter_w, edit.minimap);
     let text_rect = Rect::from_min_max(
         egui::pos2(gutter_rect.max.x, full.min.y),
-        egui::pos2(full.max.x - BAR, full.max.y - BAR),
+        egui::pos2(full.max.x - BAR - map_w, full.max.y - BAR),
     );
     if text_rect.width() < 20.0 || text_rect.height() < row_h {
         return None;
@@ -710,7 +712,7 @@ pub fn show(ui: &mut Ui, doc: &mut Document, search: &mut SearchState, view: Vie
         ui,
         id.with("vbar"),
         Rect::from_min_max(
-            egui::pos2(text_rect.right(), full.top()),
+            egui::pos2(full.right() - BAR, full.top()),
             egui::pos2(full.right(), text_rect.bottom()),
         ),
         true,
@@ -724,6 +726,16 @@ pub fn show(ui: &mut Ui, doc: &mut Document, search: &mut SearchState, view: Vie
         pal,
     );
     doc.scroll_to(doc.scroll_x, scrolled_y, f64::INFINITY, f64::INFINITY);
+    if map_w > 0.0 {
+        minimap::show(
+            ui, doc, id.with("minimap"),
+            Rect::from_min_max(
+                egui::pos2(text_rect.right(), full.top()),
+                egui::pos2(full.right() - BAR, text_rect.bottom()),
+            ),
+            &m, view_h, max_y, pal,
+        );
+    }
     if search.showing_matches() {
         let top = full.top();
         let height = text_rect.bottom() - top;
@@ -1526,6 +1538,7 @@ pub struct Edit {
     pub spaces: bool,
     pub indent: u8,
     pub line_numbers: bool,
+    pub minimap: bool,
     pub current_line: bool,
     pub blink: bool,
     pub suggest: bool,
@@ -1552,6 +1565,7 @@ impl Default for Edit {
             spaces: false,
             indent: 4,
             line_numbers: true,
+            minimap: true,
             current_line: true,
             blink: true,
             suggest: true,

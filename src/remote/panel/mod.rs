@@ -1234,6 +1234,10 @@ impl RemotePanel {
                     self.list(home);
                     self.pump();
                 }
+                Event::ListingFailed { path, error } => {
+                    self.finished();
+                    out.push(self.listing_failed(&path, &error));
+                }
                 Event::Listing { path, entries } => {
                     self.finished();
                     out.push(PanelEvent::Listed {

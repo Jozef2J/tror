@@ -267,8 +267,14 @@ fn fit_search(pos: eframe::egui::Pos2, size: eframe::egui::Vec2, work: eframe::e
     pos.min(bounds.max - size).max(bounds.min)
 }
 
+#[cfg(any(windows, test))]
+fn search_space(pos: eframe::egui::Pos2, size: eframe::egui::Vec2, work: eframe::egui::Rect, moved: bool) -> (eframe::egui::Pos2, f32) {
+    let origin = if moved { pos } else { fit_search(pos, size, work) };
+    (origin, (work.bottom() - 8.0 - origin.y).max(size.y))
+}
+
 #[cfg(windows)]
-pub(super) fn search_position(pos: eframe::egui::Pos2, size: eframe::egui::Vec2, scale: f32) -> eframe::egui::Pos2 {
+pub(super) fn search_position(pos: eframe::egui::Pos2, size: eframe::egui::Vec2, scale: f32, moved: bool) -> (eframe::egui::Pos2, f32) {
     use eframe::egui::{Rect, pos2};
     use windows_sys::Win32::Foundation::RECT;
     use windows_sys::Win32::Graphics::Gdi::{
@@ -286,14 +292,14 @@ pub(super) fn search_position(pos: eframe::egui::Pos2, size: eframe::egui::Vec2,
         ..Default::default()
     };
     if monitor.is_null() || unsafe { GetMonitorInfoW(monitor, &mut info) } == 0 {
-        return pos;
+        return (pos, 1400.0);
     }
     let r = info.rcWork;
     let work = Rect::from_min_max(
         pos2(r.left as f32, r.top as f32) / scale,
         pos2(r.right as f32, r.bottom as f32) / scale,
     );
-    fit_search(pos, size, work)
+    search_space(pos, size, work, moved)
 }
 
 #[test]
@@ -307,3 +313,17 @@ fn search_stays_on_target_monitor() {
     assert_eq!(fit_search(pos2(-1050.0, 705.0), size, work), pos2(-1016.0, 622.0));
 }
 
+
+#[test]
+fn resizing_results_keeps_the_search_header_fixed() {
+    use eframe::egui::{Rect, pos2, vec2};
+    let work = Rect::from_min_max(pos2(-1280.0, 0.0), pos2(0.0, 768.0));
+    let anchor = pos2(-680.0, 72.0);
+    let minimum = vec2(600.0, 340.0);
+    let (pos, room) = search_space(anchor, minimum, work, false);
+    for height in [470.0_f32, 690.0, 810.0, 1400.0, 380.0] {
+        assert_eq!(pos, anchor);
+        assert!(pos.y + height.min(room) <= work.bottom() - 8.0);
+    }
+    assert_eq!(search_space(pos2(-690.0, 200.0), minimum, work, true).1, 560.0);
+}

@@ -260,27 +260,24 @@ impl RemotePanel {
                             if selected { pal.accent } else { pal.subtext },
                         );
                         let show_connect = selected || ui.rect_contains_pointer(rect);
-                        let button_w = 56.0;
-                        let text_right = rect.right() - 8.0 - button_w - if production { 14.0 } else { 0.0 };
-                        let clip = Rect::from_min_max(
-                            egui::pos2(rect.left() + 32.0, rect.top()),
-                            egui::pos2(text_right.max(rect.left() + 40.0), rect.bottom()),
-                        );
-                        let text = ui.painter_at(clip);
-                        text.text(
-                            egui::pos2(clip.left(), rect.top() + 11.0),
-                            egui::Align2::LEFT_CENTER,
-                            name,
-                            egui::FontId::proportional(13.0),
-                            pal.text,
-                        );
-                        text.text(
-                            egui::pos2(clip.left(), rect.top() + 27.0),
-                            egui::Align2::LEFT_CENTER,
-                            address,
-                            egui::FontId::proportional(11.5),
-                            pal.faint,
-                        );
+                        let buttons = if show_connect { 56.0 } else { 0.0 };
+                        let text_right = rect.right() - 8.0 - buttons - if production { 14.0 } else { 0.0 };
+                        let left = rect.left() + 32.0;
+                        let width = (text_right - left).max(0.0);
+                        for (label, y, size, color) in [
+                            (name, 11.0, 13.0, pal.text),
+                            (address, 27.0, 11.5, pal.faint),
+                        ] {
+                            let mut job = egui::text::LayoutJob::simple_singleline(
+                                label.clone(), egui::FontId::proportional(size), color,
+                            );
+                            job.wrap = egui::text::TextWrapping::truncate_at_width(width);
+                            let galley = painter.layout_job(job);
+                            let at = egui::pos2(left, rect.top() + y - galley.size().y / 2.0);
+                            if galley.size().x <= width {
+                                painter.galley(at, galley, color);
+                            }
+                        }
                         if production {
                             painter.circle_filled(
                                 egui::pos2(text_right + 7.0, rect.center().y),
@@ -438,7 +435,7 @@ impl RemotePanel {
                     let mut find: String = ui.data(|d| d.get_temp(find_id)).unwrap_or_default();
                     if names.len() > 8 {
                         let field = ui.add(
-                            TextEdit::singleline(&mut find)
+                            crate::widgets::search_field(&mut find)
                                 .id_salt(find_id)
                                 .hint_text(tr!("Поиск"))
                                 .margin(egui::Margin::symmetric(8, 4))
@@ -912,6 +909,39 @@ fn parse_quick(text: &str) -> Option<Profile> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn host_addresses_expand_without_ellipsis() {
+        let pal = crate::theme::palette(true, 0, &Default::default());
+        let mut panel = RemotePanel::new(9);
+        panel.store = Store::default();
+        for (name, host) in [("alpha", "example.org"), ("studio.example", "192.0.2.128")] {
+            panel.store.profiles.push(Profile {
+                host: host.into(),
+                port: 21,
+                protocol: Protocol::Ftp,
+                ..Profile::new(name.into())
+            });
+        }
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(188.0, 320.0))
+            .build_ui(|ui| panel.profiles_view(ui, &pal));
+        h.event(egui::Event::PointerGone);
+        for (width, shortened) in [(188.0, false), (188.0, true), (360.0, false)] {
+            h.set_size(egui::vec2(width, 320.0));
+            h.run_steps(3);
+            let mut row = None;
+            for shape in &h.output().shapes {
+                if let egui::epaint::Shape::Text(t) = &shape.shape
+                    && t.galley.text() == "FTP · 192.0.2.128:21"
+                {
+                    assert_eq!(t.galley.elided, shortened);
+                    assert!(t.pos.x + t.galley.size().x <= shape.clip_rect.right() + 0.1);
+                    row = Some(t.pos + egui::vec2(4.0, 5.0));
+                }
+            }
+            h.event(egui::Event::PointerMoved(row.unwrap()));
+        }
+    }
 
     #[test]
     fn ui_transfer_footer_holds_its_position() {

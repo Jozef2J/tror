@@ -735,7 +735,7 @@ pub(super) fn repos(ui: &mut Ui, pal: &Palette, key: u64, node: &Value, out: &mu
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.add(
-                TextEdit::singleline(&mut search)
+                crate::widgets::search_field(&mut search)
                     .id_salt(("tror_forge_search_field", key))
                     .hint_text(text(node, "search_hint"))
                     .desired_width(f32::INFINITY),

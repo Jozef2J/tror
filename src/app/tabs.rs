@@ -124,6 +124,73 @@ impl TrorApp {
         }
     }
 
+    fn file_trail(ui: &mut Ui, doc: &Document, pal: &Palette) {
+        use crate::widgets::{self, Icon};
+        let (host, full) = if let Some((profile, path)) = &doc.remote {
+            (Some(profile.as_str()), path.clone())
+        } else if let Some(path) = &doc.path {
+            (None, path.display().to_string())
+        } else {
+            return;
+        };
+        let parts: Vec<_> = full.split(['/', '\\']).filter(|p| !p.is_empty()).collect();
+        let Some((file, dirs)) = parts.split_last() else { return };
+        let tip = host.map_or_else(|| full.clone(), |name| format!("{name}  ·  {full}"));
+        let font = FontId::proportional(12.5);
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 30.0), Sense::hover());
+        let mut row = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(egui::vec2(7.0, 0.0)))
+            .layout(Layout::left_to_right(Align::Center)));
+        row.set_clip_rect(row.clip_rect().intersect(rect));
+        let ui = &mut row;
+        ui.spacing_mut().item_spacing.x = 5.0;
+        let budget = (ui.available_width() - 34.0).max(0.0);
+        let measure = |s: &str| ui.painter().layout_no_wrap(s.to_owned(), font.clone(), pal.text).size().x;
+        let file_width = measure(file);
+        let host_width = host.map_or(0.0, |h| measure(h).min(budget * 0.35));
+        let mut rest = budget - host_width - file_width - if host.is_some() { 22.0 } else { 0.0 };
+        let mut first = dirs.len();
+        for dir in dirs.iter().rev() {
+            let cost = measure(dir) + 22.0;
+            if cost > rest {
+                break;
+            }
+            first -= 1;
+            rest -= cost;
+        }
+        if first > 0 && rest < 42.0 && first < dirs.len() {
+            first += 1;
+        }
+        if let Some(name) = host && host_width > 22.0 {
+            ui.add_sized([host_width, 22.0], egui::Label::new(RichText::new(name).font(font.clone()).color(pal.accent)).truncate())
+                .on_hover_text(&tip);
+            ui.label(RichText::new("›").color(pal.faint));
+        }
+        if first > 0 && ui.available_width() > file_width + 78.0 {
+            ui.menu_button("…", |ui| {
+                for (i, part) in dirs[..first].iter().enumerate() {
+                    if ui.button(*part).clicked() {
+                        let sep = if full.contains('\\') { "\\" } else { "/" };
+                        let root = if full.starts_with('/') { "/" } else { "" };
+                        ui.ctx().copy_text(format!("{root}{}", dirs[..=i].join(sep)));
+                        ui.close();
+                    }
+                }
+            }).response.on_hover_text(&tip);
+        }
+        for dir in &dirs[first..] {
+            if ui.available_width() < file_width + 55.0 { break; }
+            ui.label(RichText::new(*dir).font(font.clone()).color(pal.subtext)).on_hover_text(&tip);
+            ui.label(RichText::new("›").color(pal.faint));
+        }
+        let room = (ui.available_width() - 34.0).max(1.0);
+        ui.allocate_ui_with_layout(egui::vec2(room, 24.0), Layout::left_to_right(Align::Center), |ui| {
+            ui.add(egui::Label::new(RichText::new(*file).font(font).color(pal.text)).truncate()).on_hover_text(tip);
+        });
+        if widgets::icon_hint(ui, pal, Icon::Copy, tr!("Скопировать путь")).clicked() {
+            ui.ctx().copy_text(full);
+        }
+    }
+
     pub(super) fn doc_pane(
         &mut self,
         ui: &mut Ui,
@@ -135,6 +202,9 @@ impl TrorApp {
         let Some(index) = self.docs.iter().position(|d| d.id == id) else {
             return;
         };
+        if ui.available_height() > 95.0 {
+            Self::file_trail(ui, &self.docs[index], pal);
+        }
         if let Some(stream) = self.follows.get_mut(&id) {
             let panel = self.remotes.iter_mut().find(|p| stream.on_host(p.journal_host()));
             let profile = panel.as_ref().and_then(|p| p.selected_profile());
@@ -677,7 +747,10 @@ impl TabViewer for TrorApp {
             Pane::FindFiles => {}
             Pane::Settings => {
                 app.settings_shown = true;
-                let note = app.settings.ui(ui, &pal, &mut app.capturing);
+                let (note, arrange) = app.settings.ui(ui, &pal, &mut app.capturing);
+                if arrange {
+                    actions.push(Action::ApplyLayout);
+                }
                 if let Some(text) = note {
                     let now = ui.input(|i| i.time);
                     app.notify(text, now);
@@ -830,6 +903,7 @@ impl TrorApp {
             find.on_top = None;
             find.owned = false;
             find.content = 0.0;
+            find.resize_start = None;
             find.anchor = None;
             find.placed = None;
             find.moved = false;
@@ -847,27 +921,50 @@ impl TrorApp {
             n => self.remotes.get(n - 2).is_some_and(|r| r.has_hits()),
         };
         let find = &mut self.find;
-        let height = if !find.files { self.search.bar_height() } else if results { find.height } else { find.content.max(48.0) };
+        let resizing = find.files && results;
+        if !resizing {
+            find.resize_start = None;
+        }
+        let minimum = if resizing { (find.content + 56.0).clamp(340.0, 1200.0) }
+            else if find.files { find.content.max(48.0) } else { self.search.bar_height() };
         let root = ctx.input(|i| i.viewport().inner_rect);
-        if !find.moved
-            && let Some(root) = root
-        {
+        let mut limit = 1400.0_f32;
+        if let Some(root) = root {
             let area = anchor.unwrap_or(egui::Rect::from_min_size(egui::Pos2::ZERO, root.size()));
             let pos = root.min + area.right_top().to_vec2() + egui::vec2(-width - 12.0, 8.0);
             #[cfg(windows)]
-            let pos = owner::search_position(pos, egui::vec2(width, height.max(98.0)), ctx.pixels_per_point());
-            if find.placed.is_none_or(|p| (p - pos).length() > 1.0) {
+            let pos = {
+                let origin = if find.moved {
+                    ctx.input(|i| i.raw.viewports.get(&id).and_then(|v| v.inner_rect)).map_or(pos, |r| r.min)
+                } else {
+                    pos
+                };
+                let (fitted, room) = owner::search_position(origin, egui::vec2(width, minimum.max(98.0)), ctx.pixels_per_point(), find.moved);
+                limit = limit.min(room);
+                fitted
+            };
+            if !find.moved && find.placed.is_none_or(|p| (p - pos).length() > 1.0) {
                 find.placed = Some(pos);
             }
         }
+        limit = limit.max(minimum);
+        let height = if resizing { find.height.clamp(minimum, limit) } else { minimum };
+        #[cfg(windows)]
+        let height = find.resize_start.unwrap_or(height);
         let mut builder = egui::ViewportBuilder::default()
             .with_title(tr!(FIND_TITLE))
             .with_decorations(false)
-            .with_resizable(false)
+            .with_resizable(cfg!(windows) && resizing)
             .with_taskbar(false)
             .with_transparent(!owner::NATIVE_ALPHA)
             .with_inner_size([width, height])
             .with_window_level(if owner::OWNED { egui::WindowLevel::Normal } else { egui::WindowLevel::AlwaysOnTop });
+        #[cfg(windows)]
+        {
+            builder = builder
+                .with_min_inner_size([width, if resizing { minimum } else { 1.0 }])
+                .with_max_inner_size([width, limit]);
+        }
         if !find.moved && let Some(pos) = find.placed {
             builder = builder.with_position(pos);
         }
@@ -944,8 +1041,8 @@ impl TrorApp {
                         }
                     }
                     if self.find.files && results {
-                        let rect = ui.max_rect();
-                        let grip = egui::Rect::from_center_size(egui::pos2(rect.center().x, rect.bottom() + 6.0), egui::vec2(rect.width(), 10.0));
+                        let rect = ctx.content_rect();
+                        let grip = egui::Rect::from_center_size(egui::pos2(rect.center().x, rect.bottom() - 7.0), egui::vec2(rect.width() - 18.0, 10.0));
                         let handle = ui.interact(grip, ui.scope_id().with("tror_find_grip"), Sense::drag());
                         let color = if handle.hovered() || handle.dragged() { pal.subtext } else { pal.border };
                         ui.painter().with_clip_rect(ctx.content_rect()).line_segment(
@@ -955,12 +1052,26 @@ impl TrorApp {
                         if handle.hovered() || handle.dragged() {
                             ctx.set_cursor_icon(egui::CursorIcon::ResizeVertical);
                         }
-                        if handle.dragged() {
-                            let next = (self.find.height + handle.drag_delta().y).clamp(240.0, 1400.0);
+                        #[cfg(windows)]
+                        {
+                            if handle.drag_started() {
+                                self.find.resize_start.get_or_insert(height);
+                                ctx.send_viewport_cmd(ViewportCommand::BeginResize(egui::ResizeDirection::South));
+                            }
+                            if self.find.resize_start.is_some() {
+                                self.find.height = rect.height().clamp(minimum, limit);
+                            }
+                        }
+                        #[cfg(not(windows))]
+                        if let Some(delta) = handle.total_drag_delta() {
+                            let start = *self.find.resize_start.get_or_insert(rect.height());
+                            let next = (start + delta.y).round().clamp(minimum, limit);
                             if (next - self.find.height).abs() > 0.5 {
                                 self.find.height = next;
                                 ctx.request_repaint_of(egui::ViewportId::ROOT);
                             }
+                        } else {
+                            self.find.resize_start = None;
                         }
                     }
                 });

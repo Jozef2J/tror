@@ -365,7 +365,7 @@ pub(super) fn show(ui: &mut Ui, pal: &Palette, node: &Value, mem: &mut Memory, o
     }
     if mem.filtering {
         ui.add(
-            egui::TextEdit::singleline(&mut mem.filter)
+            crate::widgets::search_field(&mut mem.filter)
                 .hint_text(tr!("Путь или имя файла"))
                 .desired_width(f32::INFINITY),
         );

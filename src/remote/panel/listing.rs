@@ -1,6 +1,15 @@
 use super::*;
 
 impl RemotePanel {
+    pub(super) fn listing_failed(&mut self, path: &str, error: &str) -> PanelEvent {
+        if self.loading.remove(path) && !self.children.contains_key(path) {
+            self.expanded.remove(path);
+        }
+        let message = tf!("Не удалось прочитать папку {path}: {error}", "Could not read folder {path}: {error}");
+        self.push_log(message.clone(), true);
+        PanelEvent::Toast(message)
+    }
+
     pub(super) fn rows(&self) -> Vec<Row> {
         let rows = self.all_rows();
         let needle = self.filter.trim().to_lowercase();
@@ -210,7 +219,11 @@ impl RemotePanel {
                     if linked {
                         let corner = egui::pos2(rect.left() + indent + 6.0, rect.center().y + 6.0);
                         painter.arrow(corner, egui::vec2(6.0, -6.0), egui::Stroke::new(1.7, pal.accent));
-                        response.clone().on_hover_text(tr!("Символьная ссылка"));
+                        response.clone().on_hover_text(if info.is_some_and(|e| e.unresolved) {
+                            tr!("Сервер не сообщил тип ссылки. Открываем как папку. Для файла используйте правую кнопку мыши.")
+                        } else {
+                            tr!("Символьная ссылка")
+                        });
                     }
                     crate::widgets::column_cell(
                         &painter,
@@ -330,6 +343,10 @@ impl RemotePanel {
                                 .filter(|(_, dir)| *dir)
                                 .map(|(p, _)| p.clone())
                                 .collect();
+                            if info.is_some_and(|e| e.unresolved) && chosen.len() == 1 && ui.button(tr!("Открыть как файл")).clicked() {
+                                download.push(path.clone());
+                                ui.close();
+                            }
                             if linked && !is_dir && chosen.len() == 1 && ui.button(tr!("Открыть как папку")).clicked() {
                                 go = Some(path.clone());
                                 ui.close();

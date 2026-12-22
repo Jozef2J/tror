@@ -367,10 +367,15 @@ impl TrorApp {
             Action::Show(pane) => {
                 self.settings.show_attached(&mut self.dock, pane);
             }
-            Action::ResetLayout => {
-                self.dock = dock::new();
+            Action::ApplyLayout => {
                 self.sizes = Default::default();
                 self.settings.reset_layout();
+                dock::arrange(&mut self.dock, self.settings.layout);
+            }
+            Action::ResetLayout => {
+                self.sizes = Default::default();
+                self.settings.reset_layout();
+                self.dock = self.settings.default_dock();
                 self.focus_editor = true;
             }
             Action::Preview => {

@@ -400,7 +400,7 @@ impl Stream {
         }
         changed |= ui
             .add(
-                egui::TextEdit::singleline(&mut self.query)
+                crate::widgets::search_field(&mut self.query)
                     .id_salt(("log_filter", doc.id))
                     .hint_text(tr!("Фильтр по тексту"))
                     .desired_width((width - 632.0).clamp(150.0, 340.0)),

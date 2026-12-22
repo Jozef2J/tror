@@ -279,7 +279,7 @@ impl TrorApp {
                     .ui(ui, |ui| {
                         ui.set_width(220.0);
                         ui.add(
-                            TextEdit::singleline(&mut self.lang_filter)
+                            crate::widgets::search_field(&mut self.lang_filter)
                                 .hint_text(tr!("Язык…"))
                                 .desired_width(f32::INFINITY),
                         )

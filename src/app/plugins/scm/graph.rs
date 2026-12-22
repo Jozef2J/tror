@@ -224,7 +224,7 @@ pub(super) fn show(ui: &mut Ui, pal: &Palette, node: &Value, mem: &mut Memory, o
     }
     if mem.search {
         ui.add(
-            egui::TextEdit::singleline(&mut mem.query)
+            crate::widgets::search_field(&mut mem.query)
                 .desired_width(f32::INFINITY)
                 .hint_text(tr!("Коммит, автор, ветка, хеш")),
         );

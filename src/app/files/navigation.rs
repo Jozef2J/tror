@@ -153,7 +153,7 @@ impl Navigation {
             .on_hover_text(root);
         if ui
             .add(
-                TextEdit::singleline(&mut self.query)
+                crate::widgets::search_field(&mut self.query)
                     .hint_text(tr!("Функция или класс"))
                     .desired_width(f32::INFINITY),
             )

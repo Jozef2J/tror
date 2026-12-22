@@ -622,7 +622,7 @@ impl TrorApp {
                     }
                     Ask::Pick(items, filter, selected) => {
                         let field = ui.add(
-                            TextEdit::singleline(filter)
+                            crate::widgets::search_field(filter)
                                 .hint_text(tr!("фильтр"))
                                 .desired_width(f32::INFINITY),
                         );

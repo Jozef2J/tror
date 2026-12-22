@@ -88,7 +88,7 @@ impl Manager {
             categories.insert(Entry::category_for(self.entry(&m.id), &m.permissions).to_owned());
         }
         ui.horizontal_wrapped(|ui| {
-            ui.add(egui::TextEdit::singleline(&mut self.search)
+            ui.add(crate::widgets::search_field(&mut self.search)
                 .hint_text(tr!("Поиск плагинов")).desired_width((ui.available_width() - 352.0).max(100.0)));
             let all = tr!("Все категории");
             let selected = if self.category.is_empty() { all } else { &self.category };
