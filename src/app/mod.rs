@@ -131,6 +131,7 @@ enum Action {
     PluginSettings(usize),
     Attach(Pane),
     PluginsFolder,
+    DisablePlugin(String, u64),
     PluginsReload,
     PluginsManage,
     Agents,

@@ -80,7 +80,9 @@ impl Language {
         };
         if self.tab == "settings" || self.client.is_none() {
             ui.label(RichText::new(format!("{} · SSH", t.host.name)).color(pal.accent));
-            ui.label(&t.host.host);
+            if t.host.host != t.host.name {
+                ui.label(&t.host.host);
+            }
             ui.monospace("intelephense --stdio");
             if !self.error.is_empty() {
                 ui.colored_label(pal.warn, &self.error);
@@ -174,6 +176,15 @@ impl Language {
                     ui.strong(crate::remote::file_name(file));
                     ui.monospace(file);
                     ui.label(tf!("Строка {line}", "Line {line}"));
+                    if !self.signature.is_empty() {
+                        egui::Frame::new()
+                            .fill(pal.crust)
+                            .inner_margin(7.)
+                            .corner_radius(5.)
+                            .show(ui, |ui| {
+                                ui.monospace(&self.signature);
+                            });
+                    }
                     if ui.add(widgets::primary(tr!("Открыть файл"), pal)).clicked() {
                         *pick = Some(Pick::Open)
                     }
@@ -201,25 +212,48 @@ impl Language {
                     } else {
                         pal.warn
                     };
-                    let label = format!("{}   {}", issue.line + 1, issue.message);
+                    let label = format!(
+                        "{}   ·   {}",
+                        crate::remote::file_name(&t.path),
+                        issue.line + 1
+                    );
                     if ui
                         .add_sized(
                             [ui.available_width(), 26.],
-                            egui::Button::selectable(
-                                i == self.selected,
-                                RichText::new(label).color(color),
-                            )
-                            .truncate(),
+                            egui::Button::new(RichText::new(label).color(pal.text))
+                                .fill(if i == self.selected {
+                                    pal.accent.gamma_multiply(0.18)
+                                } else {
+                                    pal.surface
+                                })
+                                .truncate(),
                         )
                         .on_hover_text(&issue.message)
                         .clicked()
                     {
                         *pick = Some(Pick::Issue(i))
                     }
+                    ui.colored_label(color, &issue.message);
                     if self.selected == i {
-                        ui.label(&issue.message);
                         if let Some(c) = &self.fix {
-                            ui.monospace(format!("+  {}", c.insert));
+                            for (prefix, word, tint) in [
+                                ("−", &self.previous, color),
+                                ("+", &c.insert, widgets::ok_color(ui)),
+                            ] {
+                                egui::Frame::new()
+                                    .fill(tint.gamma_multiply(0.12))
+                                    .inner_margin(6.)
+                                    .corner_radius(4.)
+                                    .show(ui, |ui| {
+                                        ui.set_min_width(ui.available_width());
+                                        ui.label(
+                                            RichText::new(format!("{prefix}  {word}"))
+                                                .monospace()
+                                                .color(tint),
+                                        );
+                                    });
+                            }
+                            ui.add_space(5.);
                             if ui.add(widgets::primary(tr!("Исправить"), pal)).clicked() {
                                 *pick = Some(Pick::Fix)
                             }

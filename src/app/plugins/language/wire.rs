@@ -28,6 +28,7 @@ pub(super) struct Job {
 }
 pub(super) enum Event {
     Ready,
+    Signature(u64, String),
     Failed(String),
     Diagnostics(u64, Value),
     Reply(u64, Query, Value),
@@ -246,6 +247,13 @@ fn run(
                     json!({"jsonrpc":"2.0","id":job.seq,"method":method,"params":params}),
                     stop,
                 )?;
+                if job.query == Query::Define {
+                    write(
+                        ch,
+                        json!({"jsonrpc":"2.0","id":format!("hover-{}",job.seq),"method":"textDocument/hover","params":params}),
+                        stop,
+                    )?;
+                }
                 pending = Some((job.seq, job.query));
                 start = Instant::now();
             }
@@ -290,6 +298,25 @@ fn run(
                     emit(Event::Diagnostics(
                         version,
                         v["params"]["diagnostics"].take(),
+                    ))
+                }
+            } else if let Some(seq) = v["id"]
+                .as_str()
+                .and_then(|id| id.strip_prefix("hover-"))
+                .and_then(|n| n.parse().ok())
+            {
+                let parts = &v["result"]["contents"];
+                let part = parts.get(0).unwrap_or(parts);
+                if let Some(text) = part.get("value").unwrap_or(part).as_str() {
+                    let signature = text
+                        .lines()
+                        .filter(|line| !line.starts_with("```") && line.trim() != "<?php")
+                        .take(4)
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    emit(Event::Signature(
+                        seq,
+                        signature.trim().chars().take(360).collect(),
                     ))
                 }
             } else if let Some(id) = v["id"].as_u64() {

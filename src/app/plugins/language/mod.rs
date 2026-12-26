@@ -3,7 +3,7 @@ mod view;
 mod wire;
 
 use super::super::*;
-use crate::remote::{self, JournalHost, Protocol};
+use crate::remote::{self, JournalHost};
 use crate::text::editor::{DecoKind, Decoration};
 use serde_json::Value;
 use std::sync::{
@@ -21,7 +21,7 @@ struct Target {
 impl Target {
     fn new(doc: &Document, remotes: &[RemotePanel], extensions: &[String]) -> Option<Self> {
         let (name, path) = doc.remote.as_ref()?;
-        if doc.rope.len_bytes() > 2 * 1024 * 1024
+        if doc.rope().len_bytes() > 2 * 1024 * 1024
             || !model::path_ok(path, "/")
             || !extensions.iter().any(|e| {
                 path.rsplit_once('.')
@@ -38,10 +38,7 @@ impl Target {
         if sources.any(|p| p.journal_host() != Some(&host)) {
             return None;
         }
-        let profile = panel.store.find::<remote::Profile>(name)?;
-        if profile.protocol != Protocol::Sftp || JournalHost::from(profile) != host {
-            return None;
-        }
+        panel.language_profile()?;
         Some(Self {
             host,
             session: panel.source_session()?,
@@ -88,6 +85,8 @@ pub(in crate::app) struct Language {
     issues: Vec<Issue>,
     selected: usize,
     fix: Option<model::Change>,
+    previous: String,
+    signature: String,
     definition: Option<(String, usize)>,
     queued: Option<Query>,
     waiting: bool,
@@ -114,6 +113,7 @@ impl Language {
         self.issues.clear();
         self.selected = 0;
         self.fix = None;
+        self.signature.clear();
         self.definition = None;
         self.dirty = true;
         self.waiting = false;
@@ -129,6 +129,7 @@ impl Language {
             self.changes.clear()
         }
         if q == Query::Define {
+            self.signature.clear();
             self.definition = None
         }
         if matches!(q, Query::Fix(_)) {
@@ -232,8 +233,8 @@ impl Language {
             self.revision = Some(stamp);
             self.version += 1;
             self.cursor = at;
-            let start = model::word(&d.rope, at).start;
-            let before = d.rope.slice(start.saturating_sub(4)..start).to_string();
+            let start = model::word(&d.rope(), at).start;
+            let before = d.rope().slice(start.saturating_sub(4)..start).to_string();
             if editing
                 && self.tab != "settings"
                 && self.triggers.iter().any(|s| before.ends_with(s))
@@ -261,6 +262,7 @@ impl Language {
         }
         while let Some(event) = self.client.as_ref().and_then(Client::poll) {
             match event {
+                Event::Signature(seq, text) if seq == self.seq => self.signature = text,
                 Event::Ready => self.ready = true,
                 Event::Failed(s) => {
                     self.disconnect();
@@ -308,9 +310,9 @@ impl Language {
             .flatten()
             .take(200)
             .filter_map(|x| {
-                let span = model::range(&d.rope, &x["range"])?;
+                let span = model::range(&d.rope(), &x["range"])?;
                 Some(Issue {
-                    line: d.rope.char_to_line(span.start),
+                    line: d.rope().char_to_line(span.start),
                     span,
                     message: x["message"].as_str()?.chars().take(360).collect(),
                     severity: x["severity"].as_u64().unwrap_or(1),
@@ -327,11 +329,12 @@ impl Language {
     fn reply(&mut self, d: &Document, q: Query, v: Value) {
         self.waiting = false;
         match q {
-            Query::Complete => self.changes = model::choices(&d.rope, self.cursor, &v, false),
+            Query::Complete => self.changes = model::choices(&d.rope(), self.cursor, &v, false),
             Query::Fix(i) if i == self.selected => {
                 if let Some(issue) = self.issues.get(i) {
-                    let choices = model::choices(&d.rope, issue.span.start, &v, true);
+                    let choices = model::choices(&d.rope(), issue.span.start, &v, true);
                     if choices.len() == 1 && choices.first().is_some_and(|c| c.span == issue.span) {
+                        self.previous = d.rope().slice(issue.span.clone()).to_string();
                         self.fix = choices.into_iter().next()
                     }
                 }
@@ -383,47 +386,137 @@ fn credentials(t: &Target, remotes: &[RemotePanel]) -> Option<(remote::Profile, 
     let p = remotes
         .iter()
         .find(|p| p.source_session().is_some_and(|s| s.ptr_eq(&t.session)))?;
-    let (profile, key) = p.store.host_with_key(&t.host.name)?;
-    (JournalHost::from(&profile) == t.host && profile.protocol == Protocol::Sftp)
-        .then_some((profile, key))
+    let (profile, key) = p.language_profile()?;
+    (JournalHost::from(profile) == t.host).then(|| (profile.clone(), key))
 }
 
 use view::Pick;
+impl Language {
+    fn register(&mut self, key: u64, plugin: usize, spec: Value) {
+        if self.owner != Some((key, plugin)) {
+            let strings = |field: &str| {
+                spec[field]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|s| s.as_str().map(str::to_owned))
+                    .collect()
+            };
+            *self = Self {
+                owner: Some((key, plugin)),
+                extensions: strings("extensions"),
+                triggers: strings("triggers"),
+                tab: "diagnostics".into(),
+                ..Default::default()
+            };
+        }
+        if let Some(page) = spec["page"].as_str()
+            && page != "resume"
+        {
+            self.navigate(page)
+        }
+    }
+    fn take_marks(&mut self) -> Option<(u64, Vec<Decoration>)> {
+        self.dirty = false;
+        self.revision
+            .filter(|_| !self.issues.is_empty())
+            .map(|(id, _)| (id, self.decorations()))
+    }
+    fn jump_ready(&self) -> bool {
+        self.jump && self.definition.is_some()
+    }
+    fn key(&mut self, ctx: &egui::Context, completion_open: bool) -> Option<Pick> {
+        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F12)) {
+            self.navigate("define");
+            self.jump = true;
+        } else if self.keyboard
+            && !self.changes.is_empty()
+            && self.tab == "complete"
+            && !completion_open
+            && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter))
+        {
+            return Some(Pick::Insert(0));
+        }
+        None
+    }
+    fn permission(&mut self, allow: bool, remotes: &[RemotePanel]) {
+        let Some(t) = self.target.clone() else { return };
+        self.disconnect();
+        self.grants.retain(|g| !g.target.matches(&t));
+        if !allow {
+            return;
+        }
+        if let Some((profile, Some(fingerprint))) = credentials(&t, remotes)
+            && t.live()
+            && model::path_ok(&t.path, &self.root)
+            && crate::plugins::gate::language_host(&profile, &fingerprint)
+        {
+            self.grants.push(Grant {
+                target: t,
+                root: self.root.clone(),
+                key: fingerprint,
+            });
+            self.tab = "diagnostics".into();
+        } else {
+            self.error = tr!("Проверьте подключение и ключ SSH.").into()
+        }
+    }
+    fn edit(&mut self, pick: Pick, doc: &mut Document) -> bool {
+        if let Pick::Issue(index) = pick {
+            if let Some(issue) = self.issues.get(index) {
+                doc.move_to(issue.span.start, false);
+                self.selected = index;
+                self.request(Query::Fix(index));
+                return true;
+            }
+            return false;
+        }
+        let change = if let Pick::Insert(i) = pick {
+            self.changes.get(i)
+        } else {
+            self.fix.as_ref()
+        };
+        if let Some(c) = change {
+            doc.replace(
+                c.span.clone(),
+                &c.insert,
+                crate::text::document::EditKind::Other,
+            );
+            self.tab = "diagnostics".into();
+            self.revision = None;
+            self.clear();
+            return true;
+        }
+        false
+    }
+    fn travel(&mut self, back: bool, doc: &Document) -> Option<Action> {
+        if back {
+            self.back = None;
+            return Some(Action::Travel(false));
+        }
+        let (path, line) = self.definition.clone()?;
+        let t = self.target.as_ref()?;
+        if !t.live() || !model::path_ok(&path, &self.root) {
+            return None;
+        }
+        self.jump = false;
+        self.back = Some((t.path.clone(), doc.cursor_line_col().0));
+        Some(Action::SourceLine(t.host.clone(), path, line))
+    }
+}
 impl TrorApp {
     pub(in crate::app) fn register_language(&mut self, plugin: usize, id: String, spec: Value) {
         let Some(w) = self.plugins.worker(plugin) else {
             return;
         };
-        let key = dock::plugin_key(w.id(), &id);
-        if !self
-            .plugin_panels
-            .get(&key)
-            .is_some_and(|p| p.plugin == plugin)
-        {
+        if !w.panels().iter().any(|panel| panel.id == id) {
             return;
         }
+        let key = dock::plugin_key(w.id(), &id);
         if self.language.owner != Some((key, plugin)) {
-            self.reset_language();
-            self.language.owner = Some((key, plugin));
-            self.language.extensions = spec["extensions"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|s| s.as_str().map(str::to_owned))
-                .collect();
-            self.language.triggers = spec["triggers"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|s| s.as_str().map(str::to_owned))
-                .collect();
-            self.language.tab = "diagnostics".into();
+            self.reset_language()
         }
-        if let Some(page) = spec["page"].as_str()
-            && page != "resume"
-        {
-            self.language.navigate(page);
-        }
+        self.language.register(key, plugin, spec);
     }
     pub(in crate::app) fn reset_language(&mut self) {
         if let Some((_, plugin)) = self.language.owner {
@@ -441,11 +534,8 @@ impl TrorApp {
                 true
             }
         });
-        if let Some((id, _)) = self.language.revision
-            && !self.language.issues.is_empty()
-        {
-            self.plugin_decos
-                .insert((id, plugin, "lsp".into()), self.language.decorations());
+        if let Some((id, items)) = self.language.take_marks() {
+            self.plugin_decos.insert((id, plugin, "lsp".into()), items);
             if !changed.contains(&id) {
                 changed.push(id)
             }
@@ -460,7 +550,6 @@ impl TrorApp {
             all.sort_by_key(|d| (d.start, d.end));
             self.decorations.insert(id, all);
         }
-        self.language.dirty = false;
     }
     pub(in crate::app) fn poll_language(&mut self, now: f64) {
         let Some((key, p)) = self.language.owner else {
@@ -478,7 +567,7 @@ impl TrorApp {
         if self.language.dirty {
             self.mark_language(p)
         }
-        if self.language.jump && self.language.definition.is_some() {
+        if self.language.jump_ready() {
             self.language_action(Pick::Open)
         }
     }
@@ -496,20 +585,12 @@ impl TrorApp {
         {
             return;
         }
-        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F12)) {
-            self.language.navigate("define");
-            self.language.jump = true;
-        } else if self.language.keyboard
-            && !self.language.changes.is_empty()
-            && self.language.tab == "complete"
-            && !self.complete.open
-            && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter))
-        {
-            self.language_action(Pick::Insert(0));
+        if let Some(pick) = self.language.key(ctx, self.complete.open) {
+            self.language_action(pick)
         }
     }
     pub(in crate::app) fn language_view(&mut self, key: u64, ui: &mut Ui, pal: &Palette) -> bool {
-        if self.language.owner.is_none_or(|(k, _)| k != key) {
+        if !matches!(self.language.owner, Some((k, _)) if k == key) {
             return false;
         }
         let pick = egui::Frame::new()
@@ -528,95 +609,41 @@ impl TrorApp {
         let l = &mut self.language;
         match pick {
             Pick::Page(page) => {
-                if let Some(panel) = self.plugin_panels.get(&key) {
-                    let msg = serde_json::json!({"method":"event","params":{"name":"panel","panel":panel.panel,"id":page,"value":null}});
+                if let Some(w) = self.plugins.worker(p)
+                    && let Some(panel) = w
+                        .panels()
+                        .iter()
+                        .find(|def| dock::plugin_key(w.id(), &def.id) == key)
+                {
+                    let msg = serde_json::json!({"method":"event","params":{"name":"panel","panel":panel.id,"id":page,"value":null}});
                     self.plugin_send(p, msg, self.active_target());
                 }
             }
             Pick::Disable => {
                 if let Some(w) = self.plugins.worker(p) {
-                    let id = w.id().to_owned();
-                    dock::hide(&mut self.dock, Pane::Plugin(key));
-                    self.settings.attach(Pane::Plugin(key));
-                    self.plugins
-                        .reload_with(self.settings.switch_plugin(id, false));
-                    self.plugin_decos.clear();
-                    self.decorations.clear();
-                    self.sync_plugin_panels();
+                    self.queued
+                        .push(Action::DisablePlugin(w.id().to_owned(), key));
                 }
             }
             Pick::Grant | Pick::Revoke => {
-                let Some(t) = l.target.clone() else { return };
-                l.disconnect();
-                l.grants.retain(|g| !g.target.matches(&t));
-                if matches!(pick, Pick::Grant) {
-                    if let Some((profile, Some(fingerprint))) = credentials(&t, &self.remotes)
-                        && t.live()
-                        && model::path_ok(&t.path, &l.root)
-                        && crate::plugins::gate::language_host(&profile, &fingerprint)
-                    {
-                        l.grants.push(Grant {
-                            target: t,
-                            root: l.root.clone(),
-                            key: fingerprint,
-                        });
-                        l.tab = "diagnostics".into();
-                    } else {
-                        l.error = tr!("Проверьте подключение и ключ SSH.").into()
-                    }
-                }
+                l.permission(matches!(pick, Pick::Grant), &self.remotes);
                 self.mark_language(p);
             }
             _ if !l.current(self.docs.get(self.active)) => return,
-            Pick::Issue(index) => {
-                if let Some(issue) = l.issues.get(index)
-                    && let Some(doc) = self.docs.get_mut(self.active)
+            Pick::Issue(_) | Pick::Insert(_) | Pick::Fix => {
+                if let Some(d) = self.docs.get_mut(self.active)
+                    && l.edit(pick, d)
                 {
-                    doc.move_to(issue.span.start, false);
-                    l.selected = index;
-                    l.request(Query::Fix(index));
-                    self.focus_editor = true;
-                }
-            }
-            Pick::Insert(_) | Pick::Fix => {
-                let change = if let Pick::Insert(i) = pick {
-                    l.changes.get(i)
-                } else {
-                    l.fix.as_ref()
-                };
-                if let Some(c) = change
-                    && let Some(d) = self.docs.get_mut(self.active)
-                {
-                    d.replace(
-                        c.span.clone(),
-                        &c.insert,
-                        crate::text::document::EditKind::Other,
-                    );
-                    l.tab = "diagnostics".into();
-                    l.revision = None;
-                    l.clear();
                     self.focus_editor = true;
                     self.complete.close();
                 }
             }
-            Pick::Open => {
-                if let Some((path, line)) = l.definition.clone()
-                    && let Some(t) = &l.target
-                    && t.live()
-                    && model::path_ok(&path, &l.root)
+            Pick::Open | Pick::Back => {
+                if let Some(d) = self.docs.get(self.active)
+                    && let Some(action) = l.travel(matches!(pick, Pick::Back), d)
                 {
-                    l.jump = false;
-                    l.back = self
-                        .docs
-                        .get(self.active)
-                        .map(|d| (t.path.clone(), d.cursor_line_col().0));
-                    self.queued
-                        .push(Action::SourceLine(t.host.clone(), path, line));
+                    self.queued.push(action)
                 }
-            }
-            Pick::Back => {
-                l.back = None;
-                self.travel(false)
             }
         }
         self.ctx.request_repaint();

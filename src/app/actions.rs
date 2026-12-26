@@ -524,6 +524,14 @@ impl TrorApp {
             }
             Action::PluginsManage => self.manager = Some(Default::default()),
             Action::Agents => self.mcp_window = true,
+            Action::DisablePlugin(id, key) => {
+                dock::hide(&mut self.dock, Pane::Plugin(key));
+                self.settings.attach(Pane::Plugin(key));
+                self.plugins.reload_with(self.settings.switch_plugin(id, false));
+                self.plugin_decos.clear();
+                self.decorations.clear();
+                self.sync_plugin_panels();
+            }
             Action::PluginsReload => {
                 self.plugins.reload();
                 self.plugin_decos.clear();
