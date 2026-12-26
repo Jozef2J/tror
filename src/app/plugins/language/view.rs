@@ -234,29 +234,29 @@ impl Language {
                         *pick = Some(Pick::Issue(i))
                     }
                     ui.colored_label(color, &issue.message);
-                    if self.selected == i {
-                        if let Some(c) = &self.fix {
-                            for (prefix, word, tint) in [
-                                ("−", &self.previous, color),
-                                ("+", &c.insert, widgets::ok_color(ui)),
-                            ] {
-                                egui::Frame::new()
-                                    .fill(tint.gamma_multiply(0.12))
-                                    .inner_margin(6.)
-                                    .corner_radius(4.)
-                                    .show(ui, |ui| {
-                                        ui.set_min_width(ui.available_width());
-                                        ui.label(
-                                            RichText::new(format!("{prefix}  {word}"))
-                                                .monospace()
-                                                .color(tint),
-                                        );
-                                    });
-                            }
-                            ui.add_space(5.);
-                            if ui.add(widgets::primary(tr!("Исправить"), pal)).clicked() {
-                                *pick = Some(Pick::Fix)
-                            }
+                    if self.selected == i
+                        && let Some(c) = &self.fix
+                    {
+                        for (prefix, word, tint) in [
+                            ("−", &self.previous, color),
+                            ("+", &c.insert, widgets::ok_color(ui)),
+                        ] {
+                            egui::Frame::new()
+                                .fill(tint.gamma_multiply(0.12))
+                                .inner_margin(6.)
+                                .corner_radius(4.)
+                                .show(ui, |ui| {
+                                    ui.set_min_width(ui.available_width());
+                                    ui.label(
+                                        RichText::new(format!("{prefix}  {word}"))
+                                            .monospace()
+                                            .color(tint),
+                                    );
+                                });
+                        }
+                        ui.add_space(5.);
+                        if ui.add(widgets::primary(tr!("Исправить"), pal)).clicked() {
+                            *pick = Some(Pick::Fix)
                         }
                     }
                 }
