@@ -7,6 +7,12 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
+pub(crate) fn language_host(profile: &crate::remote::Profile, key: &str) -> bool {
+    profile.protocol == crate::remote::Protocol::Sftp
+        && !profile.host.trim().is_empty()
+        && !key.trim().is_empty()
+}
+
 pub enum Question {
     Action {
         kind: String,

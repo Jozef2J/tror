@@ -180,6 +180,10 @@ pub mod host {
         unit("pick", json!({ "id": id, "title": title, "items": items }))
     }
 
+    pub fn language(id: &str, provider: Value) -> Result<(), String> {
+        unit("language", json!({ "id": id, "provider": provider }))
+    }
+
     pub fn panel(id: &str, ui: Value) -> Result<(), String> {
         unit("panel", json!({ "id": id, "ui": ui }))
     }

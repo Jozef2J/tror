@@ -5,6 +5,7 @@ impl TrorApp {
         if self.capturing.is_some() {
             return;
         }
+        self.language_key(ctx);
         let keys = self.settings.shortcuts();
         let mut extra: Vec<(String, Action)> = Vec::new();
         extra.push(("Ctrl+Shift+G".into(), Action::Scm));
