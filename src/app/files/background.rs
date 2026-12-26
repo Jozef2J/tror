@@ -1,4 +1,5 @@
 use super::*;
+use crate::widgets;
 use crate::text::file::FileImage;
 use std::io::Read;
 use std::sync::Arc;
@@ -288,16 +289,99 @@ impl TrorApp {
     }
 
     pub(in crate::app) fn file_bar(&mut self, ui: &mut Ui, id: Option<u64>, pal: &Palette, actions: &mut Vec<Action>) {
-        use crate::widgets;
+        let active = self.docs.get(self.active).filter(|d| Some(d.id) == id);
+        let transfer = self.active_transfer(id.unwrap_or(u64::MAX));
+        self.file_jobs.bar(ui, active, pal, actions, &mut self.search, transfer);
+    }
+}
+
+fn transfer_bar(ui: &mut Ui, pal: &Palette, doc: u64, t: &crate::remote::EditorTransfer) {
+    let (name, done, total, seconds) = t.status();
+    let title = if t.saving(doc) {
+        if done == 0 {
+            tr!("Проверка версии на сервере").to_owned()
+        } else if ui.available_width() > 700.0 {
+            tr!("Сохранение на сервере · Новые правки останутся во вкладке").to_owned()
+        } else {
+            tr!("Сохранение на сервере").to_owned()
+        }
+    } else {
+        if ui.add(widgets::secondary(tr!("Отменить"), pal)).clicked() {
+            t.cancel_open();
+        }
+        tf!("Загрузка {name}", "Loading {name}")
+    };
+    meter(ui, pal, &title, done, total, seconds);
+}
+
+fn search_bar(ui: &mut Ui, pal: &Palette, actions: &mut Vec<Action>, find: &mut SearchState, percent: usize, stopped: bool) {
+    if widgets::icon_hint(ui, pal, Icon::Close, tr!("Закрыть (Esc)")).clicked() {
+        actions.push(Action::CloseSearch);
+    }
+    if stopped {
+        if ui.add(widgets::secondary(tr!("Повторить"), pal)).clicked() {
+            find.resume();
+        }
+    } else if ui.add(widgets::secondary(tr!("Остановить"), pal)).clicked() {
+        find.stop();
+    }
+    if ui.available_width() > 310.0 {
+        if icon_button(ui, pal, Icon::Down).clicked() {
+            find.step(Pending::Next);
+        }
+        if icon_button(ui, pal, Icon::Up).clicked() {
+            find.step(Pending::Prev);
+        }
+    }
+    let count = find.match_count();
+    let query = &find.query;
+    let title = if stopped {
+        tf!("Остановлено · Найдено {count}", "Stopped · Found {count}")
+    } else {
+        tf!("Найдено {count} · {query}", "Found {count} · {query}")
+    };
+    meter(ui, pal, &title, percent as u64, 100, 0.0);
+}
+
+fn changes_bar(ui: &mut Ui, pal: &Palette, actions: &mut Vec<Action>, time: String, remote: bool) {
+    let label = if ui.available_width() > 280.0 { tr!("Сохранить правки") } else { tr!("Сохранить") };
+    if ui.add(widgets::primary(label, pal)).clicked() {
+        actions.push(Action::Save);
+    }
+    if ui.available_width() > 620.0 {
+        ui.label(RichText::new("Ctrl + S").small().color(pal.subtext));
+    }
+    let label = if ui.available_width() > 440.0 {
+        if remote {
+            tf!("Версия сохранена на сервере в {time} · Есть более свежие правки", "Saved to the server at {time} · Newer edits pending")
+        } else {
+            tf!("Файл сохранён в {time} · Есть более свежие правки", "Saved at {time} · Newer edits pending")
+        }
+    } else {
+        tr!("Есть более свежие правки").to_owned()
+    };
+    ui.add(egui::Label::new(label).truncate());
+}
+
+impl Jobs {
+    fn bar(
+        &mut self,
+        ui: &mut Ui,
+        active: Option<&Document>,
+        pal: &Palette,
+        actions: &mut Vec<Action>,
+        find: &mut SearchState,
+        transfer: Option<Arc<crate::remote::EditorTransfer>>,
+    ) {
+        let id = active.map(|d| d.id);
         if ui.available_height() < 100.0 || ui.available_width() < 150.0 {
             return;
         }
         let doc = id.unwrap_or(u64::MAX);
-        let transfer = self.active_transfer(doc);
-        let reading = self.file_jobs.reading();
-        let writing = self.file_jobs.writing(doc);
-        let search = self.search.progress().filter(|_| id.is_some());
-        let newer = self.docs.get(self.active).filter(|d| d.id == doc).and_then(|d| self.file_jobs.notice(d));
+        let reading = self.reading();
+        let writing = self.writing(doc);
+        let search = find.progress().filter(|_| id.is_some());
+        let newer = active.and_then(|d| self.notice(d));
         if transfer.is_none() && reading.is_none() && !writing && search.is_none() && newer.is_none() {
             return;
         }
@@ -310,22 +394,7 @@ impl TrorApp {
             .show(ui, |ui| {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if let Some(t) = transfer {
-                        let (name, done, total, seconds) = t.status();
-                        let title = if t.saving(doc) {
-                            if done == 0 {
-                                tr!("Проверка версии на сервере").to_owned()
-                            } else if ui.available_width() > 700.0 {
-                                tr!("Сохранение на сервере · Новые правки останутся во вкладке").to_owned()
-                            } else {
-                                tr!("Сохранение на сервере").to_owned()
-                            }
-                        } else {
-                            if ui.add(widgets::secondary(tr!("Отменить"), pal)).clicked() {
-                                t.cancel_open();
-                            }
-                            tf!("Загрузка {name}", "Loading {name}")
-                        };
-                        meter(ui, pal, &title, done, total, seconds);
+                        transfer_bar(ui, pal, doc, &t);
                     } else if let Some((title, cancel, done, size, seconds)) = reading {
                         if ui.add(widgets::secondary(tr!("Отменить"), pal)).clicked() {
                             cancel.store(true, Ordering::Relaxed);
@@ -335,53 +404,12 @@ impl TrorApp {
                         ui.spinner();
                         ui.add(egui::Label::new(tr!("Подготовка к сохранению…")).truncate());
                     } else if let Some((percent, stopped)) = search {
-                        if widgets::icon_hint(ui, pal, Icon::Close, tr!("Закрыть (Esc)")).clicked() {
-                            actions.push(Action::CloseSearch);
-                        }
-                        if stopped {
-                            if ui.add(widgets::secondary(tr!("Повторить"), pal)).clicked() {
-                                self.search.resume();
-                            }
-                        } else if ui.add(widgets::secondary(tr!("Остановить"), pal)).clicked() {
-                            self.search.stop();
-                        }
-                        if ui.available_width() > 310.0 {
-                            if icon_button(ui, pal, Icon::Down).clicked() {
-                                self.search.step(Pending::Next);
-                            }
-                            if icon_button(ui, pal, Icon::Up).clicked() {
-                                self.search.step(Pending::Prev);
-                            }
-                        }
-                        let count = self.search.match_count();
-                        let query = &self.search.query;
-                        let title = if stopped {
-                            tf!("Остановлено · Найдено {count}", "Stopped · Found {count}")
-                        } else {
-                            tf!("Найдено {count} · {query}", "Found {count} · {query}")
-                        };
-                        meter(ui, pal, &title, percent as u64, 100, 0.0);
+                        search_bar(ui, pal, actions, find, percent, stopped);
                     } else if let Some((time, remote)) = newer {
                         if icon_button(ui, pal, Icon::Close).clicked() {
-                            self.file_jobs.forget(doc);
+                            self.forget(doc);
                         }
-                        let label = if ui.available_width() > 280.0 { tr!("Сохранить правки") } else { tr!("Сохранить") };
-                        if ui.add(widgets::primary(label, pal)).clicked() {
-                            actions.push(Action::Save);
-                        }
-                        if ui.available_width() > 620.0 {
-                            ui.label(RichText::new("Ctrl + S").small().color(pal.subtext));
-                        }
-                        let label = if ui.available_width() > 440.0 {
-                            if remote {
-                                tf!("Версия сохранена на сервере в {time} · Есть более свежие правки", "Saved to the server at {time} · Newer edits pending")
-                            } else {
-                                tf!("Файл сохранён в {time} · Есть более свежие правки", "Saved at {time} · Newer edits pending")
-                            }
-                        } else {
-                            tr!("Есть более свежие правки").to_owned()
-                        };
-                        ui.add(egui::Label::new(label).truncate());
+                        changes_bar(ui, pal, actions, time, remote);
                     }
                 });
             });
