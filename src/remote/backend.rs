@@ -536,13 +536,20 @@ impl Backend {
     }
 
     pub(super) fn download_limited(&mut self,path:&str,progress:&dyn Fn(u64,u64),limit:usize)->Result<Vec<u8>,String>{
+        self.read_editor(path, progress, limit, &AtomicBool::new(false))
+    }
+
+    pub(super) fn read_editor(&mut self, path: &str, progress: &dyn Fn(u64, u64), limit: usize, cancel: &AtomicBool) -> Result<Vec<u8>, String> {
+        if cancel.load(Ordering::Relaxed) {
+            return Ok(Vec::new());
+        }
         let mut data = Vec::new();
         let mut buf = vec![0u8; CHUNK];
         match self {
             Backend::Sftp { sftp, .. } => {
                 let mut file = sftp.open(Path::new(path)).map_err(|e| e.to_string())?;
                 let total = file.stat().ok().and_then(|s| s.size).unwrap_or(0);
-                loop {
+                while !cancel.load(Ordering::Relaxed) {
                     let n = file.read(&mut buf).map_err(|e| e.to_string())?;
                     if n == 0 {
                         break;
@@ -555,7 +562,7 @@ impl Backend {
             Backend::Ftp(ftp) => {
                 let total = ftp.size(path).unwrap_or(0) as u64;
                 ftp.retr(path, |reader| {
-                    loop {
+                    while !cancel.load(Ordering::Relaxed) {
                         let n = reader
                             .read(&mut buf)
                             .map_err(suppaftp::FtpError::ConnectionError)?;
@@ -568,7 +575,7 @@ impl Backend {
                     }
                     Ok(())
                 })
-                .map_err(|e| e.to_string())?;
+                .or_else(|e| if cancel.load(Ordering::Relaxed) { Ok(()) } else { Err(e.to_string()) })?;
             }
         }
         Ok(data)

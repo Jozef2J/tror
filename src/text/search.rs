@@ -50,8 +50,10 @@ struct Found {
     truncated: bool,
 }
 
+mod scan;
+
 struct Job {
-    rx: Receiver<Found>,
+    rx: Receiver<scan::Batch>,
     cancel: Arc<AtomicBool>,
 }
 
@@ -78,6 +80,8 @@ pub struct SearchState {
     re: Option<Regex>,
     key: Option<Key>,
     job: Option<Job>,
+    percent: usize,
+    stopped: bool,
 }
 
 fn find_all(rope: &Rope, re: &Regex, cancel: &AtomicBool) -> Option<Found> {
@@ -254,6 +258,10 @@ impl SearchState {
     pub fn close(&mut self) {
         self.open = false;
         self.pending = None;
+        if self.searching() || self.stopped {
+            self.stop();
+            self.key = None;
+        }
     }
 
     pub fn has_query(&self) -> bool {
@@ -315,7 +323,9 @@ impl SearchState {
         } else if s.query.is_empty() {
             RichText::new("")
         } else if s.searching() {
-            RichText::new(tr!("поиск…")).color(pal.subtext)
+            RichText::new(format!("{} · {}%", s.matches.len(), s.percent)).color(pal.subtext)
+        } else if s.stopped {
+            RichText::new(tf!("Найдено {}", "Found {}", s.matches.len())).color(pal.subtext)
         } else if let Some((current, total)) = s.visual {
             match (current, total) {
                 (_, 0) => RichText::new(tr!("нет совпадений")).color(pal.warn),
@@ -536,6 +546,23 @@ impl SearchState {
         self.job.is_some()
     }
 
+    pub fn progress(&self) -> Option<(usize, bool)> {
+        (self.open && (self.searching() || self.stopped)).then_some((self.percent, self.stopped))
+    }
+
+    pub fn stop(&mut self) {
+        if let Some(job) = self.job.take() {
+            job.cancel.store(true, Ordering::Relaxed);
+            self.pending = None;
+            self.stopped = true;
+        }
+    }
+
+    pub fn resume(&mut self) {
+        self.key = None;
+        self.stopped = false;
+    }
+
     fn build(&self) -> Result<Regex, String> {
         if self.extended && !self.regex {
             pattern(&unescape(&self.query), false, self.case, self.word)
@@ -545,12 +572,16 @@ impl SearchState {
     }
 
     pub fn update(&mut self, doc: &Document, ctx: Option<&egui::Context>) {
-        if let Some(job) = &self.job
-            && let Ok(found) = job.rx.try_recv()
-        {
-            self.matches = found.matches;
-            self.truncated = found.truncated;
-            self.job = None;
+        if let Some(job) = &self.job {
+            while let Ok(batch) = job.rx.try_recv() {
+                self.matches.extend(batch.matches);
+                self.percent = batch.percent;
+                if batch.done {
+                    self.truncated = batch.truncated;
+                    self.job = None;
+                    break;
+                }
+            }
         }
         let key = Key {
             doc: doc.id,
@@ -567,6 +598,8 @@ impl SearchState {
         if let Some(job) = self.job.take() {
             job.cancel.store(true, Ordering::Relaxed);
         }
+        self.stopped = false;
+        self.percent = 0;
         self.key = Some(key);
         self.matches.clear();
         self.truncated = false;
@@ -590,11 +623,15 @@ impl SearchState {
                 let rope = doc.rope();
                 let flag = cancel.clone();
                 let ctx = ctx.clone();
+                let literal = (!self.regex).then(|| {
+                    if self.extended { unescape(&self.query).chars().count() } else { self.query.chars().count() }
+                });
                 std::thread::spawn(move || {
-                    if let Some(found) = find_all(&rope, &re, &flag) {
-                        let _ = tx.send(found);
-                        ctx.request_repaint();
-                    }
+                    scan::scan(&rope, &re, literal, &flag, |batch| {
+                        if tx.send(batch).is_ok() {
+                            ctx.request_repaint();
+                        }
+                    });
                 });
                 self.job = Some(Job { rx, cancel });
             }
@@ -717,7 +754,9 @@ impl SearchState {
                 self.update(doc, ctx);
             }
             Pending::FromAnchor | Pending::Next | Pending::Prev => {
-                if self.searching() {
+                if self.searching() && (self.matches.is_empty()
+                    || (pending == Pending::FromAnchor && self.matches.last().is_some_and(|m| m.0 < doc.selection().start)))
+                {
                     return;
                 }
                 self.pending = None;

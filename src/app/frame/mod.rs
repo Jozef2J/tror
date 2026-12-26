@@ -329,6 +329,7 @@ impl eframe::App for TrorApp {
             .filter_map(|d| d.path.clone())
             .collect();
         self.find_files.note_unsaved(&unsaved);
+        self.poll_files(now);
         self.poll_follows(now);
         self.poll_navigation(&ctx);
         let found = self.find_files.poll().or(self.find_out.take());
@@ -413,6 +414,9 @@ impl eframe::App for TrorApp {
             .show_separator_line(true)
             .show(ui, |ui| self.status_bar(ui, &pal));
 
+        if self.docs.is_empty() {
+            self.file_bar(ui, None, &pal, &mut actions);
+        }
         let docs = &self.docs;
         self.settings.keep_detached(|pane| match pane {
             Pane::Doc(id) => docs.iter().any(|d| d.id == *id),

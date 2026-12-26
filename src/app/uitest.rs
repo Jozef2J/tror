@@ -1593,3 +1593,34 @@ fn ui_minimap_keeps_the_grab_point_and_selection() {
     h.run_steps(4);
     assert!(!h.state().settings.edit.minimap);
 }
+
+#[test]
+#[ignore]
+fn ui_large_file_async_open_save_and_edit() {
+    let home = sandbox("large-open");
+    let path = home.join("offers.xml");
+    let text = "<offer>массив</offer>\n".repeat(90000);
+    std::fs::write(&path, &text).unwrap();
+    let mut h = app();
+    h.state_mut().open_interactive(&path, 1.0);
+    h.state_mut().open_interactive(&path, 1.0);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !h.state().docs.iter().any(|d| d.path.as_ref() == Some(&path)) {
+        assert!(std::time::Instant::now() < until);
+        h.run_steps(2);
+    }
+    let app = h.state_mut();
+    let index = app.active;
+    assert_eq!(app.docs.iter().filter(|d| d.path.as_ref() == Some(&path)).count(), 1);
+    app.docs[index].insert_text("A");
+    assert!(!app.save(index, 2.0));
+    app.docs[index].insert_text("B");
+    while !h.state().file_jobs.has_notice(h.state().docs[index].id) {
+        assert!(std::time::Instant::now() < until);
+        h.run_steps(2);
+    }
+    h.run_steps(3);
+    assert!(h.state().docs[index].dirty());
+    assert!(std::fs::read_to_string(path).unwrap().starts_with("A<offer>"));
+    assert!(h.state().docs[index].text().starts_with("AB<offer>"));
+}

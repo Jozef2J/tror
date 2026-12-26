@@ -247,6 +247,7 @@ impl TrorApp {
         }
         if active {
             self.search.leave_visual();
+            self.file_bar(ui, Some(id), pal, actions);
         }
         let look = self.settings.look();
         let (wrap, font_size, line_spacing) =

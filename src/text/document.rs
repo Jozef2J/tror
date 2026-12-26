@@ -231,6 +231,7 @@ pub struct Document {
     saved_version: u64,
     next_version: u64,
     format_changed: bool,
+    pub(super) format_pending: bool,
     pub sel: (usize, usize),
     pub extra: Vec<(usize, usize)>,
     pub block: Option<((usize, f64), (usize, f64))>,
@@ -295,6 +296,7 @@ impl Document {
             saved_version: 0,
             next_version: 1,
             format_changed: false,
+            format_pending: false,
             sel: (0, 0),
             extra: Vec::new(),
             block: None,
@@ -327,6 +329,10 @@ impl Document {
 
     pub fn open(id: u64, path: &Path) -> Result<Self, String> {
         let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+        Self::open_bytes(id, path, bytes)
+    }
+
+    pub fn open_bytes(id: u64, path: &Path, bytes: Vec<u8>) -> Result<Self, String> {
         let (bytes, gzip) = inflate(bytes)?;
         let decoded = decode(bytes, None)?;
         let mut doc = Self::empty(id, 0);
@@ -391,9 +397,25 @@ impl Document {
         }
     }
 
+    pub fn save_snapshot(&self) -> Self {
+        let mut copy = Self::empty(self.id, 0);
+        copy.rope = self.rope.clone();
+        copy.mixed = self.mixed.clone();
+        copy.encoding = self.encoding;
+        copy.bom = self.bom;
+        copy.eol = self.eol;
+        copy.gzip = self.gzip;
+        copy.version = self.version;
+        copy
+    }
+
     pub fn encoded(&self) -> Result<Vec<u8>, String> {
         let (text, eol) = self.output_text();
-        let bytes = encode(&text, self.encoding, self.bom, eol)?;
+        let bytes = if self.encoding == UTF_8 && !self.bom && eol == Eol::Lf {
+            text.into_bytes()
+        } else {
+            encode(&text, self.encoding, self.bom, eol)?
+        };
         if !self.gzip {
             return Ok(bytes);
         }
@@ -549,6 +571,7 @@ impl Document {
 
     pub fn mark_modified(&mut self) {
         self.format_changed = true;
+        self.format_pending = true;
     }
 
     pub fn title(&self) -> String {

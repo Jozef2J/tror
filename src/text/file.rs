@@ -223,8 +223,13 @@ impl Document {
         self.missing_ack = true;
     }
 
+    pub fn begin_save(&mut self) {
+        self.format_pending = false;
+    }
+
     pub fn finish_upload(&mut self, version: u64, saved: Option<u64>) {
         self.mark_saved(version);
+        if self.format_pending { self.mark_modified(); }
         if let Some(hash) = saved {
             self.server_hash = Some(hash);
         }

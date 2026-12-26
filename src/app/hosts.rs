@@ -197,6 +197,7 @@ impl TrorApp {
                     if let Some(i) = target {
                         self.conflicts.retain(|c| c.doc != doc.0);
                         self.docs[i].finish_upload(doc.1, saved);
+                        self.file_jobs.saved(&self.docs[i], true);
                         if self.close_after_upload.remove(&doc.0) == Some(doc.1) && !self.docs[i].dirty() {
                             self.remove_doc(i);
                         }
@@ -225,6 +226,10 @@ impl TrorApp {
                                 self.notify(tr!("Файл уже открыт — показана открытая вкладка"), now)
                             }
                         }
+                        continue;
+                    }
+                    if data.len() >= files::background::LARGE || data.starts_with(&[0x1f, 0x8b]) {
+                        self.open_background(PathBuf::from(&path), Some((profile, data)), line);
                         continue;
                     }
                     match Document::open_remote(self.next_id, &profile, &path, data) {

@@ -790,11 +790,11 @@ pub fn show(ui: &mut Ui, doc: &mut Document, search: &mut SearchState, view: Vie
     };
     let preview = track.map(|track| {
         let before = doc.scroll_y;
-        let mut thumb = track.thumb(ui, doc, &m, &visible, view_h, max_y);
-        track.navigate(ui, doc, thumb, row, max_y);
+        let mut thumb = track.thumb(doc.scroll_y, view_h, max_y);
+        track.navigate(ui, doc, thumb, max_y);
         if before != doc.scroll_y {
             visible = visible_lines(ui, doc, &m, view_h as f32);
-            thumb = track.thumb(ui, doc, &m, &visible, view_h, max_y);
+            thumb = track.thumb(doc.scroll_y, view_h, max_y);
             ctx.request_repaint();
         }
         (track, thumb)
