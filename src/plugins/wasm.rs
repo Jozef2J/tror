@@ -16,7 +16,7 @@ use wasmi::{
 const FUEL: u64 = 4_000_000_000;
 #[cfg(test)]
 const FUEL: u64 = 2_000_000;
-const API: u32 = 12;
+const API: u32 = 13;
 const MEMORY: usize = 512 << 20;
 #[cfg(test)]
 const FUEL_PROBE: u64 = 300_000_000;
@@ -146,6 +146,7 @@ pub enum Effect {
     Prompt(String, String, String),
     Pick(String, String, Vec<String>),
     Panel(String, Value),
+    Language(String, Value),
     ShowPanel(String),
     Decorate(String, Vec<Decoration>),
     Status(String, String, String),
@@ -598,6 +599,26 @@ fn request(host: &mut Host, method: &str, params: &Value) -> Result<Value, Strin
     }
     match method {
         "api" => Ok(json!(API)),
+        "language" => {
+            allowed(host, "lsp")?;
+            let spec = &params["provider"];
+            let valid = |key: &str, allowed: &[&str]| {
+                spec[key].as_array().is_some_and(|values| {
+                    !values.is_empty() && values.len() <= 12 && values.iter().all(|v| {
+                        v.as_str().is_some_and(|s| allowed.contains(&s))
+                    })
+                })
+            };
+            if spec["server"] != "intelephense"
+                || !valid("extensions", &["php", "phtml", "php3", "php4", "php5", "php7", "php8", "inc", "phps"])
+                || !valid("triggers", &["->", "::", "?->", "\\"])
+                || !matches!(spec["page"].as_str(), Some("resume" | "diagnostics" | "complete" | "define" | "settings"))
+            {
+                return Err(tr!("Неизвестный профиль языкового сервера").into());
+            }
+            host.effects.push(Effect::Language(s("id"), spec.clone()));
+            Ok(Value::Null)
+        }
         "source_context" | "source_list" | "source_read" | "source_open" => {
             allowed(host, "sources")?;
             sources::request(host, method, params)

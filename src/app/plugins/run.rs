@@ -302,6 +302,7 @@ impl TrorApp {
             let mut moved = false;
             for effect in outcome.effects {
                 match effect {
+                    Effect::Language(id, spec) => self.register_language(done.plugin, id, spec),
                     Effect::Edit(range, text) => edits.push((range, text)),
                     Effect::Select(..) => moved = true,
                     Effect::Notify(text) => self.notify(format!("{name}: {text}"), now),

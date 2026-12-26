@@ -102,6 +102,7 @@ When updating an enabled plugin, TrorPad initializes the new module with a copy 
 | `hosts` | `host::hosts`, `remote_list`, `remote_read`, `remote_write` | Server profiles (name, protocol, host, folder). TrorPad connects with the password from the OS credential store; the plugin never sees it. Unknown SFTP host keys are refused. `remote_write` asks the user first. |
 | `db` | `host::databases`, `host::db_query` | Run SQL on saved database profiles: `{columns, rows, affected, truncated}`. Every query asks the user first. |
 | `git` | `host::git(&["status"])` | Git commands in the project folder (Git must be installed). Reading commands run at once; commit, push, pull, merge and other changes ask the user first. Options that run other programs are refused. |
+| `lsp` | `host::language(panel, provider)` | Ask TrorPad to offer its language server panel. The user approves the server and project in TrorPad. |
 | `console` | `host::exec("local" or host name, command)` | Runs a command on this computer or on a host over SSH, always after the user agrees: `{code, stdout, stderr}`. |
 
 **Confirmations.** TrorPad itself shows what will be done (the exact command, SQL or file) and why. Set the reason before the call with `host::because("…")`. The user can allow once, allow until TrorPad is closed, or refuse; a refusal comes back as an error.
@@ -159,9 +160,26 @@ Set `min_trorpad` to `0.65.1` when the plugin requires API 12. For optional supp
 - Each callback can make up to 256 list, read or open requests with a combined 8 MiB of JSON results. A module's own reply to the host is limited to 1 MiB. Keep scans bounded and stop on the first error.
 - Register a command or panel control with ID `cancel_sources`. Activating it invalidates existing handles before the cancellation callback runs. Changing projects also invalidates them. The host rejects further calls from the old job and drops stale results. This is cooperative cancellation. Computation without host calls remains subject to the WASM instruction budget.
 
+## Language server panels
+
+For API 13, set `min_trorpad` to `0.69.0`, declare a panel and request `lsp`. Check `host::api() >= 13` before calling the SDK. Register the provider in `panel_open` and route tab events through `panel_event`.
+
+```rust
+host::language("php", json!({
+    "server": "intelephense",
+    "extensions": ["php", "phtml"],
+    "triggers": ["->", "::"],
+    "page": "resume"
+}))?;
+```
+
+The supported preset is Intelephense on a connected SFTP host. Pages are `diagnostics`, `complete`, `define`, `settings`, or `resume` to keep the current page. Tab events use these page IDs. Use `host::show_panel` to focus the panel from a command. TrorPad owns the process and the SSH credentials. Plugins cannot specify a shell command or grant themselves access.
+
+The native panel lets the user approve one project root on a live connection. PHP documents up to 2 MiB are sent over SSH, including unsaved edits. The server may index the project. Only open projects you trust. Closing the language panel, reloading plugins, disconnecting or revoking access ends the grant. Definitions must be file URIs within the selected root. Suggested edits require user interaction and apply to the current editor buffer.
+
 ## Stability promise
 
-The plugin API has a version number, sent to the plugin in `initialize {api, app}`. TrorPad 0.65.1 exposes **API 12** with read-only project sources. Existing plugins can continue using earlier calls.
+The plugin API has a version number, sent to the plugin in `initialize {api, app}`. TrorPad 0.69.0 exposes **API 13** with language server panels. Existing plugins can continue using earlier calls.
 
 - Subscribe to `cursorLine` for the active document path, one-based line and dirty flag after the cursor settles. Use `Decoration::after_line(line)` for a short annotation on the active saved line. Only the first line of the message is drawn. Hover for the full message.
 - With the Git permission, `host::worktrees(params)` calls `scm_worktree`. Use `op=list` to obtain path, branch, head, current, available, locked and remove for each worktree. Use `op=add` with branch and a boolean new, or `op=remove` with path and head. Mutations go through host confirmation.

@@ -543,3 +543,19 @@ fn replace_keeps_selection_consistent() {
     assert_eq!(s.rope.to_string(), "aXYZWdef");
     assert_eq!(s.sel, (6, 8));
 }
+
+#[test]
+fn language_provider_requires_permission_and_fixed_server() {
+    let mut host = test_host(snap("", None), std::env::temp_dir());
+    let mut params = json!({"id":"main","provider":{"server":"intelephense","extensions":["php"],"triggers":["->"],"page":"diagnostics"}});
+    assert!(request(&mut host, "language", &params).is_err());
+    host.manifest.permissions.push("lsp".into());
+    request(&mut host, "language", &params).unwrap();
+    assert!(matches!(host.effects.pop(), Some(Effect::Language(..))));
+    params["provider"]["page"] = json!("allow");
+    assert!(request(&mut host, "language", &params).is_err());
+    params["provider"]["page"] = json!("complete");
+    params["provider"]["server"] = json!("custom");
+    assert!(request(&mut host, "language", &params).is_err());
+    assert!(host.effects.is_empty());
+}

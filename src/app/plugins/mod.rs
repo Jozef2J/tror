@@ -3,6 +3,8 @@ use super::TrorApp;
 mod chat;
 mod forge;
 mod manager;
+mod language;
+pub(in crate::app) use language::Language;
 mod peek;
 mod scm;
 mod run;

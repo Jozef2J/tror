@@ -367,6 +367,8 @@ fn render(ui: &mut Ui, pal: &Palette, salt: u64, node: &mut Value, out: &mut Vec
 
 impl TrorApp {
     pub(in crate::app) fn sync_plugin_panels(&mut self) {
+        self.reset_language();
+        self.plugin_status.clear();
         let mut panels = std::collections::HashMap::new();
         let mut titles = Vec::new();
         for (plugin, worker) in self.plugins.workers() {
@@ -450,6 +452,7 @@ impl TrorApp {
     }
 
     pub(in crate::app) fn plugin_pane(&mut self, ui: &mut Ui, key: u64, pal: &Palette) {
+        if self.language_view(key, ui, pal) { return; }
         let git = self.plugin_panels.get(&key)
             .and_then(|p| self.plugins.worker(p.plugin))
             .is_some_and(|worker| worker.id() == "git");
