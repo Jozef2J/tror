@@ -512,7 +512,7 @@ impl RemotePanel {
         self.drop_zone.filter(|_| self.can_upload())
     }
 
-    fn entry_size(&self, path: &str) -> u64 {
+    fn entry(&self, path: &str) -> Option<&Entry> {
         let dir = remote::parent(path);
         let name = remote::file_name(path);
         self.children
@@ -521,7 +521,10 @@ impl RemotePanel {
             .chain((dir == self.cwd).then_some(&self.entries))
             .flatten()
             .find(|e| e.name == name)
-            .map_or(0, |e| e.size)
+    }
+
+    fn entry_size(&self, path: &str) -> u64 {
+        self.entry(path).map_or(0, |e| e.size)
     }
 
     fn batch(&mut self) -> &mut Batch {

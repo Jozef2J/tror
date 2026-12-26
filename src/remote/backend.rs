@@ -145,12 +145,45 @@ fn list_file(line: &str) -> Option<suppaftp::list::File> {
     mlsd_entry(&format!("type=link; {prefix}")).ok()
 }
 
-fn merge_links(files: &mut Vec<suppaftp::list::File>, lines: &[String]) -> std::collections::HashSet<String> {
+fn ftp_target(dir: &str, name: &str, target: &str) -> Option<String> {
+    if target.is_empty() || target.chars().any(char::is_control) || target.contains(" -> ") {
+        return None;
+    }
+    let path = if target.starts_with('/') { target.to_owned() } else { join(dir, target) };
+    let mut parts = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "" | "." => (),
+            ".." => { parts.pop()?; }
+            _ => parts.push(part),
+        }
+    }
+    let path = format!("/{}", parts.join("/"));
+    (path != join(dir, name)).then_some(path)
+}
+
+fn mlsd_target(line: &str) -> Option<&str> {
+    let (facts, _) = line.split_once("; ")?;
+    facts.split(';').find_map(|fact| {
+        let (kind, path) = fact.split_once(':')?;
+        (kind.eq_ignore_ascii_case("type=os.unix=slink") || kind.eq_ignore_ascii_case("type=os.unix=symlink"))
+            .then_some(path)
+    })
+}
+
+fn list_target(line: &str) -> Option<&str> {
+    line.starts_with('l').then(|| line.split_once(" -> "))?.map(|(_, path)| path)
+}
+
+fn merge_links(files: &mut Vec<suppaftp::list::File>, lines: &[String], targets: &mut BTreeMap<String, String>) -> std::collections::HashSet<String> {
     let mut names: std::collections::HashSet<_> = files.iter().map(|f| f.name().to_owned()).collect();
     let mut links = std::collections::HashSet::new();
     for line in lines.iter().filter(|l| l.starts_with('l')) {
         if let Some(link) = list_file(line).filter(|f| f.is_symlink()) {
             links.insert(link.name().to_owned());
+            if let Some(target) = list_target(line) {
+                targets.insert(link.name().to_owned(), target.to_owned());
+            }
             if names.insert(link.name().to_owned()) {
                 files.push(link);
             }
@@ -350,6 +383,7 @@ impl Backend {
                         is_dir,
                         link,
                         unresolved: false,
+                        link_target: None,
                         size: stat.size.unwrap_or(0),
                         mtime: stat.mtime,
                         perm: stat.perm.map(|p| p & 0o7777),
@@ -363,6 +397,7 @@ impl Backend {
             Backend::Ftp(ftp) => {
                 let mut opts = LISTING.get();
                 let mut files = None;
+                let mut targets = BTreeMap::new();
                 if opts.mlsd != Some(false) {
                     match ftp.mlsd(Some(path)) {
                         Ok(lines) => {
@@ -373,7 +408,14 @@ impl Backend {
                             let parsed: Result<Vec<_>, &String> =
                                 lines.iter().map(|l| mlsd_entry(l).map_err(|_| l)).collect();
                             match parsed {
-                                Ok(parsed) => files = Some(parsed),
+                                Ok(parsed) => {
+                                    for (f, line) in parsed.iter().zip(&lines) {
+                                        if f.is_symlink() && let Some(target) = mlsd_target(line) {
+                                            targets.insert(f.name().to_owned(), target.to_owned());
+                                        }
+                                    }
+                                    files = Some(parsed);
+                                }
                                 Err(line) => trace::line(format!("[FTP] MLSD line not understood, using LIST: {line}"), false),
                             }
                         }
@@ -394,7 +436,7 @@ impl Backend {
                 let files = match files {
                     Some(mut files) => {
                         if let Ok(lines) = ftp.list(Some(path)) {
-                            links = merge_links(&mut files, &lines);
+                            links = merge_links(&mut files, &lines, &mut targets);
                         }
                         files
                     }
@@ -411,6 +453,9 @@ impl Backend {
                             .iter()
                             .filter_map(|line| {
                                 let file = list_file(line);
+                                if let Some(f) = &file && f.is_symlink() && let Some(target) = list_target(line) {
+                                    targets.insert(f.name().to_owned(), target.to_owned());
+                                }
                                 if file.is_none() && !line.starts_with("total ") {
                                     incomplete = true;
                                     trace::line(format!("[FTP] LIST line not understood: {line}"), false);
@@ -454,6 +499,7 @@ impl Backend {
                         is_dir,
                         link,
                         unresolved,
+                        link_target: targets.get(f.name()).and_then(|target| ftp_target(path, f.name(), target)),
                         size,
                         mtime: f
                             .modified()
@@ -951,11 +997,43 @@ mod tests {
             "lrwxrwxrwx 1 root root 8 Dec 01 12:00 my shop -> /other path".to_owned(),
             "drwxr-xr-x 1 root root 8 Dec 01 12:00 extra".to_owned(),
         ];
-        let links = merge_links(&mut files, &lines);
+        let mut targets = BTreeMap::new();
+        let links = merge_links(&mut files, &lines, &mut targets);
+        assert_eq!(targets["my shop"], "/other path");
         assert!(links.contains("shop") && links.contains("my shop"));
         assert!(files[0].is_directory());
         assert_eq!(files.len(), 2);
         assert_eq!(files[1].name(), "my shop");
+    }
+
+    #[test]
+    fn ftp_link_targets_stay_in_the_ftp_root() {
+        let target = mlsd_target("type=OS.unix=slink:../общий сайт/bitrix;size=10; bitrix").unwrap();
+        assert_eq!(ftp_target("/магазин.рф", "bitrix", target).as_deref(), Some("/общий сайт/bitrix"));
+        assert_eq!(ftp_target("/site", "upload", "/data/upload").as_deref(), Some("/data/upload"));
+        for invalid in ["../../outside", "./bitrix", "bad\r\nPWD", "", "a -> b"] {
+            assert!(ftp_target("/site", "bitrix", invalid).is_none());
+        }
+        assert!(mlsd_target("type=file; type=OS.unix=slink:/test").is_none());
+    }
+
+    #[test]
+    #[ignore]
+    fn live_ftp_link_target_after_denied_alias() {
+        let port = std::env::var("TROR_TEST_LINK_PORT").unwrap().parse().unwrap();
+        for no_mlsd in [false, true] {
+            let mut profile = ftp(port);
+            profile.tune.no_mlsd = no_mlsd;
+            let (mut backend, _) = connect_ftp(&profile).unwrap();
+            let entries = backend.list("/магазин.рф").unwrap();
+            let alias = entries.iter().find(|e| e.name == "bitrix").unwrap();
+            assert!(alias.link && alias.unresolved && alias.is_dir);
+            assert!(backend.list("/магазин.рф/bitrix").is_err());
+            backend.ping().unwrap();
+            let target = alias.link_target.as_deref().unwrap();
+            assert_eq!(target, "/общий/bitrix");
+            assert!(backend.list(target).unwrap().iter().any(|e| e.name == "index.php"));
+        }
     }
 
     #[test]

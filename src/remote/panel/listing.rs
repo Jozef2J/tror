@@ -7,6 +7,19 @@ impl RemotePanel {
         }
         let message = tf!("Не удалось прочитать папку {path}: {error}", "Could not read folder {path}: {error}");
         self.push_log(message.clone(), true);
+        if let Some(entry) = self.entry(path)
+            && entry.link && !self.sftp() && (error.contains("[450]") || error.contains("[550]"))
+        {
+            let name = remote::file_name(path);
+            let reason = if entry.is_dir && entry.link_target.is_some() {
+                tf!("FTP не открыл ссылку «{name}». В контекстном меню выберите «Перейти к цели ссылки».",
+                    "FTP could not open the link “{name}”. Choose “Go to link target” in the context menu.")
+            } else {
+                tf!("FTP не открыл ссылку «{name}». Проверьте путь и права доступа к цели ссылки на сервере.",
+                    "FTP could not open the link “{name}”. Check the target path and permissions on the server.")
+            };
+            return PanelEvent::Toast(reason);
+        }
         PanelEvent::Toast(message)
     }
 
@@ -219,11 +232,15 @@ impl RemotePanel {
                     if linked {
                         let corner = egui::pos2(rect.left() + indent + 6.0, rect.center().y + 6.0);
                         painter.arrow(corner, egui::vec2(6.0, -6.0), egui::Stroke::new(1.7, pal.accent));
-                        response.clone().on_hover_text(if info.is_some_and(|e| e.unresolved) {
-                            tr!("Сервер не сообщил тип ссылки. Открываем как папку. Для файла используйте правую кнопку мыши.")
+                        if let Some(target) = info.and_then(|e| e.link_target.as_deref()) {
+                            response.clone().on_hover_text(tf!("Цель ссылки: {target}", "Link target: {target}"));
                         } else {
-                            tr!("Символьная ссылка")
-                        });
+                            response.clone().on_hover_text(if info.is_some_and(|e| e.unresolved) {
+                                tr!("Сервер не сообщил тип ссылки. Открываем как папку. Для файла используйте правую кнопку мыши.")
+                            } else {
+                                tr!("Символьная ссылка")
+                            });
+                        }
                     }
                     crate::widgets::column_cell(
                         &painter,
@@ -343,6 +360,13 @@ impl RemotePanel {
                                 .filter(|(_, dir)| *dir)
                                 .map(|(p, _)| p.clone())
                                 .collect();
+                            if is_dir && chosen.len() == 1
+                                && let Some(target) = info.and_then(|e| e.link_target.as_ref())
+                                && ui.button(tr!("Перейти к цели ссылки")).on_hover_text(target).clicked()
+                            {
+                                go = Some(target.clone());
+                                ui.close();
+                            }
                             if info.is_some_and(|e| e.unresolved) && chosen.len() == 1 && ui.button(tr!("Открыть как файл")).clicked() {
                                 download.push(path.clone());
                                 ui.close();
@@ -675,5 +699,37 @@ impl RemotePanel {
             let name = remote::file_name(&path).to_owned();
             self.send(Cmd::Walk(path), tf!("Чтение папки {name}…", "Reading folder {name}…"));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn denied_link_suggests_only_available_actions() {
+        let mut panel = RemotePanel::new(9);
+        let path = "/сайт.рф/bitrix";
+        panel.cwd = "/сайт.рф".into();
+        panel.entries.push(Entry {
+            name: "bitrix".into(),
+            link: true,
+            is_dir: true,
+            unresolved: true,
+            link_target: Some("/shared/bitrix".into()),
+            ..Default::default()
+        });
+        panel.loading.insert(path.into());
+        panel.expanded.insert(path.into());
+        let action = tr!("Перейти к цели ссылки");
+        let denied = panel.listing_failed(path, "Invalid response: [450]");
+        assert!(matches!(denied, PanelEvent::Toast(text) if text.contains(action)));
+        assert!(!panel.expanded.contains(path));
+        assert!(!panel.loading.contains(path));
+        let lost = panel.listing_failed(path, "Connection error");
+        assert!(matches!(lost, PanelEvent::Toast(text) if text.contains("Connection error")));
+        panel.entries[0].link_target = None;
+        let denied = panel.listing_failed(path, "Invalid response: [550]");
+        assert!(matches!(denied, PanelEvent::Toast(text) if text.contains("bitrix") && !text.contains(action)));
     }
 }

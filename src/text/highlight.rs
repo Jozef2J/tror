@@ -10,7 +10,7 @@ use syntect::parsing::{ParseState, Scope, ScopeStack, SyntaxReference, SyntaxSet
 use two_face::theme::EmbeddedThemeName;
 
 pub const FRAME_BUDGET: Duration = Duration::from_millis(8);
-const FULL_LIMIT: usize = 2 * 1024 * 1024;
+pub(super) const FULL_LIMIT: usize = 2 * 1024 * 1024;
 const MAX_LINE_BYTES: usize = 10_000;
 const CHECKPOINT: usize = 16;
 const WINDOW_WARMUP: usize = 200;

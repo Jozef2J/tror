@@ -586,7 +586,16 @@ impl TrorApp {
             let layout = self.settings.layout;
             let tools = ui.available_width() > 360.0;
             if tools && layout != dock::Preset::Canvas {
-                self.panel_tools(ui, pal, actions, layout == dock::Preset::Focus && ui.available_width() > 710.0);
+                if layout == dock::Preset::Focus {
+                    let labels = ui.available_width() > 710.0;
+                    ui.add_space(16.0);
+                    ui.scope(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        self.panel_tools(ui, pal, actions, labels);
+                    });
+                } else {
+                    self.panel_tools(ui, pal, actions, false);
+                }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
