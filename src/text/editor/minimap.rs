@@ -53,32 +53,16 @@ impl Track {
         (slot as u64 * (self.rows - 1) as u64 / self.slots.saturating_sub(1).max(1) as u64) as usize
     }
 
-    pub(super) fn thumb(&self, ui: &Ui, doc: &Document, m: &Metrics, visible: &[(usize, f64)], height: f64, max_y: f64) -> Rect {
-        let row = m.row_h as f64;
-        let top = doc.scroll_y / row;
-        let count = if m.wrap {
-            visible.last().map_or(1.0, |&(line, y)| {
-                let h = layout_line(ui, doc, line, m).rows() as f64 * row;
-                doc.to_visual(line) as f64 + ((height - y) / h).clamp(0.0, 1.0) - top
-            })
-        } else {
-            height / row
-        };
-        let unit = self.rect.height() as f64 / self.rows as f64;
-        let y = self.rect.top() + (top * unit) as f32;
-        let h = ((count * unit) as f32).min(self.rect.bottom() - y).max(7.0).min(self.rect.height());
-        let y = if h <= 7.0 && max_y > 0.0 {
-            self.rect.top() + (self.rect.height() - h) * (doc.scroll_y / max_y) as f32
-        } else {
-            y
-        };
-        Rect::from_min_size(
-            egui::pos2(self.rect.left(), y.min(self.rect.bottom() - h)),
-            egui::vec2(self.rect.width(), h),
-        )
+    pub(super) fn thumb(&self, scroll: f64, view: f64, max_y: f64) -> Rect {
+        let track = self.rect.height();
+        let ratio = view / (view + max_y).max(f64::EPSILON);
+        let height = (track * ratio as f32).clamp(7.0_f32.min(track), track);
+        let progress = if max_y > 0.0 { (scroll / max_y).clamp(0.0, 1.0) } else { 0.0 };
+        let y = self.rect.top() + (track - height) * progress as f32;
+        Rect::from_min_size(egui::pos2(self.rect.left(), y), egui::vec2(self.rect.width(), height))
     }
 
-    pub(super) fn navigate(&self, ui: &Ui, doc: &mut Document, thumb: Rect, row: f64, max_y: f64) {
+    pub(super) fn navigate(&self, ui: &Ui, doc: &mut Document, thumb: Rect, max_y: f64) {
         let id = editor_id(doc.id).with("minimap");
         let handle = ui.interact(self.rect, id, Sense::click_and_drag())
             .on_hover_cursor(CursorIcon::PointingHand);
@@ -87,11 +71,11 @@ impl Track {
             return;
         }
         let Some(p) = handle.interact_pointer_pos() else { return };
-        let scale = if thumb.height() <= 7.0 && self.rect.height() > thumb.height() {
-            max_y / (self.rect.height() - thumb.height()) as f64
-        } else {
-            self.rows as f64 * row / self.rect.height() as f64
-        };
+        let travel = self.rect.height() - thumb.height();
+        if travel <= 0.0 {
+            return;
+        }
+        let scale = max_y / travel as f64;
         let key = id.with("grab");
         if ui.input(|i| i.pointer.primary_pressed()) {
             let start = if thumb.contains(p) {
@@ -195,6 +179,25 @@ mod tests {
         assert_eq!(map.visual(0), 0);
         assert_eq!(map.visual(map.slots - 1), 999_999);
         assert!(Track::new(Rect::NOTHING, 1).is_none());
+    }
+
+    #[test]
+    fn thumb_keeps_its_size_and_tracks_the_entire_scroll_range() {
+        let area = Rect::from_min_size(egui::pos2(10.0, 57.0), egui::vec2(WIDTH, 600.0));
+        for (rows, max_y) in [(1000, 19460.0), (1000, 20000.0), (100000, 1999980.0), (3, 60.0)] {
+            let map = Track::new(area, rows).unwrap();
+            let start = map.thumb(0.0, 600.0, max_y);
+            let end = map.thumb(max_y, 600.0, max_y);
+            assert_eq!(start.top(), map.rect.top());
+            assert!((end.bottom() - map.rect.bottom()).abs() < 0.001);
+            for i in 0..=100 {
+                let t = i as f64 / 100.0;
+                let thumb = map.thumb(t * max_y, 600.0, max_y);
+                assert!((thumb.height() - start.height()).abs() < 0.001);
+                let top = start.top() + (end.top() - start.top()) * t as f32;
+                assert!((thumb.top() - top).abs() < 0.001);
+            }
+        }
     }
 
     #[test]

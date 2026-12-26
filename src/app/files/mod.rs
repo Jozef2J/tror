@@ -1,4 +1,5 @@
 use super::*;
+pub(super) mod background;
 pub(super) mod history;
 pub(super) mod logs;
 pub(super) mod navigation;
@@ -78,7 +79,7 @@ impl TrorApp {
             self.project.set_root(path);
             self.settings.show(&mut self.dock, Pane::Project);
         } else {
-            self.open_path(&path, 0.0);
+            self.open_interactive(&path, 0.0);
         }
     }
 
@@ -159,22 +160,7 @@ impl TrorApp {
                         started.elapsed().as_secs_f64() * 1000.0
                     );
                 }
-                let replace_blank = self.docs.len() == 1
-                    && !self.docs[0].has_path()
-                    && !self.docs[0].dirty()
-                    && self.docs[0].len() == 0;
-                if replace_blank {
-                    self.docs.clear();
-                }
-                if let Some((_, marks, folds)) = self.settings.view_of(path) {
-                    doc.restore_view(&marks, &folds);
-                }
-                self.history.opened(&doc);
-                self.docs.push(doc);
-                self.active = self.docs.len() - 1;
-                self.focus_editor = true;
-                self.remember(path);
-                self.plugin_event("opened", self.active);
+                self.insert_local(doc, path);
             }
             Err(e) => self.notify(
                 tf!(
@@ -185,6 +171,25 @@ impl TrorApp {
                 now,
             ),
         }
+    }
+
+    fn insert_local(&mut self, mut doc: Document, path: &Path) {
+        let replace_blank = self.docs.len() == 1
+            && !self.docs[0].has_path()
+            && !self.docs[0].dirty()
+            && self.docs[0].len() == 0;
+        if replace_blank {
+            self.docs.clear();
+        }
+        if let Some((_, marks, folds)) = self.settings.view_of(path) {
+            doc.restore_view(&marks, &folds);
+        }
+        self.history.opened(&doc);
+        self.docs.push(doc);
+        self.active = self.docs.len() - 1;
+        self.focus_editor = true;
+        self.remember(path);
+        self.plugin_event("opened", self.active);
     }
 
     pub(super) fn check_missing(&mut self, ctx: &egui::Context) {
@@ -224,7 +229,7 @@ impl TrorApp {
         }
         if let Some(paths) = dialog.pick_files() {
             for path in paths {
-                self.open_path(&path, now);
+                self.open_interactive(&path, now);
             }
         }
     }
@@ -241,9 +246,18 @@ impl TrorApp {
         let Some(doc) = self.docs.get_mut(index) else {
             return false;
         };
+        if self.file_jobs.writing(doc.id) || self.remotes.iter().any(|r| r.editor_transfer(doc.id, true).is_some()) {
+            self.notify(tr!("Сохранение уже выполняется"), now);
+            return false;
+        }
         doc.tidy_for_save(self.settings.edit.trim_on_save, self.settings.edit.final_newline);
         if doc.handoff().is_some() {
             return self.plugin_doc_saved(index, now);
+        }
+        doc.begin_save();
+        if doc.len_bytes() >= background::LARGE && (doc.is_remote() || (!close && doc.has_path())) {
+            self.file_jobs.write(&self.ctx, doc, close, confirmed);
+            return false;
         }
         if let Some((profile, path)) = doc.remote.clone() {
             let ctx = self.ctx.clone();
@@ -284,17 +298,7 @@ impl TrorApp {
         }
         match doc.save() {
             Ok(()) => {
-                self.history.saved(doc);
-                let title = doc.title();
-                let path = doc.path.clone();
-                self.preview.touch();
-                let sent = path.is_some_and(|p| self.remotes.iter_mut().any(|r| r.upload_saved(&p)));
-                if sent {
-                    self.notify(tf!("Сохранено и отправлено на сервер: {title}", "Saved and sent to the server: {title}"), now);
-                } else {
-                    self.notify(tf!("Сохранено: {title}", "Saved: {title}"), now);
-                }
-                self.plugin_event("saved", index);
+                self.saved_local(index, now);
                 true
             }
             Err(e) => {
@@ -304,10 +308,29 @@ impl TrorApp {
         }
     }
 
+    fn saved_local(&mut self, index: usize, now: f64) {
+        let doc = &self.docs[index];
+        self.history.saved(doc);
+        let title = doc.title();
+        let path = doc.path.clone();
+        self.preview.touch();
+        let sent = path.is_some_and(|p| self.remotes.iter_mut().any(|r| r.upload_saved(&p)));
+        if sent {
+            self.notify(tf!("Сохранено и отправлено на сервер: {title}", "Saved and sent to the server: {title}"), now);
+        } else {
+            self.notify(tf!("Сохранено: {title}", "Saved: {title}"), now);
+        }
+        self.plugin_event("saved", index);
+    }
+
     pub(super) fn save_as(&mut self, index: usize, now: f64) -> bool {
         let Some(doc) = self.docs.get(index) else {
             return false;
         };
+        if self.file_jobs.writing(doc.id) || self.remotes.iter().any(|r| r.editor_transfer(doc.id, true).is_some()) {
+            self.notify(tr!("Сохранение уже выполняется"), now);
+            return false;
+        }
         let mut dialog = crate::system::picker::files();
         match &doc.path {
             Some(path) => {
@@ -347,7 +370,11 @@ impl TrorApp {
 
     pub(super) fn save_all(&mut self, now: f64) -> bool {
         for i in 0..self.docs.len() {
-            if self.docs[i].dirty() && !self.save(i, now) {
+            if !self.docs[i].dirty() {
+                continue;
+            }
+            let local = self.docs[i].has_path() && !self.docs[i].is_remote();
+            if !self.save_inner(i, now, local, None) {
                 return false;
             }
         }
@@ -360,6 +387,7 @@ impl TrorApp {
         }
         let doc = self.docs.remove(index);
         self.close_after_upload.remove(&doc.id);
+        self.file_jobs.forget(doc.id);
         if let Some(path) = doc.path.clone() {
             let (marks, folds) = doc.view_state();
             self.settings.remember_view(path, marks, folds);

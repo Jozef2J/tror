@@ -686,8 +686,7 @@ impl RemotePanel {
             self.save_to.insert(path, local);
         }
         for path in download {
-            let name = remote::file_name(&path).to_owned();
-            self.send(Cmd::Download(path), tf!("Скачивание {name}…", "Downloading {name}…"));
+            self.open_remote(path);
         }
         if !moves.is_empty() {
             self.prompt = Some(Prompt::Move(moves));

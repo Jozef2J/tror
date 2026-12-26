@@ -50,8 +50,96 @@ struct Found {
     truncated: bool,
 }
 
+struct Batch {
+    matches: Vec<(usize, usize)>,
+    percent: usize,
+    done: bool,
+    truncated: bool,
+}
+
+fn scan(
+    rope: &Rope,
+    re: &Regex,
+    literal_chars: Option<usize>,
+    cancel: &AtomicBool,
+    mut emit: impl FnMut(Batch),
+) {
+    let len = rope.len_chars();
+    let mut batch = Vec::new();
+    let mut count = 0;
+    let mut next = 0;
+    let mut last = std::time::Instant::now();
+    let mut report = |pos: usize, matches: &mut Vec<_>, first: bool| {
+        if first || last.elapsed().as_millis() >= 40 {
+            emit(Batch {
+                matches: std::mem::take(matches),
+                percent: (pos as u64 * 100 / len.max(1) as u64).min(99) as usize,
+                done: false,
+                truncated: false,
+            });
+            last = std::time::Instant::now();
+        }
+    };
+    let mut base = 0;
+    while base < len {
+        if cancel.load(Ordering::Relaxed) {
+            return;
+        }
+        let limit = if literal_chars.is_some() {
+            (base + 65536).min(len)
+        } else {
+            len
+        };
+        let start = base.saturating_sub(1);
+        let end = (limit + literal_chars.unwrap_or(0) + 1).min(len);
+        let slice = rope.slice(start..end);
+        let mut text = String::with_capacity(slice.len_bytes());
+        for chunk in slice.chunks() {
+            if cancel.load(Ordering::Relaxed) {
+                return;
+            }
+            text.push_str(chunk);
+        }
+        let mut byte = slice.char_to_byte(next.max(base) - start);
+        let cutoff = slice.char_to_byte(limit - start);
+        let mut pos = next.max(base);
+        while byte < cutoff {
+            if cancel.load(Ordering::Relaxed) {
+                return;
+            }
+            let Some(m) = re.find_at(&text, byte) else { break };
+            if m.start() >= cutoff {
+                break;
+            }
+            pos += text[byte..m.start()].chars().count();
+            if m.is_empty() {
+                let Some(ch) = text[m.end()..].chars().next() else { break };
+                byte = m.end() + ch.len_utf8();
+                pos += 1;
+                continue;
+            }
+            if count == MAX_MATCHES {
+                emit(Batch { matches: batch, percent: 100, done: true, truncated: true });
+                return;
+            }
+            next = pos + m.as_str().chars().count();
+            batch.push((pos, next));
+            pos = next;
+            byte = m.end();
+            count += 1;
+            if count == 1 || count % 256 == 0 {
+                report(pos, &mut batch, count == 1);
+            }
+        }
+        base = limit;
+        report(base.max(next), &mut batch, false);
+    }
+    emit(Batch { matches: batch, percent: 100, done: true, truncated: false });
+}
+
 struct Job {
-    rx: Receiver<Found>,
+    started: std::time::Instant,
+    rx: Receiver<Batch>,
     cancel: Arc<AtomicBool>,
 }
 
@@ -78,6 +166,8 @@ pub struct SearchState {
     re: Option<Regex>,
     key: Option<Key>,
     job: Option<Job>,
+    percent: usize,
+    stopped: bool,
 }
 
 fn find_all(rope: &Rope, re: &Regex, cancel: &AtomicBool) -> Option<Found> {
@@ -254,6 +344,10 @@ impl SearchState {
     pub fn close(&mut self) {
         self.open = false;
         self.pending = None;
+        if self.searching() || self.stopped {
+            self.stop();
+            self.key = None;
+        }
     }
 
     pub fn has_query(&self) -> bool {
@@ -315,7 +409,9 @@ impl SearchState {
         } else if s.query.is_empty() {
             RichText::new("")
         } else if s.searching() {
-            RichText::new(tr!("поиск…")).color(pal.subtext)
+            RichText::new(format!("{} · {}%", s.matches.len(), s.percent)).color(pal.subtext)
+        } else if s.stopped {
+            RichText::new(tf!("Найдено {}", "Found {}", s.matches.len())).color(pal.subtext)
         } else if let Some((current, total)) = s.visual {
             match (current, total) {
                 (_, 0) => RichText::new(tr!("нет совпадений")).color(pal.warn),
@@ -405,9 +501,9 @@ impl SearchState {
                     if icon_button(ui, pal, Icon::Up).on_hover_text(tr!("Найти ранее (Shift+F3)")).clicked() {
                         s.pending = Some(Pending::Prev);
                     }
-                    if !info.text().is_empty() {
-                        let shown = ui.fonts_mut(|f| f.layout_no_wrap(info.text().to_owned(), egui::FontId::proportional(11.5), pal.subtext).size().x);
-                        ui.add_sized(egui::vec2((shown + 6.0).min(110.0), 24.0), egui::Label::new(info.small()).truncate());
+                    let status_w = (ui.available_width() - 210.0).clamp(0.0, 110.0);
+                    if status_w > 0.0 {
+                        ui.add_sized(egui::vec2(status_w, 24.0), egui::Label::new(info.small()).truncate());
                     }
                     let width = ui.available_width().max(0.0);
                     let text_w = (width - 10.0 - 4.0 * 25.0).max(0.0);
@@ -536,6 +632,24 @@ impl SearchState {
         self.job.is_some()
     }
 
+    pub fn progress(&self) -> Option<(usize, bool)> {
+        let visible = self.job.as_ref().is_some_and(|job| job.started.elapsed().as_millis() >= 180);
+        (self.open && (visible || self.stopped)).then_some((self.percent, self.stopped))
+    }
+
+    pub fn stop(&mut self) {
+        if let Some(job) = self.job.take() {
+            job.cancel.store(true, Ordering::Relaxed);
+            self.pending = None;
+            self.stopped = true;
+        }
+    }
+
+    pub fn resume(&mut self) {
+        self.key = None;
+        self.stopped = false;
+    }
+
     fn build(&self) -> Result<Regex, String> {
         if self.extended && !self.regex {
             pattern(&unescape(&self.query), false, self.case, self.word)
@@ -545,12 +659,16 @@ impl SearchState {
     }
 
     pub fn update(&mut self, doc: &Document, ctx: Option<&egui::Context>) {
-        if let Some(job) = &self.job
-            && let Ok(found) = job.rx.try_recv()
-        {
-            self.matches = found.matches;
-            self.truncated = found.truncated;
-            self.job = None;
+        if let Some(job) = &self.job {
+            while let Ok(batch) = job.rx.try_recv() {
+                self.matches.extend(batch.matches);
+                self.percent = batch.percent;
+                if batch.done {
+                    self.truncated = batch.truncated;
+                    self.job = None;
+                    break;
+                }
+            }
         }
         let key = Key {
             doc: doc.id,
@@ -567,6 +685,8 @@ impl SearchState {
         if let Some(job) = self.job.take() {
             job.cancel.store(true, Ordering::Relaxed);
         }
+        self.stopped = false;
+        self.percent = 0;
         self.key = Some(key);
         self.matches.clear();
         self.truncated = false;
@@ -590,13 +710,18 @@ impl SearchState {
                 let rope = doc.rope();
                 let flag = cancel.clone();
                 let ctx = ctx.clone();
-                std::thread::spawn(move || {
-                    if let Some(found) = find_all(&rope, &re, &flag) {
-                        let _ = tx.send(found);
-                        ctx.request_repaint();
-                    }
+                ctx.request_repaint_after(std::time::Duration::from_millis(185));
+                let literal = (!self.regex).then(|| {
+                    if self.extended { unescape(&self.query).chars().count() } else { self.query.chars().count() }
                 });
-                self.job = Some(Job { rx, cancel });
+                std::thread::spawn(move || {
+                    scan(&rope, &re, literal, &flag, |batch| {
+                        if tx.send(batch).is_ok() {
+                            ctx.request_repaint();
+                        }
+                    });
+                });
+                self.job = Some(Job { started: std::time::Instant::now(), rx, cancel });
             }
             _ => {
                 if let Some(found) = find_all(&doc.rope(), &re, &cancel) {
@@ -717,7 +842,9 @@ impl SearchState {
                 self.update(doc, ctx);
             }
             Pending::FromAnchor | Pending::Next | Pending::Prev => {
-                if self.searching() {
+                if self.searching() && (self.matches.is_empty()
+                    || (pending == Pending::FromAnchor && self.matches.last().is_some_and(|m| m.0 < doc.selection().start)))
+                {
                     return;
                 }
                 self.pending = None;
@@ -1090,5 +1217,58 @@ mod tests {
             at.elapsed().as_secs_f64() * 1e3
         );
         let _ = std::fs::remove_file("/tmp/tror_perf_save.sql");
+    }
+
+    #[test]
+    fn chunks_keep_unicode_words_and_overlapping_boundaries() {
+        for (needle, word) in [("ёж", true), ("ёж\nяблоко", false), ("ааа", false)] {
+            let text = format!("{}ЁЖ\nяблоко {}аёж ёж", " ".repeat(65535), "а".repeat(65540));
+            let rope = Rope::from_str(&text);
+            let re = pattern(needle, false, false, word).unwrap();
+            let cancel = AtomicBool::new(false);
+            let expected = find_all(&rope, &re, &cancel).unwrap();
+            let mut found = Vec::new();
+            scan(&rope, &re, Some(needle.chars().count()), &cancel, |b| found.extend(b.matches));
+            assert_eq!(found, expected.matches);
+        }
+    }
+
+    #[test]
+    fn cancelled_scan_keeps_first_match_and_never_completes() {
+        let rope = Rope::from_str(&"ёж ".repeat(120000));
+        let re = pattern("ёж", false, false, false).unwrap();
+        let cancel = AtomicBool::new(false);
+        let mut results = Vec::new();
+        scan(&rope, &re, Some(2), &cancel, |b| {
+            assert!(!b.done);
+            results.extend(b.matches);
+            cancel.store(true, Ordering::Relaxed);
+        });
+        assert_eq!(results, [(0, 2)]);
+    }
+
+    #[test]
+    fn stopped_search_keeps_only_the_results_already_shown() {
+        let mut d = Document::from_text("alpha beta alpha");
+        let mut s = SearchState::new("alpha", false);
+        s.open(false, None);
+        s.update(&d, None);
+        s.matches.clear();
+        let (tx, rx) = channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        s.job = Some(Job { started: std::time::Instant::now(), rx, cancel: cancel.clone() });
+        assert!(tx.send(Batch { matches: vec![(0, 5)], done: false, truncated: false, percent: 40 }).is_ok());
+        step(&mut s, &mut d, Pending::Next);
+        assert_eq!(d.sel, (0, 5));
+        assert!(s.searching());
+        s.stop();
+        assert!(cancel.load(Ordering::Relaxed));
+        assert!(tx.send(Batch { matches: vec![(11, 16)], done: true, truncated: false, percent: 100 }).is_err());
+        s.update(&d, None);
+        assert_eq!(s.matches, [(0, 5)]);
+        assert_eq!(s.progress(), Some((40, true)));
+        s.resume();
+        s.update(&d, None);
+        assert_eq!(s.matches, [(0, 5), (11, 16)]);
     }
 }

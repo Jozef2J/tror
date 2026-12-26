@@ -92,7 +92,7 @@ impl TrorApp {
                     self.settings.show(&mut self.dock, Pane::hosts(index));
                 }
             }
-            Action::OpenPath(path) => self.open_path(&path, now),
+            Action::OpenPath(path) => self.open_interactive(&path, now),
             Action::OpenSource(root, relative, line) => {
                 if self.project.root() != Some(root.as_path()) {
                     return;

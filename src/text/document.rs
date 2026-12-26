@@ -224,13 +224,14 @@ pub struct Document {
     pub bom: bool,
     pub gzip: bool,
     pub eol: Eol,
-    mixed: Option<Rope>,
+    pub(super) mixed: Option<Rope>,
     pub syntax: String,
     pub hl: Highlighter,
     pub version: u64,
     saved_version: u64,
     next_version: u64,
     format_changed: bool,
+    pub(super) format_pending: bool,
     pub sel: (usize, usize),
     pub extra: Vec<(usize, usize)>,
     pub block: Option<((usize, f64), (usize, f64))>,
@@ -295,6 +296,7 @@ impl Document {
             saved_version: 0,
             next_version: 1,
             format_changed: false,
+            format_pending: false,
             sel: (0, 0),
             extra: Vec::new(),
             block: None,
@@ -327,6 +329,10 @@ impl Document {
 
     pub fn open(id: u64, path: &Path) -> Result<Self, String> {
         let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+        Self::open_bytes(id, path, bytes)
+    }
+
+    pub fn open_bytes(id: u64, path: &Path, bytes: Vec<u8>) -> Result<Self, String> {
         let (bytes, gzip) = inflate(bytes)?;
         let decoded = decode(bytes, None)?;
         let mut doc = Self::empty(id, 0);
@@ -393,7 +399,11 @@ impl Document {
 
     pub fn encoded(&self) -> Result<Vec<u8>, String> {
         let (text, eol) = self.output_text();
-        let bytes = encode(&text, self.encoding, self.bom, eol)?;
+        let bytes = if self.encoding == UTF_8 && !self.bom && eol == Eol::Lf {
+            text.into_bytes()
+        } else {
+            encode(&text, self.encoding, self.bom, eol)?
+        };
         if !self.gzip {
             return Ok(bytes);
         }
@@ -549,6 +559,7 @@ impl Document {
 
     pub fn mark_modified(&mut self) {
         self.format_changed = true;
+        self.format_pending = true;
     }
 
     pub fn title(&self) -> String {
@@ -608,7 +619,7 @@ impl Document {
         (line + 1, self.sel.1 - self.rope.line_to_char(line) + 1)
     }
 
-    fn bump(&mut self) {
+    pub(super) fn bump(&mut self) {
         self.version = self.next_version;
         self.next_version += 1;
     }

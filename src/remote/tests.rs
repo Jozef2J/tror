@@ -280,6 +280,25 @@ fn exercise(protocol: Protocol, port: u16) {
     };
     assert_eq!(data, body);
 
+    let cancelled = Arc::new(EditorTransfer::new(file.clone(), None));
+    cancelled.cancel_open();
+    conn.tx.send(Cmd::Editor(cancelled, Box::new(Cmd::Download(file.clone())))).unwrap();
+    assert!(matches!(next(), Event::EditorRead { data, .. } if data.is_empty()));
+    let opening = Arc::new(EditorTransfer::new(file.clone(), None));
+    conn.tx.send(Cmd::Editor(opening.clone(), Box::new(Cmd::Download(file.clone())))).unwrap();
+    assert!(matches!(next(), Event::EditorRead { data, .. } if data == body));
+    assert_eq!(opening.status().1, body.len() as u64);
+    let sending = Arc::new(EditorTransfer::new(file.clone(), Some(7)));
+    sending.cancel_open();
+    let upload = Cmd::Upload {
+        path: file.clone(), data: body.clone(), doc: Some((7, 9)),
+        expect: Some(crate::text::document::content_hash(&body)),
+    };
+    let tracked = Cmd::Editor(sending, Box::new(upload));
+    assert!(!tracked.retry_after_disconnect());
+    conn.tx.send(tracked).unwrap();
+    assert!(matches!(next(), Event::Uploaded { doc: Some((7, 9)), .. }));
+
     let dir = join(&www, &format!("dir-{}", protocol.label()));
     conn.tx.send(Cmd::Mkdir(dir.clone())).unwrap();
     assert!(matches!(next(), Event::FolderCreated(p) if p == dir));

@@ -268,14 +268,84 @@ pub struct Attrs {
     pub is_dir: bool,
 }
 
+pub struct EditorTransfer {
+    path: String,
+    doc: Option<u64>,
+    started: std::time::Instant,
+    cancelled: AtomicBool,
+    done: AtomicU64,
+    total: AtomicU64,
+}
+
+impl EditorTransfer {
+    fn new(path: String, doc: Option<u64>) -> Self {
+        Self {
+            path, doc, started: std::time::Instant::now(),
+            cancelled: AtomicBool::new(false),
+            done: AtomicU64::new(0),
+            total: AtomicU64::new(0),
+        }
+    }
+
+    fn opening(&self) -> bool {
+        self.doc.is_none() && !self.cancelled.load(Ordering::Relaxed)
+    }
+
+    fn run(
+        self: &Arc<Self>,
+        backend: &mut Backend,
+        profile: &Profile,
+        inner: &Cmd,
+        progress: &dyn Fn(u64, u64),
+        alive: &dyn Fn(),
+    ) -> Result<(Event, String), String> {
+        let update = |done, total| {
+            self.total.store(total, Ordering::Relaxed);
+            self.done.store(done, Ordering::Relaxed);
+            progress(done, total);
+        };
+        if let Cmd::Download(path) = inner {
+            let data = backend.read_editor(path, &update, usize::MAX, &self.cancelled)?;
+            let summary = format!("{} bytes read", data.len());
+            Ok((Event::EditorRead { transfer: self.clone(), data }, summary))
+        } else {
+            execute(backend, profile, inner, &update, alive)
+        }
+    }
+
+    pub fn status(&self) -> (&str, u64, u64, f32) {
+        let done = self.done.load(Ordering::Relaxed);
+        let seconds = self.started.elapsed().as_secs_f32();
+        (file_name(&self.path), done, self.total.load(Ordering::Relaxed), seconds)
+    }
+
+    pub fn saving(&self, id: u64) -> bool {
+        self.doc == Some(id)
+    }
+
+    pub fn cancel_open(&self) {
+        if self.doc.is_none() {
+            self.cancelled.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
 impl Cmd {
+    fn operation(&self) -> &Self {
+        match self {
+            Self::Editor(_, cmd) => cmd,
+            _ => self,
+        }
+    }
+
     fn retry_after_disconnect(&self) -> bool {
-        matches!(self, Self::List(_) | Self::Download(_) | Self::Stat(_) | Self::Walk(_) | Self::Sync { .. } | Self::Review { .. })
+        matches!(self.operation(), Self::List(_) | Self::Download(_) | Self::Stat(_) | Self::Walk(_) | Self::Sync { .. } | Self::Review { .. })
     }
 }
 
 #[derive(Clone)]
 pub enum Cmd {
+    Editor(Arc<EditorTransfer>, Box<Cmd>),
     TrustHost(bool),
     List(String),
     Download(String),
@@ -347,6 +417,7 @@ pub struct SavedChange {
 }
 
 pub enum Event {
+    EditorRead { transfer: Arc<EditorTransfer>, data: Vec<u8> },
     HostKey {
         fingerprint: String,
         changed: bool,
@@ -458,6 +529,7 @@ fn describe(cmd: &Cmd) -> String {
         Cmd::TrustHost(_) => String::new(),
         Cmd::List(path) => format!("[SFTP] opendir/readdir {path}"),
         Cmd::Review { path, .. } => format!("[SFTP] read {path} before saving recovered edits"),
+        Cmd::Editor(_, inner) => describe(inner),
         Cmd::Download(path) => format!("[SFTP] open (read) {path}"),
         Cmd::Upload { path, data, .. } => {
             format!(
@@ -505,6 +577,9 @@ fn execute(
     alive: &dyn Fn(),
 ) -> Result<(Event, String), String> {
     Ok(match cmd {
+        Cmd::Editor(transfer, inner) => {
+            return transfer.run(backend, profile, inner, progress, alive);
+        }
         Cmd::TrustHost(_) => (Event::Log(String::new(), false), String::new()),
         Cmd::List(path) => {
             let entries = backend.list_entries(path, false, alive)?;
@@ -546,7 +621,7 @@ fn execute(
             let mut unchanged = false;
             if doc.is_some() && (expect.is_some() || backend.stat(path).is_ok()) {
                 trace::client(format!("[SFTP] read {path} (server copy before saving)"));
-                let server = backend.download(path, &|_, _| {})?;
+                let server = backend.download(path, &|_, _| alive())?;
                 unchanged = server == *data;
                 if !unchanged && let (Some(expect), Some(doc)) = (expect, doc)
                     && crate::text::document::content_hash(&server) != *expect
@@ -864,7 +939,7 @@ fn after_reconnect(
 ) {
     pending.extend(cmds.try_iter());
     pending.retain(|cmd| {
-        if let Cmd::Upload { path, doc: Some(_), .. } = cmd {
+        if let Cmd::Upload { path, doc: Some(_), .. } = cmd.operation() {
             send(Event::Failed {
                 path: path.clone(),
                 error: tr!("После подключения повторите сохранение.").into(),
@@ -978,7 +1053,7 @@ fn serve(
         if matches!(cmd, Cmd::TrustHost(_)) {
             continue;
         }
-        let quiet = matches!(cmd, Cmd::Download(_) | Cmd::Upload { doc: None, .. } | Cmd::Touch { .. });
+        let quiet = matches!(cmd.operation(), Cmd::Download(_) | Cmd::Upload { doc: None, .. } | Cmd::Touch { .. });
         if sftp && !quiet {
             trace::client(describe(&cmd));
         }
@@ -1045,8 +1120,9 @@ fn serve(
                 if sftp && !quiet {
                     trace::server(format!("[SFTP] {summary}"));
                 }
-                match (&cmd, &event) {
-                    (Cmd::Download(path), Event::Downloaded { data, .. }) => trace::transfer(format!(
+                match (cmd.operation(), &event) {
+                    (Cmd::Download(_), Event::EditorRead { transfer, .. }) if !transfer.opening() => {}
+                    (Cmd::Download(path), Event::Downloaded { data, .. } | Event::EditorRead { data, .. }) => trace::transfer(format!(
                         "↓ {path} · {} · {:.1} s",
                         crate::widgets::size_label(data.len()),
                         started.elapsed().as_secs_f32()
@@ -1058,10 +1134,10 @@ fn serve(
             }
             Err(e) => {
                 log(format!("{tag} {e}"), true);
-                if let Cmd::Download(path) | Cmd::Upload { path, .. } = &cmd {
+                if let Cmd::Download(path) | Cmd::Upload { path, .. } = cmd.operation() {
                     trace::transfer(format!("✕ {path}: {e}"));
                 }
-                match &cmd {
+                match cmd.operation() {
                     Cmd::Download(path) | Cmd::Review { path, .. } | Cmd::Upload { path, .. } | Cmd::Touch { path, .. } => {
                         send(Event::Failed {
                             path: path.clone(),
