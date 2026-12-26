@@ -224,7 +224,7 @@ pub struct Document {
     pub bom: bool,
     pub gzip: bool,
     pub eol: Eol,
-    mixed: Option<Rope>,
+    pub(super) mixed: Option<Rope>,
     pub syntax: String,
     pub hl: Highlighter,
     pub version: u64,
@@ -395,18 +395,6 @@ impl Document {
             }
             self.mark_modified();
         }
-    }
-
-    pub fn save_snapshot(&self) -> Self {
-        let mut copy = Self::empty(self.id, 0);
-        copy.rope = self.rope.clone();
-        copy.mixed = self.mixed.clone();
-        copy.encoding = self.encoding;
-        copy.bom = self.bom;
-        copy.eol = self.eol;
-        copy.gzip = self.gzip;
-        copy.version = self.version;
-        copy
     }
 
     pub fn encoded(&self) -> Result<Vec<u8>, String> {
@@ -631,7 +619,7 @@ impl Document {
         (line + 1, self.sel.1 - self.rope.line_to_char(line) + 1)
     }
 
-    fn bump(&mut self) {
+    pub(super) fn bump(&mut self) {
         self.version = self.next_version;
         self.next_version += 1;
     }

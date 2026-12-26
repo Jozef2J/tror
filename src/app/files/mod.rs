@@ -255,7 +255,7 @@ impl TrorApp {
             return self.plugin_doc_saved(index, now);
         }
         doc.begin_save();
-        if doc.len_bytes() >= background::LARGE && (doc.remote.is_some() || (!close && doc.has_path())) {
+        if doc.len_bytes() >= background::LARGE && (doc.is_remote() || (!close && doc.has_path())) {
             self.file_jobs.write(&self.ctx, doc, close, confirmed);
             return false;
         }

@@ -1,4 +1,5 @@
 use super::*;
+use crate::text::file::FileImage;
 use std::io::Read;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -16,7 +17,7 @@ pub(in crate::app) struct Jobs {
 struct Opening {
     path: PathBuf,
     host: Option<String>,
-    result: Receiver<Result<Document, String>>,
+    result: Receiver<Result<FileImage, String>>,
     line: Option<usize>,
     cancel: Arc<AtomicBool>,
     bytes: Arc<AtomicU64>,
@@ -57,13 +58,13 @@ impl Jobs {
     }
 
     pub(super) fn write(&mut self, ctx: &egui::Context, doc: &Document, close: bool, confirmed: Option<u64>) {
-        let copy = doc.save_snapshot();
-        let local = doc.path.clone().filter(|_| doc.remote.is_none());
+        let copy = doc.file_image();
+        let local = doc.path.clone().filter(|_| !doc.is_remote());
         let target = local.clone();
         let ctx = ctx.clone();
         let (tx, result) = channel();
         std::thread::spawn(move || {
-            let output = copy.encoded().and_then(|bytes| {
+            let output = Document::from_image(copy).encoded().and_then(|bytes| {
                 if let Some(path) = target {
                     crate::text::document::write_safely(&path, &bytes).map_err(|e| e.to_string())?;
                     Ok(Vec::new())
@@ -80,6 +81,53 @@ impl Jobs {
         });
     }
 
+    fn open(&mut self, ctx: egui::Context, id: u64, path: PathBuf, remote: Option<(String, Vec<u8>)>, line: Option<usize>) {
+        let host = remote.as_ref().map(|(host, _)| host.clone());
+        if let Some(job) = self.reads.iter_mut().find(|job| {
+            job.path == path && job.host == host && !job.cancel.load(Ordering::Relaxed)
+        }) {
+            job.line = line.or(job.line);
+            return;
+        }
+        let size = remote.as_ref().map_or_else(
+            || path.metadata().map_or(0, |m| m.len()),
+            |(_, data)| data.len() as u64,
+        );
+        let (tx, result) = channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let bytes = Arc::new(AtomicU64::new(if host.is_some() { size } else { 0 }));
+        self.reads.push(Opening {
+            path: path.clone(), host, line, result, size, started: std::time::Instant::now(),
+            cancel: cancel.clone(), bytes: bytes.clone(),
+        });
+
+        std::thread::spawn(move || {
+            let doc = match remote {
+                Some((host, data)) => Document::open_remote(id, &host, &path.to_string_lossy(), data),
+                None => read_local(id, &path, &cancel, &bytes),
+            };
+            let _ = tx.send(doc.map(|d| d.file_image()));
+            ctx.request_repaint();
+        });
+    }
+
+    fn reading(&self) -> Option<(String, Arc<AtomicBool>, u64, u64, f32)> {
+        self.reads.iter().find(|job| !job.cancel.load(Ordering::Relaxed)).map(|job| {
+            let name = job.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            let done = job.bytes.load(Ordering::Relaxed);
+            let title = if done == job.size {
+                tf!("Открытие {name}", "Opening {name}")
+            } else {
+                tf!("Загрузка {name}", "Loading {name}")
+            };
+            (title, job.cancel.clone(), done, job.size, job.started.elapsed().as_secs_f32())
+        })
+    }
+
+    fn notice(&self, doc: &Document) -> Option<(String, bool)> {
+        self.newer.get(&doc.id).filter(|_| doc.dirty()).cloned()
+    }
+
     fn next_write(&mut self) -> Option<(Writing, Result<Vec<u8>, String>)> {
         for (i, job) in self.writes.iter().enumerate() {
             let result = match job.result.try_recv() {
@@ -92,7 +140,7 @@ impl Jobs {
         None
     }
 
-    fn next_read(&mut self) -> Option<(Opening, Result<Document, String>)> {
+    fn next_read(&mut self) -> Option<(Opening, Result<FileImage, String>)> {
         self.reads.retain(|job| !job.cancel.load(Ordering::Relaxed));
         for (i, job) in self.reads.iter().enumerate() {
             let result = match job.result.try_recv() {
@@ -137,50 +185,25 @@ impl TrorApp {
     }
 
     pub(in crate::app) fn open_background(&mut self, path: PathBuf, remote: Option<(String, Vec<u8>)>, line: Option<usize>) {
-        let host = remote.as_ref().map(|(host, _)| host.clone());
-        if let Some(job) = self.file_jobs.reads.iter_mut().find(|job| {
-            job.path == path && job.host == host && !job.cancel.load(Ordering::Relaxed)
-        }) {
-            job.line = line.or(job.line);
-            return;
-        }
-        let size = remote.as_ref().map_or_else(
-            || path.metadata().map_or(0, |m| m.len()),
-            |(_, data)| data.len() as u64,
-        );
-        let (tx, result) = channel();
         let id = self.next_id;
         self.next_id += 1;
-        let cancel = Arc::new(AtomicBool::new(false));
-        let bytes = Arc::new(AtomicU64::new(if host.is_some() { size } else { 0 }));
-        self.file_jobs.reads.push(Opening {
-            path: path.clone(), host, line, result, size, started: std::time::Instant::now(),
-            cancel: cancel.clone(), bytes: bytes.clone(),
-        });
-        let ctx = self.ctx.clone();
-        std::thread::spawn(move || {
-            let doc = match remote {
-                Some((host, data)) => Document::open_remote(id, &host, &path.to_string_lossy(), data),
-                None => read_local(id, &path, &cancel, &bytes),
-            };
-            let _ = tx.send(doc);
-            ctx.request_repaint();
-        });
+        self.file_jobs.open(self.ctx.clone(), id, path, remote, line);
     }
 
     pub(in crate::app) fn poll_files(&mut self, now: f64) {
         while let Some((job, result)) = self.file_jobs.next_read() {
             let path = &job.path;
             match result {
-                Ok(mut doc) => {
+                Ok(image) => {
+                    let mut doc = Document::from_image(image);
                     let existing = self.docs.iter().position(|d| {
-                        if doc.remote.is_some() { d.remote == doc.remote } else { d.path == doc.path }
+                        if doc.is_remote() { d.remote == doc.remote } else { d.path == doc.path }
                     });
                     if let Some(index) = existing {
                         self.active = index;
                     } else {
                         doc.set_syntax(self.syntaxes.detect(Some(path), &doc.first_line()));
-                        if doc.remote.is_some() {
+                        if doc.is_remote() {
                             self.docs.push(doc);
                             self.active = self.docs.len() - 1;
                         } else {
@@ -255,24 +278,26 @@ fn meter(ui: &mut Ui, pal: &Palette, title: &str, done: u64, total: u64, seconds
 }
 
 impl TrorApp {
+    fn active_transfer(&self, doc: u64) -> Option<Arc<crate::remote::EditorTransfer>> {
+        let transfer = self.remotes.iter().find_map(|r| r.editor_transfer(doc, true))
+            .or_else(|| self.remotes.iter().find_map(|r| r.editor_transfer(doc, false)));
+        transfer.filter(|t| {
+            let (_, _, size, elapsed) = t.status();
+            size >= LARGE as u64 || elapsed > 0.25
+        })
+    }
+
     pub(in crate::app) fn file_bar(&mut self, ui: &mut Ui, id: Option<u64>, pal: &Palette, actions: &mut Vec<Action>) {
         use crate::widgets;
         if ui.available_height() < 100.0 || ui.available_width() < 150.0 {
             return;
         }
         let doc = id.unwrap_or(u64::MAX);
-        let transfer = self.remotes.iter().find_map(|r| r.editor_transfer(doc, true))
-            .or_else(|| self.remotes.iter().find_map(|r| r.editor_transfer(doc, false)));
-        let transfer = transfer.filter(|t| {
-            let (_, _, size, elapsed) = t.status();
-            size >= LARGE as u64 || elapsed > 0.25
-        });
-        let reading = self.file_jobs.reads.first();
+        let transfer = self.active_transfer(doc);
+        let reading = self.file_jobs.reading();
         let writing = self.file_jobs.writing(doc);
         let search = self.search.progress().filter(|_| id.is_some());
-        let newer = self.file_jobs.newer.get(&doc).filter(|_| {
-            self.docs.get(self.active).is_some_and(|d| d.id == doc && d.dirty())
-        }).cloned();
+        let newer = self.docs.get(self.active).filter(|d| d.id == doc).and_then(|d| self.file_jobs.notice(d));
         if transfer.is_none() && reading.is_none() && !writing && search.is_none() && newer.is_none() {
             return;
         }
@@ -301,18 +326,11 @@ impl TrorApp {
                             tf!("Загрузка {name}", "Loading {name}")
                         };
                         meter(ui, pal, &title, done, total, seconds);
-                    } else if let Some(job) = reading {
+                    } else if let Some((title, cancel, done, size, seconds)) = reading {
                         if ui.add(widgets::secondary(tr!("Отменить"), pal)).clicked() {
-                            job.cancel.store(true, Ordering::Relaxed);
+                            cancel.store(true, Ordering::Relaxed);
                         }
-                        let done = job.bytes.load(Ordering::Relaxed);
-                        let name = job.path.file_name().unwrap_or_default().to_string_lossy();
-                        let title = if done == job.size {
-                            tf!("Открытие {name}", "Opening {name}")
-                        } else {
-                            tf!("Загрузка {name}", "Loading {name}")
-                        };
-                        meter(ui, pal, &title, done, job.size, job.started.elapsed().as_secs_f32());
+                        meter(ui, pal, &title, done, size, seconds);
                     } else if writing {
                         ui.spinner();
                         ui.add(egui::Label::new(tr!("Подготовка к сохранению…")).truncate());
@@ -379,10 +397,11 @@ mod tests {
         let bytes = "а\r\nб\nв\r\n".as_bytes().to_vec();
         let mut doc = Document::open_remote(5, "test", "/data", bytes.clone()).unwrap();
         doc.begin_save();
-        let saved = doc.save_snapshot();
+        let version = doc.version;
+        let saved = Document::from_image(doc.file_image());
         doc.insert_text("ещё");
         assert_eq!(saved.encoded().unwrap(), bytes);
-        doc.finish_upload(saved.version, Some(99));
+        doc.finish_upload(version, Some(99));
         assert!(doc.dirty());
         assert_eq!(doc.server_hash, Some(99));
         doc.undo();
@@ -403,7 +422,7 @@ mod tests {
             path: "offers.xml".into(), host: Some("example".into()), line: None, size: 23,
             cancel: cancel.clone(), result, bytes: Arc::default(), started: std::time::Instant::now(),
         });
-        assert!(tx.send(Ok(Document::empty(17, 0))).is_ok());
+        assert!(tx.send(Ok(Document::empty(17, 0).file_image())).is_ok());
         cancel.store(true, Ordering::Relaxed);
         assert!(jobs.next_read().is_none());
         assert!(jobs.reads.is_empty());

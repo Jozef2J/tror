@@ -287,6 +287,32 @@ impl EditorTransfer {
         }
     }
 
+    fn opening(&self) -> bool {
+        self.doc.is_none() && !self.cancelled.load(Ordering::Relaxed)
+    }
+
+    fn run(
+        self: &Arc<Self>,
+        backend: &mut Backend,
+        profile: &Profile,
+        inner: &Cmd,
+        progress: &dyn Fn(u64, u64),
+        alive: &dyn Fn(),
+    ) -> Result<(Event, String), String> {
+        let update = |done, total| {
+            self.total.store(total, Ordering::Relaxed);
+            self.done.store(done, Ordering::Relaxed);
+            progress(done, total);
+        };
+        if let Cmd::Download(path) = inner {
+            let data = backend.read_editor(path, &update, usize::MAX, &self.cancelled)?;
+            let summary = format!("{} bytes read", data.len());
+            Ok((Event::EditorRead { transfer: self.clone(), data }, summary))
+        } else {
+            execute(backend, profile, inner, &update, alive)
+        }
+    }
+
     pub fn status(&self) -> (&str, u64, u64, f32) {
         let done = self.done.load(Ordering::Relaxed);
         let seconds = self.started.elapsed().as_secs_f32();
@@ -552,18 +578,7 @@ fn execute(
 ) -> Result<(Event, String), String> {
     Ok(match cmd {
         Cmd::Editor(transfer, inner) => {
-            let update = |done, total| {
-                transfer.total.store(total, Ordering::Relaxed);
-                transfer.done.store(done, Ordering::Relaxed);
-                progress(done, total);
-            };
-            if let Cmd::Download(path) = inner.as_ref() {
-                let data = backend.read_editor(path, &update, usize::MAX, &transfer.cancelled)?;
-                let summary = format!("{} bytes read", data.len());
-                (Event::EditorRead { transfer: transfer.clone(), data }, summary)
-            } else {
-                return execute(backend, profile, inner, &update, alive);
-            }
+            return transfer.run(backend, profile, inner, progress, alive);
         }
         Cmd::TrustHost(_) => (Event::Log(String::new(), false), String::new()),
         Cmd::List(path) => {
@@ -1106,7 +1121,7 @@ fn serve(
                     trace::server(format!("[SFTP] {summary}"));
                 }
                 match (cmd.operation(), &event) {
-                    (Cmd::Download(_), Event::EditorRead { transfer, .. }) if transfer.cancelled.load(Ordering::Relaxed) => {}
+                    (Cmd::Download(_), Event::EditorRead { transfer, .. }) if !transfer.opening() => {}
                     (Cmd::Download(path), Event::Downloaded { data, .. } | Event::EditorRead { data, .. }) => trace::transfer(format!(
                         "↓ {path} · {} · {:.1} s",
                         crate::widgets::size_label(data.len()),

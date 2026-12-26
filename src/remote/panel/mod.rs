@@ -455,7 +455,7 @@ impl RemotePanel {
             if saving {
                 j.saving(id)
             } else {
-                j.doc.is_none() && !j.cancelled.load(std::sync::atomic::Ordering::Relaxed)
+                j.opening()
             }
         })
     }
@@ -1315,7 +1315,7 @@ impl RemotePanel {
                 Event::EditorRead { transfer, data } => {
                     self.finished();
                     let line = self.open_at.remove(&transfer.path);
-                    if !transfer.cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+                    if transfer.opening() {
                         out.push(PanelEvent::Open {
                             profile: profile.clone(),
                             path: transfer.path.clone(),
