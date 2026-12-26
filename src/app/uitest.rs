@@ -1533,3 +1533,63 @@ fn ui_switch_layout_keeps_documents_and_tools() {
         }
     }
 }
+
+#[test]
+#[ignore]
+fn ui_minimap_keeps_the_grab_point_and_selection() {
+    sandbox("minimap");
+    let mut h = app();
+    let state = h.state_mut();
+    state.new_doc();
+    let doc = &mut state.docs[state.active];
+    let id = crate::text::editor::editor_id(doc.id).with("minimap");
+    h.run_steps(4);
+    assert!(h.ctx.read_response(id).is_none());
+    let doc = &mut h.state_mut().docs[0];
+    doc.set_text(&"const greeting = 'Привет';\n".repeat(300));
+    doc.select(0, 5);
+    h.run_steps(5);
+    let map = h.ctx.read_response(id).unwrap().rect;
+    let pointer = |h: &mut Harness<'_, TrorApp>, pos, pressed| {
+        h.event(egui::Event::PointerMoved(pos));
+        if let Some(pressed) = pressed {
+            h.event(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+        }
+        h.run_steps(2);
+    };
+    let start = map.center();
+    pointer(&mut h, start, None);
+    pointer(&mut h, start, Some(true));
+    pointer(&mut h, start, Some(false));
+    let offset = h.state().docs[0].scroll_y;
+    assert!(offset > 1000.0);
+    let grab = start - egui::vec2(0.0, 20.0);
+    pointer(&mut h, grab, None);
+    pointer(&mut h, grab, Some(true));
+    pointer(&mut h, grab, Some(false));
+    assert_eq!(h.state().docs[0].scroll_y, offset);
+    pointer(&mut h, grab, Some(true));
+    let end = grab + egui::vec2(0.0, 8.0);
+    pointer(&mut h, end, None);
+    pointer(&mut h, end, Some(false));
+    let moved = h.state().docs[0].scroll_y - offset;
+    assert!(moved > 0.0 && moved < 150.0);
+    pointer(&mut h, map.center_bottom(), None);
+    pointer(&mut h, map.center_bottom() - egui::vec2(0.0, 1.0), Some(true));
+    pointer(&mut h, map.center_bottom() - egui::vec2(0.0, 1.0), Some(false));
+    assert!(h.state().docs[0].scroll_y > offset * 1.8);
+    assert_eq!(h.state().docs[0].sel, (0, 5));
+    let state = h.state_mut();
+    state.settings.show(&mut state.dock, Pane::Settings);
+    h.run_steps(4);
+    h.get_by_label("Редактор").click();
+    h.run_steps(4);
+    h.get_by_label("Мини-карта кода").click();
+    h.run_steps(4);
+    assert!(!h.state().settings.edit.minimap);
+}

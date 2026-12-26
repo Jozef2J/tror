@@ -1079,7 +1079,7 @@ impl Settings {
             &[(0, tr!("Как у строки")), (2, tr!("Без отступа"))],
         );
         toggle_row(ui, pal, &mut self.edit.line_numbers, tr!("Номера строк"), "");
-        toggle_row(ui, pal, &mut self.edit.minimap, tr!("Мини-карта кода"), "");
+        toggle_row(ui, pal, &mut self.edit.minimap, tr!("Мини-карта кода"), tr!("Перетаскивайте рамку или нажмите на нужный участок кода. Карта скрывается в узком редакторе и когда весь текст помещается на экране."));
         toggle_row(ui, pal, &mut self.edit.current_line, tr!("Подсвечивать строку с курсором"), "");
         toggle_row(
             ui,

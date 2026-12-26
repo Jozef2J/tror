@@ -646,6 +646,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Сначала примените или отмените изменения таблицы", "Apply or discard table changes first"),
     ("Для безопасной правки нужна таблица InnoDB", "Safe editing requires an InnoDB table"),
     ("Справка", "Help"),
+    ("Перейти к цели ссылки", "Go to link target"),
+    ("Перетаскивайте рамку или нажмите на нужный участок кода. Карта скрывается в узком редакторе и когда весь текст помещается на экране.", "Drag the frame or click a section of code. The minimap hides in narrow editors and when the entire text fits on screen."),
     ("Навигация", "Navigation"),
     ("Перейти к определению · Ctrl+Alt+щелчок — добавить курсор", "Go to definition · Ctrl+Alt+click to add a cursor"),
     ("Файл слишком большой", "File too large"),

@@ -337,15 +337,15 @@ pub fn show(ui: &mut Ui, doc: &mut Document, search: &mut SearchState, view: Vie
     ui.allocate_rect(full, Sense::hover());
     ui.painter().rect_filled(full, 0.0, pal.base);
     let gutter_rect = Rect::from_min_max(full.min, egui::pos2(full.min.x + gutter_w, full.max.y));
-    let map_w = minimap::width(full.width() - gutter_w, edit.minimap);
-    let text_rect = Rect::from_min_max(
+    let available = full.width() - gutter_w;
+    let mut text_rect = Rect::from_min_max(
         egui::pos2(gutter_rect.max.x, full.min.y),
-        egui::pos2(full.max.x - BAR - map_w, full.max.y - BAR),
+        egui::pos2(full.max.x - BAR, full.max.y - BAR),
     );
     if text_rect.width() < 20.0 || text_rect.height() < row_h {
         return None;
     }
-    let m = Metrics {
+    let mut m = Metrics {
         font: font.clone(),
         char_w,
         row_h,
@@ -354,6 +354,17 @@ pub fn show(ui: &mut Ui, doc: &mut Document, search: &mut SearchState, view: Vie
         wrap,
         hang: edit.wrap_indent == 0,
     };
+    let mut map_w = minimap::width(available, edit.minimap);
+    if map_w > 0.0 && doc.shown_count() <= m.rows {
+        let fits = !wrap || (0..doc.shown_count()).try_fold(m.rows, |space, n| {
+            space.checked_sub(layout_line(ui, doc, doc.line_of_visual(n), &m).rows())
+        }).is_some();
+        if fits {
+            map_w = 0.0;
+        }
+    }
+    text_rect.max.x -= map_w;
+    m.view_w -= map_w;
     if wrap {
         doc.scroll_by(-doc.scroll_x, 0.0);
     }
@@ -726,16 +737,6 @@ pub fn show(ui: &mut Ui, doc: &mut Document, search: &mut SearchState, view: Vie
         pal,
     );
     doc.scroll_to(doc.scroll_x, scrolled_y, f64::INFINITY, f64::INFINITY);
-    if map_w > 0.0 {
-        minimap::show(
-            ui, doc, id.with("minimap"),
-            Rect::from_min_max(
-                egui::pos2(text_rect.right(), full.top()),
-                egui::pos2(full.right() - BAR, text_rect.bottom()),
-            ),
-            &m, view_h, max_y, pal,
-        );
-    }
     if search.showing_matches() {
         let top = full.top();
         let height = text_rect.bottom() - top;
@@ -780,11 +781,32 @@ pub fn show(ui: &mut Ui, doc: &mut Document, search: &mut SearchState, view: Vie
     );
     doc.scroll_to(scrolled_x, doc.scroll_y, f64::INFINITY, f64::INFINITY);
 
-    let visible = visible_lines(ui, doc, &m, view_h as f32);
+    let mut visible = visible_lines(ui, doc, &m, view_h as f32);
+    let track = if map_w > 0.0 {
+        let area = Rect::from_min_max(text_rect.right_top(), egui::pos2(full.right() - BAR, text_rect.bottom()));
+        minimap::Track::new(area.shrink(5.0), doc.shown_count())
+    } else {
+        None
+    };
+    let preview = track.map(|track| {
+        let before = doc.scroll_y;
+        let mut thumb = track.thumb(ui, doc, &m, &visible, view_h, max_y);
+        track.navigate(ui, doc, thumb, row, max_y);
+        if before != doc.scroll_y {
+            visible = visible_lines(ui, doc, &m, view_h as f32);
+            thumb = track.thumb(ui, doc, &m, &visible, view_h, max_y);
+            ctx.request_repaint();
+        }
+        (track, thumb)
+    });
     let first = visible.first().map_or(0, |v| v.0);
     let last = visible.last().map_or(1, |v| v.0 + 1);
-    if doc.highlight(syn, first..last, Some(FRAME_BUDGET)) {
+    let pending = doc.highlight(syn, first..last, Some(FRAME_BUDGET));
+    if pending {
         ctx.request_repaint();
+    }
+    if let Some((track, thumb)) = preview {
+        track.paint(ui, doc, pal, thumb, syn.generation, pending);
     }
     if search.open {
         search.update(doc, Some(&ctx));

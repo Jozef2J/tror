@@ -250,6 +250,7 @@ pub struct Entry {
     pub is_dir: bool,
     pub link: bool,
     pub unresolved: bool,
+    pub link_target: Option<String>,
     pub size: u64,
     pub mtime: Option<u64>,
     pub perm: Option<u32>,

@@ -216,7 +216,7 @@ pub(super) fn visible_lines(ui: &Ui, doc: &Document, m: &Metrics, view_h: f32) -
         next = doc.next_shown(line);
         let height = layout_line(ui, doc, line, m).rows() as f64 * row;
         if line == first {
-            let frac = (scroll / row - first as f64).clamp(0.0, 1.0);
+            let frac = (scroll / row - first_row as f64).clamp(0.0, 1.0);
             y = -(frac * height).min(height - 1.0).max(0.0);
         }
         out.push((line, y));
