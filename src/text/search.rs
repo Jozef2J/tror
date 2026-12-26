@@ -138,6 +138,7 @@ fn scan(
 }
 
 struct Job {
+    started: std::time::Instant,
     rx: Receiver<Batch>,
     cancel: Arc<AtomicBool>,
 }
@@ -500,9 +501,9 @@ impl SearchState {
                     if icon_button(ui, pal, Icon::Up).on_hover_text(tr!("Найти ранее (Shift+F3)")).clicked() {
                         s.pending = Some(Pending::Prev);
                     }
-                    if !info.text().is_empty() {
-                        let shown = ui.fonts_mut(|f| f.layout_no_wrap(info.text().to_owned(), egui::FontId::proportional(11.5), pal.subtext).size().x);
-                        ui.add_sized(egui::vec2((shown + 6.0).min(110.0), 24.0), egui::Label::new(info.small()).truncate());
+                    let status_w = (ui.available_width() - 210.0).clamp(0.0, 110.0);
+                    if status_w > 0.0 {
+                        ui.add_sized(egui::vec2(status_w, 24.0), egui::Label::new(info.small()).truncate());
                     }
                     let width = ui.available_width().max(0.0);
                     let text_w = (width - 10.0 - 4.0 * 25.0).max(0.0);
@@ -632,7 +633,8 @@ impl SearchState {
     }
 
     pub fn progress(&self) -> Option<(usize, bool)> {
-        (self.open && (self.searching() || self.stopped)).then_some((self.percent, self.stopped))
+        let visible = self.job.as_ref().is_some_and(|job| job.started.elapsed().as_millis() >= 180);
+        (self.open && (visible || self.stopped)).then_some((self.percent, self.stopped))
     }
 
     pub fn stop(&mut self) {
@@ -708,6 +710,7 @@ impl SearchState {
                 let rope = doc.rope();
                 let flag = cancel.clone();
                 let ctx = ctx.clone();
+                ctx.request_repaint_after(std::time::Duration::from_millis(185));
                 let literal = (!self.regex).then(|| {
                     if self.extended { unescape(&self.query).chars().count() } else { self.query.chars().count() }
                 });
@@ -718,7 +721,7 @@ impl SearchState {
                         }
                     });
                 });
-                self.job = Some(Job { rx, cancel });
+                self.job = Some(Job { started: std::time::Instant::now(), rx, cancel });
             }
             _ => {
                 if let Some(found) = find_all(&doc.rope(), &re, &cancel) {
@@ -1242,5 +1245,30 @@ mod tests {
             cancel.store(true, Ordering::Relaxed);
         });
         assert_eq!(results, [(0, 2)]);
+    }
+
+    #[test]
+    fn stopped_search_keeps_only_the_results_already_shown() {
+        let mut d = Document::from_text("alpha beta alpha");
+        let mut s = SearchState::new("alpha", false);
+        s.open(false, None);
+        s.update(&d, None);
+        s.matches.clear();
+        let (tx, rx) = channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        s.job = Some(Job { started: std::time::Instant::now(), rx, cancel: cancel.clone() });
+        assert!(tx.send(Batch { matches: vec![(0, 5)], done: false, truncated: false, percent: 40 }).is_ok());
+        step(&mut s, &mut d, Pending::Next);
+        assert_eq!(d.sel, (0, 5));
+        assert!(s.searching());
+        s.stop();
+        assert!(cancel.load(Ordering::Relaxed));
+        assert!(tx.send(Batch { matches: vec![(11, 16)], done: true, truncated: false, percent: 100 }).is_err());
+        s.update(&d, None);
+        assert_eq!(s.matches, [(0, 5)]);
+        assert_eq!(s.progress(), Some((40, true)));
+        s.resume();
+        s.update(&d, None);
+        assert_eq!(s.matches, [(0, 5), (11, 16)]);
     }
 }

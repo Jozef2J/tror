@@ -370,7 +370,11 @@ impl TrorApp {
 
     pub(super) fn save_all(&mut self, now: f64) -> bool {
         for i in 0..self.docs.len() {
-            if self.docs[i].dirty() && !self.save(i, now) {
+            if !self.docs[i].dirty() {
+                continue;
+            }
+            let local = self.docs[i].has_path() && !self.docs[i].is_remote();
+            if !self.save_inner(i, now, local, None) {
                 return false;
             }
         }
