@@ -7,6 +7,11 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
+pub(crate) fn local_sources(path:&str,root:&str,folders:&str)->bool{
+    path.starts_with('/') && !root.is_empty() && path.starts_with(root)
+        && folders.split(',').all(|f| f.trim().is_empty() || f.trim().split('/').all(crate::remote::panel::snapshot::safe_part))
+}
+
 pub(crate) fn language_host(profile: &crate::remote::Profile, key: &str) -> bool {
     profile.protocol == crate::remote::Protocol::Sftp
         && !profile.host.trim().is_empty()

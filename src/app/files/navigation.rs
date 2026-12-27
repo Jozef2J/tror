@@ -257,6 +257,11 @@ impl Navigation {
     }
 }
 impl TrorApp {
+    pub(in crate::app) fn remember_definition(&mut self) {
+        if let Some(doc) = self.docs.get(self.active) {
+            self.navigation.remember(position(doc));
+        }
+    }
     pub(in crate::app) fn open_location(&mut self, host: JournalHost, path: String, line: usize) {
         let Some(panel) = self
             .remotes

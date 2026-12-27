@@ -1,3 +1,4 @@
+use super::local;
 use super::model::{self, position, uri};
 use crate::remote::{self, Profile};
 use eframe::egui;
@@ -45,6 +46,34 @@ impl Drop for Client {
 }
 impl Client {
     pub fn start(profile: Profile, key: String, root: String, ctx: egui::Context) -> Self {
+        Self::worker(ctx, move |stop, jobs, emit| {
+            serve(&profile, &key, &root, stop, jobs, emit)
+        })
+    }
+    pub fn start_local(settings: local::Settings, root: String, ctx: egui::Context) -> Self {
+        Self::worker(ctx, move |stop, jobs, emit| {
+            let workspace = local::Workspace::create(&root, &settings, stop)?;
+            let mut pipe = workspace.start(&settings, stop)?;
+            run(
+                &mut pipe,
+                &workspace.base(),
+                stop,
+                jobs,
+                emit,
+                Some(&workspace),
+            )
+            .map_err(|_| {
+                tr!("Локальный анализатор остановлен. Проверьте Node.js и языковые пакеты.")
+                    .to_owned()
+            })
+        })
+    }
+    fn worker(
+        ctx: egui::Context,
+        work: impl FnOnce(&AtomicBool, &Receiver<Job>, &dyn Fn(Event)) -> Result<(), String>
+        + Send
+        + 'static,
+    ) -> Self {
         let (tx, jobs) = mpsc::sync_channel(1);
         let (send, rx) = mpsc::sync_channel(12);
         let stop = Arc::new(AtomicBool::new(false));
@@ -54,7 +83,7 @@ impl Client {
                 let _ = send.send(event);
                 ctx.request_repaint();
             };
-            if let Err(e) = serve(&profile, &key, &root, &cancel, &jobs, &emit) {
+            if let Err(e) = work(&cancel, &jobs, &emit) {
                 emit(Event::Failed(e))
             }
         });
@@ -138,7 +167,7 @@ fn serve(
     root: &str,
     stop: &AtomicBool,
     jobs: &Receiver<Job>,
-    emit: &impl Fn(Event),
+    emit: &dyn Fn(Event),
 ) -> Result<(), String> {
     let (session, _) = remote::open_session(profile, Some(key), &|_, _| false)?;
     let mut channel = session.channel_session().map_err(|_| failed())?;
@@ -155,7 +184,7 @@ fn serve(
         ))
         .map_err(|_| failed())?;
     session.set_blocking(false);
-    let result = run(&mut channel, root, stop, jobs, emit);
+    let result = run(&mut channel, root, stop, jobs, emit, None);
     let _ = channel.close();
     result
 }
@@ -167,15 +196,21 @@ fn run(
     root: &str,
     stop: &AtomicBool,
     jobs: &Receiver<Job>,
-    emit: &impl Fn(Event),
+    emit: &dyn Fn(Event),
+    workspace: Option<&local::Workspace>,
 ) -> Result<(), String> {
     let mut buf = Vec::new();
     let mut tmp = [0; 32768];
     let folders = json!([{"uri":uri(root),"name":remote::file_name(root)}]);
+    let options = if workspace.is_some() {
+        json!({"storagePath":remote::join(root,".analysis"),"clearCache":true})
+    } else {
+        Value::Null
+    };
     write(
         ch,
         json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{
- "processId":null,"rootUri":uri(root),"workspaceFolders":folders,
+ "processId":null,"initializationOptions":options,"rootUri":uri(root),"workspaceFolders":folders,
  "capabilities":{"general":{"positionEncodings":["utf-16"]},"textDocument":{"publishDiagnostics":{"versionSupport":true},"completion":{"completionItem":{"snippetSupport":false}}}}}}),
         stop,
     )?;
@@ -183,6 +218,7 @@ fn run(
     let mut pending = None;
     let mut start = Instant::now();
     let mut doc = String::new();
+    let mut active = String::new();
     let mut version = 0;
     while !stop.load(Ordering::Acquire) {
         if start.elapsed().as_secs() > 40 {
@@ -197,7 +233,17 @@ fn run(
             if let Some((id, _)) = pending.take() {
                 write(ch, notification("$/cancelRequest", json!({"id":id})), stop)?
             }
-            let next = uri(&job.path);
+            active = if let Some(w) = workspace {
+                w.mapped(&job.path)?
+            } else {
+                job.path.clone()
+            };
+            let lang = if workspace.is_some() {
+                local::language(&job.path).map_or("php", |x| x.1)
+            } else {
+                "php"
+            };
+            let next = uri(&active);
             if next != doc {
                 if !doc.is_empty() {
                     write(
@@ -211,7 +257,7 @@ fn run(
                     ch,
                     notification(
                         "textDocument/didOpen",
-                        json!({"textDocument":{"uri":doc,"languageId":"php","version":job.version,"text":job.text.to_string()}}),
+                        json!({"textDocument":{"uri":doc,"languageId":lang,"version":job.version,"text":job.text.to_string()}}),
                     ),
                     stop,
                 )?;
@@ -331,6 +377,22 @@ fn run(
                     && seq == id
                 {
                     pending = None;
+                    if q == Query::Define
+                        && let Some(w) = workspace
+                    {
+                        let def = if v["result"].is_array() {
+                            v["result"].get_mut(0)
+                        } else {
+                            v.get_mut("result")
+                        };
+                        if let Some(item) = def {
+                            for key in ["uri", "targetUri"] {
+                                if let Some(url) = item.get(key).and_then(Value::as_str) {
+                                    item[key] = json!(w.original(url, &active));
+                                }
+                            }
+                        }
+                    }
                     emit(Event::Reply(seq, q, v["result"].take()))
                 }
             }
@@ -352,5 +414,105 @@ mod tests {
         assert_eq!(take(&mut buf).unwrap(), Some(v.clone()));
         assert_eq!(take(&mut buf).unwrap(), Some(v));
         assert!(take(&mut b"Content-Length: 934522022\r\n\r\n".to_vec()).is_err());
+    }
+}
+
+#[cfg(test)]
+mod local_tests {
+    use super::*;
+    #[test]
+    #[ignore]
+    fn live_code_plugin() {
+        use crate::plugins::wasm::{Effect, Loaded};
+        let path = std::env::var("TROR_TEST_PLUGIN").unwrap();
+        let mut plugin = Loaded::load(std::path::Path::new(&path)).unwrap();
+        let out = plugin.send(
+            &json!({"method":"command","params":{"id":"diagnostics"}}),
+            None,
+        );
+        assert!(out.error.is_none(), "{:?}", out.error);
+        assert!(
+            out.effects
+                .iter()
+                .any(|e| matches!(e, Effect::Language(..)))
+        );
+    }
+    fn next(client: &Client) -> Event {
+        match client.rx.recv_timeout(Duration::from_secs(90)).unwrap() {
+            Event::Failed(s) => panic!("{s}"),
+            event => event,
+        }
+    }
+    #[test]
+    #[ignore]
+    fn live_local_engines() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = local::portable(tmp.path());
+        std::fs::create_dir(tmp.path().join("src")).unwrap();
+        std::fs::write(
+            tmp.path().join("src/Offers.php"),
+            "<?php\nclass Offers { public function active(): array {return [];} }",
+        )
+        .unwrap();
+        for (file, text, expected) in [
+            ("файл.php", "<?php\n$a=new Offers();\n$a->activ();", "activ"),
+            ("app.js", "$('div').addClas('ok');", "addClas"),
+            ("style.css", "a {colr:red;}", "colr"),
+            ("page.html", "<section>", "section"),
+            ("settings.json", "{\"test\":1,}", "comma"),
+            ("feed.py", "def cost() -> int:\n    return '1'\n", "int"),
+        ] {
+            let kind = local::language(file).unwrap().0;
+            let client = Client::start_local(
+                local::Settings {
+                    kind,
+                    endpoint: None,
+                    dirs: if kind == 0 {
+                        "src".into()
+                    } else {
+                        String::new()
+                    },
+                    jquery: true,
+                },
+                root.clone(),
+                Default::default(),
+            );
+            assert!(matches!(next(&client), Event::Ready));
+            let path = remote::join(&root, file);
+            let submit = |n, body: &str, query| {
+                assert!(client.submit(Job {
+                    path: path.clone(),
+                    text: Rope::from_str(body),
+                    at: body.find("activ").unwrap_or(0),
+                    seq: n,
+                    version: n,
+                    query
+                }))
+            };
+            submit(1, text, Query::Sync);
+            loop {
+                if let Event::Diagnostics(_, v) = next(&client) {
+                    if v.as_array().is_some_and(Vec::is_empty) {
+                        continue;
+                    }
+                    println!("{file}: {v}");
+                    if v.to_string().contains(expected) {
+                        break;
+                    }
+                }
+            }
+            if kind == 0 {
+                submit(2, &text.replace("activ", "active"), Query::Define);
+                loop {
+                    if let Event::Reply(2, _, v) = next(&client) {
+                        assert_eq!(
+                            v[0]["uri"],
+                            model::uri(&remote::join(&root, "src/Offers.php"))
+                        );
+                        break;
+                    }
+                }
+            }
+        }
     }
 }

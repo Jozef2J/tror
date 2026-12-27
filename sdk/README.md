@@ -177,9 +177,15 @@ The supported preset is Intelephense on a connected SFTP host. Pages are `diagno
 
 The native panel lets the user approve one project root on a live connection. PHP documents up to 2 MiB are sent over SSH, including unsaved edits. The server may index the project. Only open projects you trust. Closing the language panel, reloading plugins, disconnecting or revoking access ends the grant. Definitions must be file URIs within the selected root. Suggested edits require user interaction and apply to the current editor buffer.
 
+### Local code analysis
+
+For API 14, set `min_trorpad` to `0.70.0`, request `lsp` and use the same panel and page contract with `"server": "local"`. Check `host::api() >= 14`. TrorPad selects the analyzer from the document extension. Supported families include PHP, JavaScript and TypeScript with optional jQuery types, Python, HTML, CSS and JSON. The host chooses the executable, project root, access scope and source folders.
+
+The user needs Node.js 22+ and npm locally. On first approval the host installs pinned tools from the npm registry with lifecycle scripts disabled. The host stages a temporary copy of the active buffer and any selected source folders from disk, FTP, FTPS or SFTP. Do not approve untrusted projects. The provider cannot select paths, grant access, or run arbitrary commands.
+
 ## Stability promise
 
-The plugin API has a version number, sent to the plugin in `initialize {api, app}`. TrorPad 0.69.0 exposes **API 13** with language server panels. Existing plugins can continue using earlier calls.
+The plugin API has a version number, sent to the plugin in `initialize {api, app}`. TrorPad 0.70.0 exposes **API 14** with language server panels. Existing plugins can continue using earlier calls.
 
 - Subscribe to `cursorLine` for the active document path, one-based line and dirty flag after the cursor settles. Use `Decoration::after_line(line)` for a short annotation on the active saved line. Only the first line of the message is drawn. Hover for the full message.
 - With the Git permission, `host::worktrees(params)` calls `scm_worktree`. Use `op=list` to obtain path, branch, head, current, available, locked and remove for each worktree. Use `op=add` with branch and a boolean new, or `op=remove` with path and head. Mutations go through host confirmation.

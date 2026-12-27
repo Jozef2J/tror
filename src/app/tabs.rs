@@ -730,10 +730,16 @@ impl TabViewer for TrorApp {
             Pane::FileHistory => {
                 side.show(ui, |ui| app.history.ui(ui, &pal, &mut app.docs, &app.remotes, app.active, actions));
             }
+            Pane::Publish => {
+                side.show(ui, |ui| app.publish.ui(ui, &pal, &app.remotes));
+            }
             Pane::WorkLog => {
                 side.show(ui, |ui| {
                     ui.add_space(6.0);
                     ScrollArea::vertical().show(ui, |ui| {
+                        if ui.add(crate::widgets::secondary(tr!("Выкладка и откат"), &pal)).clicked() {
+                            actions.push(Action::Show(Pane::Publish));
+                        }
                         app.journal.ui(ui, &pal, &app.docs, app.active, actions);
                     });
                 });

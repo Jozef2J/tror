@@ -68,6 +68,10 @@ impl TrorApp {
                 PanelEvent::Tree(tree) => {
                     self.settings.view_as_tree(true, tree);
                 }
+                PanelEvent::Publish(to, paths) => {
+                    self.publish.scan(ctx, &self.remotes, from, to as usize, paths);
+                    self.queued.push(Action::Show(Pane::Publish));
+                }
                 PanelEvent::FindFiles => self.queued.push(Action::SearchServer(from)),
                 PanelEvent::Send { target, files } => {
                     if let Some(dir) = self

@@ -16,7 +16,7 @@ use wasmi::{
 const FUEL: u64 = 4_000_000_000;
 #[cfg(test)]
 const FUEL: u64 = 2_000_000;
-const API: u32 = 13;
+const API: u32 = 14;
 const MEMORY: usize = 512 << 20;
 #[cfg(test)]
 const FUEL_PROBE: u64 = 300_000_000;
@@ -604,15 +604,21 @@ fn request(host: &mut Host, method: &str, params: &Value) -> Result<Value, Strin
             let spec = &params["provider"];
             let valid = |key: &str, allowed: &[&str]| {
                 spec[key].as_array().is_some_and(|values| {
-                    !values.is_empty() && values.len() <= 12 && values.iter().all(|v| {
+                    !values.is_empty() && values.len() <= 32 && values.iter().all(|v| {
                         v.as_str().is_some_and(|s| allowed.contains(&s))
                     })
                 })
             };
-            if spec["server"] != "intelephense"
+            let local=spec["server"]=="local";
+            let accepted=if local {
+                 valid("extensions",&["php","php3","php4","php5","php7","php8","phtml","js","jsx","ts","tsx","mjs","cjs","py","pyi","html","htm","css","less","scss","json","jsonc"]) && valid("triggers",&["->","?->","::",".","<",":"])
+            } else {
+                !(spec["server"] != "intelephense"
                 || !valid("extensions", &["php", "phtml", "php3", "php4", "php5", "php7", "php8", "inc", "phps"])
                 || !valid("triggers", &["->", "::", "?->", "\\"])
-                || !matches!(spec["page"].as_str(), Some("resume" | "diagnostics" | "complete" | "define" | "settings"))
+                )
+            };
+            if !accepted || !matches!(spec["page"].as_str(), Some("resume" | "diagnostics" | "complete" | "define" | "settings"))
             {
                 return Err(tr!("Неизвестный профиль языкового сервера").into());
             }

@@ -26,6 +26,7 @@ pub enum Pane {
     FindFiles,
     FileHistory,
     WorkLog,
+    Publish,
     Navigation,
 }
 
@@ -91,7 +92,7 @@ impl Pane {
             Pane::Hosts | Pane::Hosts2 | Pane::HostsN(_) | Pane::Project | Pane::Project2 => (170.0, 120.0),
             Pane::Log => (200.0, 80.0),
             Pane::Console => (240.0, 100.0),
-            Pane::ServerSearch => (240.0, 100.0),
+            Pane::Publish | Pane::ServerSearch => (240.0, 100.0),
             Pane::Navigation => (248.0, 180.0),
             Pane::FindFiles => (220.0, 160.0),
             Pane::Db => (300.0, 160.0),
@@ -115,6 +116,7 @@ impl Pane {
     fn label(self) -> &'static str {
         match self {
             Pane::FileHistory => tr!("История файла"),
+            Pane::Publish => tr!("Выкладка"),
             Pane::WorkLog => tr!("Журнал работ"),
             Pane::Welcome => "TrorPad",
             Pane::Doc(_) => "",
@@ -138,7 +140,7 @@ impl Pane {
     fn zone(self) -> Zone {
         match self {
             Pane::Hosts | Pane::Hosts2 | Pane::HostsN(_) | Pane::Project | Pane::Project2 | Pane::FindFiles | Pane::FileHistory | Pane::WorkLog | Pane::Navigation => Zone::Left,
-            Pane::Console | Pane::Log | Pane::ServerSearch => Zone::Bottom,
+            Pane::Console | Pane::Log | Pane::ServerSearch | Pane::Publish => Zone::Bottom,
             Pane::Plugin(key) => match plugin_pane(key).map(|p| p.1).as_deref() {
                 Some("bottom") => Zone::Bottom,
                 Some("center") => Zone::Center,

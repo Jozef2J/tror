@@ -79,6 +79,7 @@ enum Action {
     OpenSecondFolder,
     AddHosts,
     OpenPath(PathBuf),
+    LocalDefinition(PathBuf,usize),
     OpenSource(PathBuf, String, usize),
     OpenProject(PathBuf),
     ToggleVisual,
@@ -260,6 +261,7 @@ impl Perf {
 
 pub struct TrorApp {
     history: files::history::Session,
+    publish: crate::remote::panel::publish::Publish,
     journal: files::history::journal::Journal,
     git_second: bool,
     perf: Option<Perf>,
@@ -428,6 +430,7 @@ impl TrorApp {
             make: Default::default(),
             history: Default::default(),
             git_second: false,
+            publish: Default::default(),
             journal: Default::default(),
             preview: Preview::default(),
             plugins: crate::plugins::Plugins::new(

@@ -10,6 +10,14 @@ mod imp {
         WM_DPICHANGED, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE,
     };
 
+    static CAPTION: std::sync::Mutex<[i32; 4]> = std::sync::Mutex::new([0; 4]);
+
+    pub fn caption(area: [i32; 4]) {
+        if let Ok(mut hit) = CAPTION.lock() {
+            *hit = area;
+        }
+    }
+
     static MAIN: AtomicIsize = AtomicIsize::new(0);
 
     fn ours(hwnd: HWND) -> bool {
@@ -76,6 +84,17 @@ mod imp {
         _data: usize,
     ) -> LRESULT {
         match msg {
+            windows_sys::Win32::UI::WindowsAndMessaging::WM_NCHITTEST => {
+                let r = rect(hwnd);
+                let x = i32::from(lparam as i16) - r.left;
+                let y = i32::from((lparam >> 16) as i16) - r.top;
+                if let Ok(hit) = CAPTION.lock() {
+                    let [left, top, right, bottom] = *hit;
+                    if (left..right).contains(&x) && (top..bottom).contains(&y) {
+                        return windows_sys::Win32::UI::WindowsAndMessaging::HTMAXBUTTON as isize;
+                    }
+                }
+            }
             WM_ENTERSIZEMOVE => MOVING.store(true, Ordering::Relaxed),
             WM_EXITSIZEMOVE => MOVING.store(false, Ordering::Relaxed),
             WM_DPICHANGED => {
@@ -189,6 +208,8 @@ mod imp {
 
 pub(crate) use imp::adopt;
 pub(crate) use imp::{cursor, remember_main};
+#[cfg(windows)]
+pub(crate) use imp::caption;
 
 pub(crate) const OWNED: bool = cfg!(windows);
 

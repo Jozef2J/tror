@@ -39,7 +39,14 @@ pub(super) fn from_uri(value: &str, root: &str) -> Option<String> {
             b
         });
     }
-    let path = String::from_utf8(out).ok()?;
+    let mut path = String::from_utf8(out).ok()?;
+    if cfg!(windows)
+        && root.as_bytes().get(2) == Some(&b':')
+        && path.as_bytes().get(2) == Some(&b':')
+        && root.get(1..2)?.eq_ignore_ascii_case(path.get(1..2)?)
+    {
+        path.replace_range(1..2, root.get(1..2)?);
+    }
     path_ok(&path, root).then_some(path)
 }
 

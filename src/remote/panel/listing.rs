@@ -513,6 +513,11 @@ impl RemotePanel {
                                 }
                             }
                             for (peer, label) in self.peers.clone() {
+                                if dirs.is_empty() && !files.is_empty()
+                                    && ui.button(tf!("Выкладка → {label}…", "Deploy → {label}…")).clicked()
+                                {
+                                    self.notes.push(PanelEvent::Publish(peer, files.clone()));
+                                }
                                 if ui.button(tf!("Передать на «{label}»", "Transfer to \"{label}\"")).clicked() {
                                     self.notes.push(PanelEvent::Send {
                                         target: peer,

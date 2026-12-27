@@ -1,3 +1,4 @@
+mod local;
 mod model;
 mod view;
 mod wire;
@@ -15,12 +16,26 @@ use wire::{Client, Event, Job, Query};
 #[derive(Clone)]
 struct Target {
     host: JournalHost,
+    disk: bool,
     session: Weak<AtomicBool>,
     path: String,
 }
 impl Target {
-    fn new(doc: &Document, remotes: &[RemotePanel], extensions: &[String]) -> Option<Self> {
-        let (name, path) = doc.remote.as_ref()?;
+    fn new(
+        doc: &Document,
+        remotes: &[RemotePanel],
+        extensions: &[String],
+        local: bool,
+    ) -> Option<Self> {
+        let local_path;
+        let (name, path) = if let Some((name, path)) = &doc.remote {
+            (Some(name), path)
+        } else if local {
+            local_path = local::portable(doc.path.as_ref()?);
+            (None, &local_path)
+        } else {
+            return None;
+        };
         if doc.rope().len_bytes() > 2 * 1024 * 1024
             || !model::path_ok(path, "/")
             || !extensions.iter().any(|e| {
@@ -30,6 +45,14 @@ impl Target {
         {
             return None;
         }
+        let Some(name) = name else {
+            return Some(Self {
+                disk: true,
+                host: JournalHost::from(&remote::Profile::default()),
+                session: Weak::new(),
+                path: path.clone(),
+            });
+        };
         let mut sources = remotes
             .iter()
             .filter(|p| p.connected_profile() == Some(name));
@@ -38,26 +61,32 @@ impl Target {
         if sources.any(|p| p.journal_host() != Some(&host)) {
             return None;
         }
-        panel.language_profile()?;
+        if !local {
+            panel.language_profile()?;
+        }
         Some(Self {
             host,
+            disk: false,
             session: panel.source_session()?,
             path: path.clone(),
         })
     }
     fn matches(&self, t: &Self) -> bool {
-        self.host == t.host && self.session.ptr_eq(&t.session)
+        self.disk == t.disk && self.host == t.host && self.session.ptr_eq(&t.session)
     }
     fn live(&self) -> bool {
-        self.session
-            .upgrade()
-            .is_some_and(|s| !s.load(Ordering::Acquire))
+        self.disk
+            || self
+                .session
+                .upgrade()
+                .is_some_and(|s| !s.load(Ordering::Acquire))
     }
 }
 struct Grant {
     target: Target,
     root: String,
     key: String,
+    dirs: String,
 }
 struct Issue {
     span: std::ops::Range<usize>,
@@ -68,6 +97,10 @@ struct Issue {
 #[derive(Default)]
 pub(in crate::app) struct Language {
     owner: Option<(u64, usize)>,
+    local: bool,
+    dirs: String,
+    disabled: [bool; 6],
+    no_jquery: bool,
     extensions: Vec<String>,
     triggers: Vec<String>,
     tab: String,
@@ -153,7 +186,7 @@ impl Language {
             .target
             .as_ref()
             .zip(next.as_ref())
-            .is_some_and(|(a, b)| a.matches(b) && a.path == b.path)
+            .is_some_and(|(a, b)| a.matches(b) && a.path == b.path && a.live())
         {
             return;
         }
@@ -165,8 +198,28 @@ impl Language {
                     .find(|g| g.target.matches(b) && model::path_ok(&b.path, &g.root))
             })
             .map(|g| g.root.clone());
+        if self.local {
+            self.dirs = next
+                .as_ref()
+                .and_then(|b| {
+                    self.grants
+                        .iter()
+                        .find(|g| g.target.matches(b) && model::path_ok(&b.path, &g.root))
+                })
+                .map(|g| g.dirs.clone())
+                .unwrap_or_default();
+        }
         if granted.is_none()
             || granted.as_ref() != Some(&self.root)
+            || (self.local
+                && self
+                    .target
+                    .as_ref()
+                    .zip(next.as_ref())
+                    .is_some_and(|(a, b)| {
+                        local::language(&a.path).map(|p| p.0)
+                            != local::language(&b.path).map(|p| p.0)
+                    }))
             || !self
                 .target
                 .as_ref()
@@ -192,6 +245,41 @@ impl Language {
         }) else {
             return;
         };
+        if self.local {
+            let Some((kind, _)) = local::language(&t.path) else {
+                return;
+            };
+            if self.disabled[kind] {
+                return;
+            }
+            let endpoint = if t.disk {
+                None
+            } else {
+                let Some(ep) = remotes
+                    .iter()
+                    .find(|p| {
+                        p.journal_host() == Some(&t.host)
+                            && p.source_session().is_some_and(|s| s.ptr_eq(&t.session))
+                    })
+                    .and_then(RemotePanel::endpoint)
+                else {
+                    self.error = tr!("Соединение закрыто").into();
+                    return;
+                };
+                Some(ep)
+            };
+            self.client = Some(Client::start_local(
+                local::Settings {
+                    endpoint,
+                    dirs: g.dirs.clone(),
+                    kind,
+                    jquery: !self.no_jquery,
+                },
+                g.root.clone(),
+                ctx.clone(),
+            ));
+            return;
+        }
         if let Some((profile, Some(key))) = credentials(t, remotes)
             && key == g.key
             && t.live()
@@ -208,7 +296,7 @@ impl Language {
         ctx: &egui::Context,
         now: f64,
     ) {
-        let next = doc.and_then(|d| Target::new(d, remotes, &self.extensions));
+        let next = doc.and_then(|d| Target::new(d, remotes, &self.extensions, self.local));
         if next.is_none() && self.target.is_none() {
             return;
         }
@@ -393,7 +481,7 @@ fn credentials(t: &Target, remotes: &[RemotePanel]) -> Option<(remote::Profile, 
 use view::Pick;
 impl Language {
     fn register(&mut self, key: u64, plugin: usize, spec: Value) {
-        if self.owner != Some((key, plugin)) {
+        if self.owner != Some((key, plugin)) || self.local != (spec["server"] == "local") {
             let strings = |field: &str| {
                 spec[field]
                     .as_array()
@@ -404,6 +492,7 @@ impl Language {
             };
             *self = Self {
                 owner: Some((key, plugin)),
+                local: spec["server"] == "local",
                 extensions: strings("extensions"),
                 triggers: strings("triggers"),
                 tab: "diagnostics".into(),
@@ -444,6 +533,25 @@ impl Language {
         self.disconnect();
         self.grants.retain(|g| !g.target.matches(&t));
         if !allow {
+            self.dirs.clear();
+            return;
+        }
+        if self.local {
+            if t.live()
+                && model::path_ok(&t.path, &self.root)
+                && local::folders(&self.dirs).is_ok()
+                && crate::plugins::gate::local_sources(&t.path, &self.root, &self.dirs)
+            {
+                self.grants.push(Grant {
+                    target: t,
+                    root: self.root.clone(),
+                    key: String::new(),
+                    dirs: self.dirs.clone(),
+                });
+                self.tab = "diagnostics".into();
+            } else {
+                self.error = tr!("Проверьте корень проекта и папки исходников.").into()
+            }
             return;
         }
         if let Some((profile, Some(fingerprint))) = credentials(&t, remotes)
@@ -455,6 +563,7 @@ impl Language {
                 target: t,
                 root: self.root.clone(),
                 key: fingerprint,
+                dirs: String::new(),
             });
             self.tab = "diagnostics".into();
         } else {
@@ -501,6 +610,9 @@ impl Language {
         }
         self.jump = false;
         self.back = Some((t.path.clone(), doc.cursor_line_col().0));
+        if t.disk {
+            return Some(Action::LocalDefinition(local::native(&path), line));
+        }
         Some(Action::SourceLine(t.host.clone(), path, line))
     }
 }
@@ -608,6 +720,11 @@ impl TrorApp {
         };
         let l = &mut self.language;
         match pick {
+            Pick::Local(page) => l.navigate(page),
+            Pick::Refresh => {
+                l.disconnect();
+                self.mark_language(p);
+            }
             Pick::Page(page) => {
                 if let Some(w) = self.plugins.worker(p)
                     && let Some(panel) = w
@@ -669,6 +786,7 @@ mod tests {
         let session = std::sync::Arc::new(AtomicBool::new(false));
         let target = Target {
             session: std::sync::Arc::downgrade(&session),
+            disk: false,
             host: JournalHost::from(&remote::Profile::default()),
             path: "/www/test.php".into(),
         };
@@ -678,6 +796,7 @@ mod tests {
                 target: target.clone(),
                 root: "/www".into(),
                 key: "test".into(),
+                dirs: String::new(),
             }],
             ..Default::default()
         };
@@ -694,6 +813,7 @@ mod tests {
         let mut l = Language {
             target: Some(Target {
                 session: std::sync::Arc::downgrade(&session),
+                disk: false,
                 host: JournalHost::from(&remote::Profile::default()),
                 path: "/www/test.php".into(),
             }),

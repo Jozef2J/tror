@@ -1,5 +1,6 @@
 use super::*;
 
+mod chrome;
 mod dragicon;
 mod mcp;
 pub use mcp::bridge as mcp_bridge;
@@ -23,6 +24,7 @@ impl eframe::App for TrorApp {
         let started = std::time::Instant::now();
         let ctx = ui.ctx().clone();
         self.apply_look(&ctx);
+        chrome::borders(ui);
         let pal = self.palette();
         let mut actions = Vec::new();
         let scale = ctx.input(|i| i.viewport().native_pixels_per_point.unwrap_or(0.0));
@@ -41,7 +43,12 @@ impl eframe::App for TrorApp {
             self.scale = scale;
         }
 
-        if ctx.input(|i| i.viewport().close_requested())
+        if ctx.input(|i| i.viewport().close_requested()) && self.publish.busy() {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            self.update.restart = false;
+            self.allow_close = false;
+            self.notify(tr!("Дождитесь завершения операции выкладки."), ctx.input(|i| i.time));
+        } else if ctx.input(|i| i.viewport().close_requested())
             && self.settings.keep_session
             && !self.allow_close
             && self
@@ -287,6 +294,7 @@ impl eframe::App for TrorApp {
         self.plugin_results(now);
         self.plugin_finished(now);
         self.plugin_watch(now);
+        self.publish.poll();
         self.poll_language(now);
         self.console.follow(self.project.root());
         for note in self.console.poll() {
