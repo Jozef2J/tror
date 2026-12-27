@@ -740,6 +740,9 @@ impl TabViewer for TrorApp {
                         if ui.add(crate::widgets::secondary(tr!("Выкладка и откат"), &pal)).clicked() {
                             actions.push(Action::Show(Pane::Publish));
                         }
+                        if app.publish.history_buttons(ui, &pal, &app.remotes) {
+                            actions.push(Action::Show(Pane::Publish));
+                        }
                         app.journal.ui(ui, &pal, &app.docs, app.active, actions);
                     });
                 });

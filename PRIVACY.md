@@ -19,7 +19,7 @@ The software connects only where you tell it to, plus one optional update check:
 - **Preview in a browser** — opens the page you chose in your browser.
 - **Plugins** — a plugin can reach the network only if you grant it that permission.
 - **Local code analysis** downloads pinned tools from registry.npmjs.org via npm on first use. With approval, TrorPad stages the current document, including unsaved edits, and any selected source folders in temporary local storage for these tools. Tools remain installed locally. Use trusted projects only.
-- **Deployment** transfers selected files between two connected servers via your computer. Replaced contents and rollback metadata stay on your computer under `backups/deploy`. They may contain sensitive data.
+- **Deployment** transfers selected files between two connected servers via your computer. Previous file contents, server labels, paths, checksums and the history of deployments and rollbacks stay on your computer under `backups/deploy`. They may contain sensitive data.
 - **PHP language server** — when you approve a project, TrorPad starts Intelephense over SSH on that host. It receives the PHP documents you open within the project, including unsaved edits, and may index the project. Revoke access in the PHP · LSP panel or disconnect.
 - **AI agents (MCP)** — off by default. When you turn it on, the software listens only on `127.0.0.1` (this computer) and answers only programs that present the access key. What an agent reads is sent wherever that agent sends your requests, under that agent's own policy.
 
@@ -77,7 +77,7 @@ TrorPad — бесплатная программа. Она распростра
 - **Предпросмотр в браузере** — открывает выбранную вами страницу в браузере.
 - **Плагины** — плагин выходит в сеть, только если вы дали ему это разрешение.
 - **Локальный анализ кода** при первом запуске скачивает инструменты фиксированных версий с registry.npmjs.org через npm. С вашего согласия TrorPad создаёт для них временную копию текущего документа с несохранёнными правками и выбранных папок на компьютере. Сами инструменты остаются на компьютере. Открывайте только доверенные проекты.
-- **Выкладка** передаёт выбранные файлы между двумя подключёнными серверами через ваш компьютер. Прежнее содержимое заменённых файлов и сведения для отката сохраняются на компьютере в `backups/deploy`. Они могут содержать конфиденциальные данные.
+- **Выкладка** передаёт выбранные файлы между двумя подключёнными серверами через ваш компьютер. Прежнее содержимое файлов, подписи серверов, пути, контрольные суммы и история выкладок и откатов сохраняются на компьютере в `backups/deploy`. Они могут содержать конфиденциальные данные.
 - **Языковой сервер PHP** — с вашего разрешения TrorPad запускает Intelephense через SSH на выбранном хосте. Он получает открываемые PHP-файлы проекта, включая несохранённые изменения, и может индексировать проект. Отозвать доступ можно в панели PHP · LSP или при отключении хоста.
 - **ИИ-агенты (MCP)** — выключено по умолчанию. Если включить, программа принимает подключения только на `127.0.0.1` (этот компьютер) и только от программ с ключом доступа. То, что прочитал агент, уходит туда же, куда агент отправляет ваши запросы, по правилам самого агента.
 
