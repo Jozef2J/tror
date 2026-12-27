@@ -362,7 +362,7 @@ impl TrorApp {
                 if item(ui, tr!("Git · текущий проект"), "Ctrl+Shift+G", true) {
                     actions.push(Action::Scm);
                 }
-                for pane in [Pane::FileHistory, Pane::WorkLog] {
+                for pane in [Pane::FileHistory, Pane::WorkLog, Pane::Publish] {
                     if item(ui, &pane.title(), "", true) {
                         actions.push(Action::Toggle(pane));
                     }
@@ -578,16 +578,16 @@ impl TrorApp {
                     }
                 });
             };
-            if ui.available_width() < 530.0 {
+            if ui.available_width() < 720.0 {
                 ui.menu_button(tr!("Ещё"), sections);
             } else {
                 sections(ui);
             }
             let layout = self.settings.layout;
-            let tools = ui.available_width() > 360.0;
+            let tools = ui.available_width() > 510.0;
             if tools && layout != dock::Preset::Canvas {
                 if layout == dock::Preset::Focus {
-                    let labels = ui.available_width() > 710.0;
+                    let labels = ui.available_width() > 866.0;
                     ui.add_space(16.0);
                     ui.scope(|ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
@@ -599,6 +599,11 @@ impl TrorApp {
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
+                caption(ui, pal, actions);
+                if ui.available_width() < 200.0 {
+                    drag_space(ui);
+                    return;
+                }
                 let theme_hint = if self.settings.look.dark {
                     tr!("Светлая тема")
                 } else {
@@ -624,7 +629,7 @@ impl TrorApp {
                         actions.push(Action::ToggleVisual);
                     }
                 }
-                if !tools {
+                if !tools && ui.available_width() > 164.0 {
                     if Self::tool_button(
                         ui,
                         pal,
@@ -650,7 +655,67 @@ impl TrorApp {
                 {
                     actions.push(Action::New);
                 }
+                drag_space(ui);
             });
         });
+    }
+}
+
+fn drag_space(ui: &mut Ui) {
+    let area = ui.available_rect_before_wrap();
+    if area.width() < 1.0 {
+        return;
+    }
+    let drag = ui.interact(area, ui.scope_id().with("window_drag"), Sense::click_and_drag());
+    if drag.double_clicked() {
+        let max = ui.input(|i| i.viewport().maximized.unwrap_or(false));
+        ui.ctx().send_viewport_cmd(ViewportCommand::Maximized(!max));
+    } else if drag.drag_started() {
+        ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
+    }
+}
+
+fn caption(ui: &mut Ui, pal: &Palette, actions: &mut Vec<Action>) {
+    let max = ui.input(|i| i.viewport().maximized.unwrap_or(false));
+    for (n, label) in [
+        tr!("Закрыть окно"),
+        if max { tr!("Восстановить размер окна") } else { tr!("Развернуть окно") },
+        tr!("Свернуть окно"),
+    ].into_iter().enumerate() {
+        let size = egui::vec2(if ui.max_rect().width() < 480.0 { 28.0 } else { 38.0 }, 26.0);
+        let (r, response) = ui.allocate_exact_size(size, Sense::click());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+        #[cfg(windows)]
+        if n == 1 {
+            let k = ui.ctx().pixels_per_point();
+            owner::caption([r.left(), r.top(), r.right(), r.bottom()].map(|x| (x*k).round() as i32));
+        }
+        let hot = response.hovered();
+        if hot {
+            ui.painter().rect_filled(r, 5., if n == 0 { crate::widgets::DANGER } else { pal.surface });
+        }
+        let color = if hot { pal.text } else { pal.subtext };
+        let stroke = Stroke::new(1.25, color);
+        let p = |x, y| r.center() + egui::vec2(x, y);
+        let square = |x, y, d| {
+            ui.painter().rect_stroke(Rect::from_min_size(p(x,y),egui::vec2(d,d)),1.,stroke,egui::StrokeKind::Inside);
+        };
+        match n {
+            0 => { ui.painter().line_segment([p(-4.,-4.),p(4.,4.)],stroke); ui.painter().line_segment([p(-4.,4.),p(4.,-4.)],stroke); }
+            1 if max => {
+                square(-5., -3., 8.);
+                ui.painter().line_segment([p(-3.,-5.),p(5.,-5.)], stroke);
+                ui.painter().line_segment([p(5.,-5.),p(5.,3.)], stroke);
+            }
+            1 => square(-5., -5., 10.),
+            _ => { ui.painter().line_segment([p(-5.,0.),p(5.,0.)],stroke); }
+        }
+        if response.on_hover_text(label).clicked() {
+            match n {
+                0 => actions.push(Action::Quit),
+                1 => ui.ctx().send_viewport_cmd(ViewportCommand::Maximized(!max)),
+                _ => ui.ctx().send_viewport_cmd(ViewportCommand::Minimized(true)),
+            }
+        }
     }
 }

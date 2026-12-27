@@ -552,6 +552,12 @@ fn language_provider_requires_permission_and_fixed_server() {
     host.manifest.permissions.push("lsp".into());
     request(&mut host, "language", &params).unwrap();
     assert!(matches!(host.effects.pop(), Some(Effect::Language(..))));
+    params["provider"]["server"] = json!("local");
+    request(&mut host, "language", &params).unwrap();
+    assert!(matches!(host.effects.pop(), Some(Effect::Language(..))));
+    host.manifest.permissions.clear();
+    assert!(request(&mut host, "language", &params).is_err());
+    host.manifest.permissions.push("lsp".into());
     params["provider"]["page"] = json!("allow");
     assert!(request(&mut host, "language", &params).is_err());
     params["provider"]["page"] = json!("complete");

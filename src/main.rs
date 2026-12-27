@@ -47,6 +47,7 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("TrorPad")
+            .with_decorations(false)
             .with_app_id("tror")
             .with_inner_size([1100.0, 720.0])
             .with_min_inner_size([480.0, 320.0])

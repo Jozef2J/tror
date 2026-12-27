@@ -5,6 +5,8 @@ use eframe::egui::{self, RichText, ScrollArea, Ui};
 pub(super) enum Pick {
     Page(&'static str),
     Grant,
+    Local(&'static str),
+    Refresh,
     Revoke,
     Disable,
     Issue(usize),
@@ -39,7 +41,14 @@ impl Language {
                     pick = Some(Pick::Page(id))
                 }
             }
-            if widgets::icon_hint(
+            if self.local {
+                for (id, label) in [("settings", tr!("Языки")), ("index", tr!("Индекс проекта"))]
+                {
+                    if widgets::chip(ui, pal, self.tab == id, None, label).clicked() {
+                        pick = Some(Pick::Local(id))
+                    }
+                }
+            } else if widgets::icon_hint(
                 ui,
                 pal,
                 widgets::Icon::More,
@@ -61,7 +70,10 @@ impl Language {
     }
     fn content(&mut self, ui: &mut Ui, pal: &Palette, pick: &mut Option<Pick>) {
         ui.set_max_width(ui.available_width());
-        if self.tab == "settings" {
+        if self.local && self.local_view(ui, pal, pick) {
+            return;
+        }
+        if !self.local && self.tab == "settings" {
             ui.horizontal_wrapped(|ui| {
                 ui.strong("PHP · LSP");
                 if ui
@@ -78,7 +90,7 @@ impl Language {
             ));
             return;
         };
-        if self.tab == "settings" || self.client.is_none() {
+        if !self.local && (self.tab == "settings" || self.client.is_none()) {
             ui.label(RichText::new(format!("{} · SSH", t.host.name)).color(pal.accent));
             if t.host.host != t.host.name {
                 ui.label(&t.host.host);
@@ -262,5 +274,134 @@ impl Language {
                 }
             }
         }
+    }
+}
+
+impl Language {
+    fn local_view(&mut self, ui: &mut Ui, pal: &Palette, pick: &mut Option<Pick>) -> bool {
+        if self.tab == "settings" {
+            ui.strong(tr!("Языковые пакеты на компьютере"));
+            ui.horizontal_wrapped(|ui| {
+                for (i, name) in super::local::NAMES.iter().enumerate() {
+                    let mut on = !self.disabled[i];
+                    if ui.checkbox(&mut on, *name).changed() {
+                        self.disabled[i] = !on;
+                        *pick = Some(Pick::Refresh)
+                    }
+                }
+            });
+            let mut jquery = !self.no_jquery;
+            if ui.checkbox(&mut jquery, "jQuery · @types/jquery").changed() {
+                self.no_jquery = !jquery;
+                *pick = Some(Pick::Refresh)
+            }
+            if ui
+                .add(widgets::secondary(tr!("Отключить плагин"), pal))
+                .clicked()
+            {
+                *pick = Some(Pick::Disable)
+            }
+            return true;
+        }
+        let Some(t) = self.target.as_ref() else {
+            ui.label(tr!(
+                "Откройте файл поддерживаемого языка до 2 МиБ на компьютере или сервере."
+            ));
+            return true;
+        };
+        let Some((kind, _)) = super::local::language(&t.path) else {
+            return true;
+        };
+        let active = self
+            .grants
+            .iter()
+            .any(|g| g.target.matches(t) && super::model::path_ok(&t.path, &g.root));
+        ui.horizontal_wrapped(|ui| {
+            ui.colored_label(pal.accent, super::local::NAMES[kind]);
+            ui.label(if t.disk {
+                tr!("На компьютере")
+            } else {
+                &t.host.name
+            });
+            if active {
+                ui.monospace(&self.root);
+            }
+        });
+        if self.disabled[kind] {
+            ui.label(tr!("Включите пакет на вкладке «Языки»."));
+            return true;
+        }
+        if !self.error.is_empty() {
+            ui.colored_label(pal.warn, &self.error);
+        }
+        if self.tab == "index" || self.client.is_none() {
+            if active {
+                ui.label(if self.dirs.is_empty() {
+                    tr!("Только открытый файл")
+                } else {
+                    &self.dirs
+                });
+                if ui
+                    .add(widgets::secondary(
+                        tr!("Отозвать доступ и очистить кеш"),
+                        pal,
+                    ))
+                    .clicked()
+                {
+                    *pick = Some(Pick::Revoke)
+                }
+                if ui
+                    .add(widgets::secondary(tr!("Обновить индекс"), pal))
+                    .clicked()
+                {
+                    *pick = Some(Pick::Refresh)
+                }
+            } else {
+                let label = ui.label(tr!("Корень проекта"));
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.root)
+                        .id_salt("local_root")
+                        .char_limit(1024)
+                        .desired_width(f32::INFINITY),
+                )
+                .labelled_by(label.id);
+                let label = ui.label(tr!(
+                    "Папки для индекса через запятую. Пусто — только открытый файл."
+                ));
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.dirs)
+                        .id_salt("local_dirs")
+                        .hint_text("src, local, vendor")
+                        .char_limit(1024)
+                        .desired_width(f32::INFINITY),
+                )
+                .labelled_by(label.id);
+                ui.label(tr!("Нужны Node.js 22+ и npm на компьютере. Первый запуск скачает анализаторы. Выбранные исходники временно копируются на компьютер. Разрешайте доступ только к доверенному коду."));
+                let valid = model::path_ok(&t.path, &self.root)
+                    && super::local::folders(&self.dirs).is_ok();
+                if !valid {
+                    ui.colored_label(
+                        pal.warn,
+                        tr!("Проверьте корень проекта и папки исходников."),
+                    );
+                }
+                if ui
+                    .add_enabled(
+                        valid,
+                        widgets::primary(tr!("Разрешить локальный анализ"), pal),
+                    )
+                    .clicked()
+                {
+                    *pick = Some(Pick::Grant)
+                }
+            }
+            return true;
+        }
+        if !self.ready {
+            ui.spinner();
+            ui.label(tr!("Подготовка локальных анализаторов…"));
+            return true;
+        }
+        false
     }
 }

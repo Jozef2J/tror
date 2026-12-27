@@ -8,6 +8,8 @@ use crate::widgets::{dialog, dialog_button, size_label};
 use crate::remote::{self, Attrs, Cmd, Connection, Entry, Event, Profile, Protocol, Store};
 use crate::theme::Palette;
 mod deploy;
+pub(crate) mod publish;
+pub(crate) mod snapshot;
 mod lanes;
 mod dialogs;
 mod listing;
@@ -46,6 +48,7 @@ pub enum PanelEvent {
     LocalChanged,
     Tree(bool),
     FindFiles,
+    Publish(u8, Vec<String>),
     Send {
         target: u8,
         files: Vec<(String, bool)>,

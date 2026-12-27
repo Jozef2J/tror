@@ -34,6 +34,20 @@ fn ui_starts_and_shows_menu() {
     let harness = app();
     harness.get_by_label("Файл");
     harness.get_by_label("Правка");
+    harness.get_by_label("Свернуть окно");
+    harness.get_by_label("Развернуть окно");
+    harness.get_by_label("Закрыть окно");
+}
+
+#[test]
+#[ignore]
+fn ui_deploy_requires_connected_hosts() {
+    sandbox("deploy");
+    let mut h = app();
+    let ctx = h.state().ctx.clone();
+    h.state_mut().run(Action::Show(Pane::Publish), &ctx);
+    h.run_steps(4);
+    h.get_by_label("Подключите два хоста. Выберите файлы на исходном хосте и нажмите правой кнопкой → Выкладка. На втором хосте откройте нужную папку.");
 }
 
 #[allow(dead_code)]
