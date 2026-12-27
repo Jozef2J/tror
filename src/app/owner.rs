@@ -1,3 +1,22 @@
+#[cfg(any(windows, test))]
+#[derive(Default)]
+struct MaximizeButton {
+    bounds: [i32; 4],
+    pressed: bool,
+}
+
+#[cfg(any(windows, test))]
+impl MaximizeButton {
+    fn contains(&self, x: i32, y: i32) -> bool {
+        let [left, top, right, bottom] = self.bounds;
+        (left..right).contains(&x) && (top..bottom).contains(&y)
+    }
+
+    fn release(&mut self, x: i32, y: i32) -> Option<bool> {
+        std::mem::take(&mut self.pressed).then(|| self.contains(x, y))
+    }
+}
+
 #[cfg(windows)]
 mod imp {
     use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
@@ -10,12 +29,43 @@ mod imp {
         WM_DPICHANGED, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE,
     };
 
-    static CAPTION: std::sync::Mutex<[i32; 4]> = std::sync::Mutex::new([0; 4]);
+    use super::MaximizeButton;
+    use windows_sys::Win32::Foundation::POINT;
+    use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetCapture, ReleaseCapture, SetCapture};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        HTMAXBUTTON, IsZoomed, PostMessageW, SC_MAXIMIZE, SC_RESTORE, WM_CANCELMODE,
+        WM_CAPTURECHANGED, WM_LBUTTONUP, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN,
+        WM_NCLBUTTONUP, WM_SYSCOMMAND,
+    };
+
+    static CAPTION: std::sync::Mutex<MaximizeButton> = std::sync::Mutex::new(MaximizeButton {
+        bounds: [0; 4],
+        pressed: false,
+    });
 
     pub fn caption(area: [i32; 4]) {
-        if let Ok(mut hit) = CAPTION.lock() {
-            *hit = area;
+        if let Ok(mut button) = CAPTION.lock() {
+            button.bounds = area;
         }
+    }
+
+    fn point(data: LPARAM) -> POINT {
+        POINT { x: i32::from(data as i16), y: i32::from((data >> 16) as i16) }
+    }
+
+    fn release_button(hwnd: HWND, p: POINT) -> bool {
+        let Some(inside) = CAPTION.lock().ok().and_then(|mut b| b.release(p.x, p.y)) else {
+            return false;
+        };
+        if unsafe { GetCapture() } == hwnd {
+            unsafe { ReleaseCapture() };
+            if inside {
+                let cmd = if unsafe { IsZoomed(hwnd) } == 0 { SC_MAXIMIZE } else { SC_RESTORE };
+                unsafe { PostMessageW(hwnd, WM_SYSCOMMAND, cmd as WPARAM, 0) };
+            }
+        }
+        true
     }
 
     static MAIN: AtomicIsize = AtomicIsize::new(0);
@@ -84,15 +134,33 @@ mod imp {
         _data: usize,
     ) -> LRESULT {
         match msg {
-            windows_sys::Win32::UI::WindowsAndMessaging::WM_NCHITTEST => {
-                let r = rect(hwnd);
-                let x = i32::from(lparam as i16) - r.left;
-                let y = i32::from((lparam >> 16) as i16) - r.top;
-                if let Ok(hit) = CAPTION.lock() {
-                    let [left, top, right, bottom] = *hit;
-                    if (left..right).contains(&x) && (top..bottom).contains(&y) {
-                        return windows_sys::Win32::UI::WindowsAndMessaging::HTMAXBUTTON as isize;
-                    }
+            WM_NCHITTEST => {
+                let mut p = point(lparam);
+                if unsafe { ScreenToClient(hwnd, &mut p) } != 0
+                    && CAPTION.lock().is_ok_and(|b| b.contains(p.x, p.y))
+                {
+                    return HTMAXBUTTON as LRESULT;
+                }
+            }
+            WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK if wparam == HTMAXBUTTON as WPARAM => {
+                unsafe { SetCapture(hwnd) };
+                let captured = unsafe { GetCapture() } == hwnd;
+                if let Ok(mut b) = CAPTION.lock() {
+                    b.pressed = captured;
+                }
+                return 0;
+            }
+            WM_LBUTTONUP if release_button(hwnd, point(lparam)) => return 0,
+            WM_NCLBUTTONUP if wparam == HTMAXBUTTON as WPARAM => {
+                let mut p = point(lparam);
+                if unsafe { ScreenToClient(hwnd, &mut p) } != 0 {
+                    release_button(hwnd, p);
+                }
+                return 0;
+            }
+            WM_CANCELMODE | WM_CAPTURECHANGED => {
+                if let Ok(mut b) = CAPTION.lock() {
+                    b.pressed = false;
                 }
             }
             WM_ENTERSIZEMOVE => MOVING.store(true, Ordering::Relaxed),
@@ -140,8 +208,6 @@ mod imp {
     }
 
     pub fn cursor() -> Option<(f32, f32)> {
-        use windows_sys::Win32::Foundation::POINT;
-        use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
         use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
         let main = MAIN.load(Ordering::Relaxed);
         if main == 0 {
@@ -190,6 +256,50 @@ mod imp {
         }
         unsafe { SetWindowLongPtrW(search.found, GWLP_HWNDPARENT, main) };
         true
+    }
+
+    #[test]
+    fn native_maximize_posts_one_command_only_after_release_inside() {
+        use std::ptr::{null, null_mut};
+        use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, MSG, PM_REMOVE, PeekMessageW, SendMessageW, WS_POPUP,
+        };
+        let class: Vec<_> = "STATIC\0".encode_utf16().collect();
+        let hwnd = unsafe {
+            CreateWindowExW(
+                0, class.as_ptr(), null(), WS_POPUP, 0, 0, 400, 200,
+                null_mut(), null_mut(), null_mut(), null(),
+            )
+        };
+        assert!(!hwnd.is_null());
+        assert_ne!(unsafe { SetWindowSubclass(hwnd, Some(steady_dpi), 1, 0) }, 0);
+        caption([310, 5, 350, 31]);
+        let mut p = POINT { x: 330, y: 17 };
+        assert_ne!(unsafe { ClientToScreen(hwnd, &mut p) }, 0);
+        let pack = |x: i32, y: i32| (x as u16 as LPARAM) | ((y as u16 as LPARAM) << 16);
+        let screen = pack(p.x, p.y);
+        let send = |msg, wp, lp| unsafe { SendMessageW(hwnd, msg, wp, lp) };
+        let hit = send(WM_NCHITTEST, 0, screen);
+        assert_eq!(hit, HTMAXBUTTON as LRESULT);
+        let pending = || {
+            let mut msg = MSG::default();
+            let found = unsafe {
+                PeekMessageW(&mut msg, hwnd, WM_SYSCOMMAND, WM_SYSCOMMAND, PM_REMOVE)
+            };
+            (found != 0).then_some(msg.wParam)
+        };
+        for (release, expected) in [(365, None), (330, Some(SC_MAXIMIZE as WPARAM))] {
+            send(WM_NCLBUTTONDOWN, hit as WPARAM, screen);
+            assert_eq!(unsafe { GetCapture() }, hwnd);
+            assert_eq!(pending(), None);
+            send(WM_LBUTTONUP, 0, pack(release, 17));
+            assert_ne!(unsafe { GetCapture() }, hwnd);
+            assert_eq!(pending(), expected);
+            assert_eq!(pending(), None);
+        }
+        caption([0; 4]);
+        unsafe { DestroyWindow(hwnd) };
     }
 }
 
@@ -347,4 +457,23 @@ fn resizing_results_keeps_the_search_header_fixed() {
         assert!(pos.y + height.min(room) <= work.bottom() - 8.0);
     }
     assert_eq!(search_space(pos2(-690.0, 200.0), minimum, work, true).1, 560.0);
+}
+
+#[test]
+fn maximize_click_is_consumed_once_and_stays_inside_the_button() {
+    let mut button = MaximizeButton { bounds: [1210, 4, 1250, 30], pressed: false };
+    assert_eq!(button.release(1230, 16), None);
+    button.pressed = true;
+    assert_eq!(button.release(1230, 16), Some(true));
+    assert_eq!(button.release(1230, 16), None);
+    for (x, y) in [(1209, 15), (1250, 15), (1230, 3), (1230, 30)] {
+        button.pressed = true;
+        assert_eq!(button.release(x, y), Some(false));
+        assert_eq!(button.release(1230, 16), None);
+    }
+    button.pressed = true;
+    button.bounds = [1550, 6, 1610, 45];
+    assert_eq!(button.release(1230, 16), Some(false));
+    assert!(button.contains(1550, 6));
+    assert!(button.contains(1609, 44));
 }
