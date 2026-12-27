@@ -127,6 +127,7 @@ pub struct Outcome {
 }
 
 pub struct Snapshot {
+    pub assistant: Option<super::assistant::Permit>,
     pub rope: Rope,
     pub sel: (usize, usize),
     pub path: Option<String>,
@@ -172,7 +173,7 @@ fn hex_color(text: &str) -> Option<[u8; 3]> {
     Some([byte(0)?, byte(2)?, byte(4)?])
 }
 
-fn http(params: &Value, reveal: &dyn Fn(&str) -> String) -> Result<Value, String> {
+fn http(params: &Value, reveal: &dyn Fn(&str) -> String, reviewed: bool) -> Result<Value, String> {
     use std::io::Read;
     let url = reveal(
         params
@@ -189,7 +190,9 @@ fn http(params: &Value, reveal: &dyn Fn(&str) -> String) -> Result<Value, String
         .and_then(Value::as_str)
         .unwrap_or("GET")
         .to_ascii_uppercase();
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+    let mut builder = ureq::Agent::config_builder();
+    if reviewed { builder = builder.max_redirects(0); }
+    let agent: ureq::Agent = builder
         .tls_config(
             ureq::tls::TlsConfig::builder()
                 .provider(ureq::tls::TlsProvider::NativeTls)
@@ -216,7 +219,7 @@ fn http(params: &Value, reveal: &dyn Fn(&str) -> String) -> Result<Value, String
                 .collect()
         })
         .unwrap_or_default();
-    let body = params.get("body").and_then(Value::as_str).map(reveal);
+    let body = params.get("body").and_then(Value::as_str).map(|s| if reviewed { s.to_owned() } else { reveal(s) });
     let request = ureq::http::Request::builder()
         .method(method.as_str())
         .uri(url);
@@ -240,6 +243,7 @@ fn http(params: &Value, reveal: &dyn Fn(&str) -> String) -> Result<Value, String
 }
 
 struct Host {
+    turns: super::assistant::Turns,
     context: sources::Context,
     snap: Option<Snapshot>,
     effects: Vec<Effect>,
@@ -251,6 +255,90 @@ struct Host {
     wake: Option<Box<dyn Fn() + Send>>,
     session: std::collections::HashSet<String>,
     early: Option<(usize, std::sync::mpsc::Sender<Done>)>,
+}
+
+impl Snapshot {
+    fn restrict(&mut self) {
+        use super::assistant::{Scope, mask};
+        self.root = None;
+        self.path = self
+            .path
+            .as_deref()
+            .map(|p| mask(p.rsplit(['/', '\\']).next().unwrap_or_default()));
+        let scope = self.assistant.as_ref().and_then(|p| p.scope);
+        let len = self.rope.len_chars();
+        let range = match scope {
+            Some(Scope::File) => 0..len,
+            Some(Scope::Selection) => {
+                self.sel.0.min(self.sel.1)..self.sel.0.max(self.sel.1).min(len)
+            }
+            _ => 0..0,
+        };
+        let end = range.end.min(range.start.saturating_add(150_001));
+        let code = self
+            .rope
+            .get_slice(range.start..end)
+            .map(|s| mask(&s.to_string()))
+            .unwrap_or_default();
+        self.rope = Rope::from_str(&code);
+        self.sel = if scope == Some(Scope::Selection) {
+            (0, self.rope.len_chars())
+        } else {
+            (0, 0)
+        };
+    }
+}
+impl Host {
+    fn assistant_http(&mut self, params: &Value) -> Result<Value, String> {
+        use super::gate::{Question, Verdict};
+        let blocked =
+            || tr!("Запрос ассистента заблокирован. Проверьте профиль и содержимое.").to_owned();
+        let permit = self
+            .snap
+            .as_ref()
+            .and_then(|s| s.assistant.as_ref())
+            .cloned()
+            .ok_or_else(blocked)?;
+        let url = params["url"].as_str().ok_or_else(blocked)?;
+        let uri = url.parse::<ureq::http::Uri>().map_err(|_| blocked())?;
+        if !permit.enabled
+            || uri.authority().is_none_or(|a| a.as_str().contains('@'))
+            || uri.query().is_some()
+            || url.contains(['{', '}', '#'])
+            || super::assistant::mask(url) != url
+        {
+            return Err(blocked());
+        }
+        let method = params["method"].as_str().unwrap_or_default();
+        if method == "GET" && uri.path().ends_with("/models") && params["body"].is_null() {
+            self.reach(url)?;
+            return http(params, &|s| self.reveal(s), true);
+        }
+        if method != "POST"
+            || !(uri.path().ends_with("/messages") || uri.path().ends_with("/chat/completions"))
+        {
+            return Err(blocked());
+        }
+        let raw = params["body"].as_str().ok_or_else(blocked)?;
+        let preview = self.turns.preview(&permit, url, raw)?;
+        self.reach(url)?;
+        let user = preview.messages.last().ok_or_else(blocked)?.1.clone();
+        let mut clean = params.clone();
+        clean["body"] = Value::String(preview.body.clone());
+        let gate = self.gate.as_ref().ok_or_else(blocked)?;
+        if gate.ask(
+            &self.manifest.name,
+            Question::Assistant(preview),
+            self.wake.as_deref(),
+        ) != Verdict::Allow
+        {
+            return Err(tr!("отклонено пользователем").into());
+        }
+        self.context.check()?;
+        let response = http(&clean, &|s| self.reveal(s), true)?;
+        self.turns.remember(&permit, url, &user, &response);
+        Ok(response)
+    }
 }
 
 impl Host {
@@ -564,6 +652,9 @@ fn store() -> crate::remote::Store {
 
 fn request(host: &mut Host, method: &str, params: &Value) -> Result<Value, String> {
     host.context.check()?;
+    if host.manifest.id == "assistant" && matches!(method, "replace" | "select") {
+        return Err(tr!("Вставка требует подтверждения в редакторе.").into());
+    }
     let s = |k: &str| {
         params
             .get(k)
@@ -719,8 +810,9 @@ fn request(host: &mut Host, method: &str, params: &Value) -> Result<Value, Strin
         }
         "http" => {
             allowed(host, "network")?;
+            if host.manifest.id == "assistant" { return host.assistant_http(params); }
             host.reach(&s("url"))?;
-            http(params, &|text| host.reveal(text))
+            http(params, &|text| host.reveal(text), false)
         }
         "git" | "scm_merge" | "scm_rebase" | "scm_pair" | "scm_worktree" | "scm_patch" => {
             allowed(host,"git")?;
@@ -1101,6 +1193,7 @@ impl Loaded {
         let engine = engine();
         let module = Module::new(&engine, bytes).map_err(|e| e.to_string())?;
         let host = Host {
+            turns: Default::default(),
             context: Default::default(),
             snap: None,
             effects: Vec::new(),
@@ -1186,6 +1279,10 @@ impl Loaded {
     }
 
     pub fn send(&mut self, message: &Value, snap: Option<Snapshot>) -> Outcome {
+        self.send_with_fuel(message, snap, FUEL)
+    }
+
+    fn send_with_fuel(&mut self, message: &Value, snap: Option<Snapshot>, fuel: u64) -> Outcome {
         if let Some(reason) = &self.broken {
             return Outcome {
                 error: Some(tf!(
@@ -1196,11 +1293,15 @@ impl Loaded {
                 ..Outcome::default()
             };
         }
+        let mut snap = snap;
+        if self.store.data().manifest.id == "assistant" && let Some(s) = &mut snap {
+            s.restrict();
+        }
         self.store.data_mut().snap = snap;
         self.store.data_mut().effects.clear();
         let result = self
             .store
-            .set_fuel(FUEL)
+            .set_fuel(fuel)
             .map_err(|e| e.to_string())
             .and_then(|()| self.exchange(message));
         let sel = self.store.data_mut().snap.take().map(|s| s.sel);

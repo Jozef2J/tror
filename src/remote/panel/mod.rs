@@ -429,6 +429,11 @@ impl RemotePanel {
         self.store.find::<Profile>(name).map(remote::JournalHost::from)
     }
 
+    pub(crate) fn host_profiles(&mut self) -> &Store {
+        self.reload_store();
+        &self.store
+    }
+
     pub(crate) fn language_profile(&self) -> Option<(&Profile, Option<String>)> {
         let profile = self.store.find::<Profile>(self.connected_profile()?)?;
         (profile.protocol == Protocol::Sftp && self.journal_host()? == &remote::JournalHost::from(profile))

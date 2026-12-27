@@ -105,6 +105,7 @@ pub(super) fn test_host(snap: Snapshot, dir: PathBuf) -> Host {
     ]))
     .unwrap();
     Host {
+        turns: Default::default(),
         snap: Some(snap),
         effects: Vec::new(),
         reply: Vec::new(),
@@ -140,6 +141,7 @@ fn answering(
                 } => {
                     format!("{kind}|{detail}|{reason}")
                 }
+                super::super::gate::Question::Assistant(p) => p.body.clone(),
                 super::super::gate::Question::Domain(domain) => format!("domain|{domain}"),
             });
             ask.answer(verdict);
@@ -343,6 +345,7 @@ fn network_asks_for_new_addresses_and_fills_in_secrets() {
 
 pub(super) fn snap(text: &str, root: Option<PathBuf>) -> Snapshot {
     Snapshot {
+        assistant: None,
         rope: Rope::from_str(text),
         sel: (7, 7),
         path: None,
@@ -564,4 +567,118 @@ fn language_provider_requires_permission_and_fixed_server() {
     params["provider"]["server"] = json!("custom");
     assert!(request(&mut host, "language", &params).is_err());
     assert!(host.effects.is_empty());
+}
+
+fn assistant_input() -> Snapshot {
+    use crate::plugins::assistant::{Permit, Scope};
+    let text = "private line\npassword = 'demo_xyz';\nlet count = 15;\nprivate tail";
+    let mut s = snap(text, None);
+    s.sel = (
+        text.find("password").unwrap(),
+        text.find("private tail").unwrap(),
+    );
+    s.assistant = Some(Permit {
+        profile: Some("shop".into()),
+        production: true,
+        enabled: true,
+        scope: Some(Scope::Selection),
+        document: Some((1, 1, s.sel)),
+        generation: 0,
+    });
+    s
+}
+#[test]
+fn assistant_host_limits_snapshot_and_refuses_unreviewed_operations() {
+    use crate::plugins::gate::Verdict;
+    let mut s = assistant_input();
+    s.restrict();
+    assert_eq!(
+        s.rope.to_string(),
+        "password = [REDACTED];\nlet count = 15;\n"
+    );
+    assert_eq!(s.sel, (0, s.rope.len_chars()));
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = test_host(s, dir.path().to_owned());
+    h.manifest.id = "assistant".into();
+    h.manifest.permissions.push("network".into());
+    h.manifest.domains.push("127.0.0.1".into());
+    let params = json!({"url":"http://127.0.0.1:1/v1/chat/completions","method":"POST","body":json!({"model":"demo","messages":[{"role":"user","content":"password = 'demo_xyz'"}]}).to_string()});
+    assert!(request(&mut h, "replace", &json!({"text":"bad"})).is_err());
+    assert!(request(&mut h, "http", &params).is_err());
+    let prompts = answering(&mut h, vec![Verdict::Session, Verdict::Deny]);
+    for _ in 0..2 {
+        assert_eq!(
+            request(&mut h, "http", &params).unwrap_err(),
+            tr!("отклонено пользователем")
+        );
+    }
+    let approvals = prompts.join().unwrap();
+    assert_eq!(approvals.len(), 2);
+    assert!(
+        approvals
+            .iter()
+            .all(|body| body.contains("[REDACTED]") && !body.contains("demo_xyz"))
+    );
+}
+#[test]
+#[ignore]
+fn live_assistant_review_matches_sent_body() {
+    use crate::plugins::gate::Verdict;
+    use std::io::{BufRead, BufReader, Read, Write};
+    let dir = tempfile::tempdir().unwrap();
+    let path = PathBuf::from(std::env::var_os("TROR_ASSISTANT_FIXTURE").unwrap());
+    for name in ["plugin.json", "plugin.wasm"] {
+        std::fs::copy(path.join(name), dir.path().join(name)).unwrap();
+    }
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    std::fs::write(
+        dir.path().join("settings.json"),
+        json!({"ollama_url":format!("http://{addr}")}).to_string(),
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("storage.json"),json!({"state":{"provider":"Ollama","models":{"Ollama":["sample"]},"model":"sample","selection":true,"file":false}}).to_string()).unwrap();
+    let server = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(stream);
+        let mut count = 0;
+        for line in reader.by_ref().lines() {
+            let l = line.unwrap().to_ascii_lowercase();
+            if l.is_empty() {
+                break;
+            }
+            if let Some(size) = l.strip_prefix("content-length: ") {
+                count = size.parse().unwrap()
+            }
+        }
+        let mut body = vec![0; count];
+        reader.read_exact(&mut body).unwrap();
+        let response = json!({"choices":[{"message":{"content":"sample result"}}]}).to_string();
+        write!(reader.get_mut(),"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",response.len(),response).unwrap();
+        String::from_utf8(body).unwrap()
+    });
+    let mut plugin = Loaded::load(dir.path()).unwrap();
+    let prompts = answering(plugin.store.data_mut(), vec![Verdict::Deny, Verdict::Allow]);
+    let msg = json!({"method":"event","params":{"name":"panel","panel":"chat","id":"send","value":{"text":"Explain"}}});
+    let first = plugin.send_with_fuel(&msg, Some(assistant_input()), super::FUEL_PROBE);
+    assert!(first.error.is_none(), "{:?}", first.error);
+    let response = plugin.send_with_fuel(&msg, Some(assistant_input()), super::FUEL_PROBE);
+    assert!(response.error.is_none(), "{:?}", response.error);
+    assert!(
+        format!("{:?}", response.effects).contains("sample result"),
+        "{:?}",
+        response.effects
+    );
+    let asked = prompts.join().unwrap();
+    let sent = server.join().unwrap();
+    assert_eq!(asked.len(), 2);
+    assert_eq!(sent, asked[1]);
+    assert!(sent.contains("let count = 15;") && sent.contains("[REDACTED]"));
+    assert!(
+        !sent.contains("private line")
+            && !sent.contains("demo_xyz")
+            && !sent.contains("private tail")
+    );
+    let saved = std::fs::read_to_string(dir.path().join("storage.json")).unwrap();
+    assert!(!saved.contains("demo_xyz"));
 }

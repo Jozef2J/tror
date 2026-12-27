@@ -1,3 +1,4 @@
+pub(crate) mod assistant;
 pub mod catalog;
 pub mod gate;
 mod package;

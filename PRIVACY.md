@@ -2,7 +2,7 @@
 
 **English** · [Русский](#русский)
 
-Last updated: 26 December 2026. Applies to TrorPad and other apps of the Tror project (the "software").
+Last updated: 28 December 2026. Applies to TrorPad and other apps of the Tror project (the "software").
 
 TrorPad is free software. It is distributed at no cost and runs entirely on your computer. There is no account, no sign-up and no server of ours that your work passes through.
 
@@ -40,6 +40,12 @@ You can delete any of it at any time. The Windows uninstaller offers to remove i
 
 Plugins run in a sandbox and can only use the permissions you grant them (files, network, servers, databases). Plugins never receive your passwords. Third-party plugins are not made by us; check where a plugin comes from before you install it.
 
+### AI Assistant
+
+The optional Assistant plugin sends chat requests to the configured model provider after you review and approve each request. Check the preview, including any earlier messages. Automatic masking can miss secrets. TrorPad limits attachments and insertion by host profile. On PROD, whole-file attachments and direct insertion are disabled. The provider handles submitted data under its own policy.
+
+The plugin keeps chat history locally. Only verified turns from the current session with matching profile, destination and attachment scope can accompany a new request. TrorPad stores profile permissions and a separate local log of up to 100 decisions without message text or code. Clearing this log leaves the chat history intact.
+
 ## Children
 
 The software is a developer tool and is not directed at children. It does not knowingly collect data from anyone, including children.
@@ -60,7 +66,7 @@ Questions: open an issue at https://github.com/Jozef2J/tror/issues.
 
 [English](#privacy-policy) · **Русский**
 
-Дата обновления: 26 декабря 2026 г. Относится к TrorPad и другим программам проекта Tror (далее — «программа»).
+Дата обновления: 28 декабря 2026 г. Относится к TrorPad и другим программам проекта Tror (далее — «программа»).
 
 TrorPad — бесплатная программа. Она распространяется свободно и полностью работает на вашем компьютере. Нет учётной записи, регистрации и нашего сервера, через который проходила бы ваша работа.
 
@@ -97,6 +103,12 @@ TrorPad — бесплатная программа. Она распростра
 ## Плагины
 
 Плагины работают в изолированной среде и пользуются только теми разрешениями, которые вы дали (файлы, сеть, серверы, базы данных). Пароли плагинам не передаются никогда. Сторонние плагины сделаны не нами — проверяйте источник плагина перед установкой.
+
+### ИИ-ассистент
+
+Дополнительный плагин «ИИ-ассистент» отправляет запросы чата выбранному провайдеру модели после вашего подтверждения каждого запроса. Проверьте текст, включая предыдущие сообщения. Автоматическая маскировка может пропустить секреты. Права на вложения и вставку задаются для каждого профиля хоста. На PROD запрещены вложение файла целиком и прямая вставка ответа. Провайдер обрабатывает полученные данные по своим правилам.
+
+Плагин хранит историю чата локально. В новый запрос могут попасть только проверенные сообщения текущего сеанса с тем же профилем, адресом и режимом вложения. TrorPad сохраняет права профилей и отдельный локальный журнал последних 100 решений без текста сообщений и кода. При очистке журнала история чата сохраняется.
 
 ## Дети
 

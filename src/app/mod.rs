@@ -320,6 +320,7 @@ pub struct TrorApp {
     mcp: Option<frame::Server>,
     mcp_error: Option<String>,
     mcp_window: bool,
+    assistant: plugins::Assistant,
     agent_feed: Vec<plugins::Activity>,
     plugin_panels: std::collections::HashMap<u64, plugins::PluginPanel>,
     find_files: crate::remote::findfiles::FindFiles,
@@ -465,6 +466,7 @@ impl TrorApp {
             mcp: None,
             mcp_error: None,
             mcp_window: false,
+            assistant: cc.storage.and_then(|s|eframe::get_value(s, "assistant_permissions")).unwrap_or_default(),
             agent_feed: Vec::new(),
             plugin_panels: Default::default(),
             find_files: Default::default(),
@@ -616,6 +618,7 @@ impl TrorApp {
         self.goto.is_some()
             || self.jump.open
             || self.plugin_dialog.is_some()
+            || self.assistant.pending()
             || self.plugin_ask.is_some()
             || self.mcp_window
             || self.macro_dialog.is_some()
