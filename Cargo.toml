@@ -80,7 +80,7 @@ dbus-secret-service-keyring-store = { version = "1", features = ["crypto-openssl
 
 [dev-dependencies]
 wat = "1"
-egui_kittest = { version = "0.38", features = ["eframe"] }
+egui_kittest = "0.38"
 ron = "0.12.3"
 
 [patch.crates-io]

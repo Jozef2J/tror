@@ -10,6 +10,7 @@ test -f "$(rustc --print sysroot)/lib/rustlib/src/rust/library/core/src/lib.rs" 
 git diff --check
 git diff --cached --check
 cargo metadata --locked --format-version 1 >/dev/null
+cargo audit
 cargo build --locked
 cargo test --locked
 cargo test --locked ui_ -- --ignored --test-threads=1
