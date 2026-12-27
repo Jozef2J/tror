@@ -19,12 +19,49 @@ fn stored(state: &TrorApp) -> Option<PathBuf> {
     state.remotes[0].store.path().map(Path::to_path_buf)
 }
 
-pub(super) fn app<'a>() -> Harness<'a, TrorApp> {
+pub(super) struct Editor<'a>(Harness<'a, Option<TrorApp>>);
+
+impl<'a> std::ops::Deref for Editor<'a> {
+    type Target = Harness<'a, Option<TrorApp>>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Editor<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+impl Editor<'_> {
+    pub(super) fn state(&self) -> &TrorApp {
+        self.0.state().as_ref().expect("initial UI frame")
+    }
+
+    pub(super) fn state_mut(&mut self) -> &mut TrorApp {
+        self.0.state_mut().as_mut().expect("initial UI frame")
+    }
+}
+
+pub(super) fn app<'a>() -> Editor<'a> {
+    use eframe::App;
+    let mut frame = eframe::Frame::_new_kittest();
     let mut harness = Harness::builder()
         .with_size(egui::vec2(1280.0, 800.0))
-        .build_eframe(|cc| TrorApp::new(cc));
+        .build_ui_state(
+            move |ui, app: &mut Option<TrorApp>| {
+                let app = app.get_or_insert_with(|| {
+                    TrorApp::new(&eframe::CreationContext::_new_kittest(ui.ctx().clone()))
+                });
+                app.logic(ui.ctx(), &mut frame);
+                App::ui(app, ui, &mut frame);
+            },
+            None,
+        );
     harness.run_steps(4);
-    harness
+    Editor(harness)
 }
 
 #[test]
@@ -51,7 +88,7 @@ fn ui_deploy_requires_connected_hosts() {
 }
 
 #[allow(dead_code)]
-fn labels(harness: &Harness<'_, TrorApp>) -> Vec<String> {
+fn labels(harness: &Editor<'_>) -> Vec<String> {
     harness
         .query_all(egui_kittest::kittest::by())
         .filter_map(|n| {
@@ -62,9 +99,9 @@ fn labels(harness: &Harness<'_, TrorApp>) -> Vec<String> {
 }
 
 pub(super) fn wait(
-    harness: &mut Harness<'_, TrorApp>,
+    harness: &mut Editor<'_>,
     what: &str,
-    done: impl Fn(&Harness<'_, TrorApp>) -> bool,
+    done: impl Fn(&Editor<'_>) -> bool,
 ) {
     for _ in 0..300 {
         harness.step();
@@ -183,7 +220,7 @@ fn ui_database_profiles_add_and_save() {
         state.settings.show(&mut state.dock, Pane::Db);
     }
     harness.run_steps(3);
-    let databases = |h: &Harness<'_, TrorApp>| crate::remote::Store::load(stored(h.state())).count::<crate::db::DbProfile>();
+    let databases = |h: &Editor<'_>| crate::remote::Store::load(stored(h.state())).count::<crate::db::DbProfile>();
     let before = databases(&harness);
     harness.get_all_by_label("Создать профиль")
         .min_by(|a, b| a.rect().left().total_cmp(&b.rect().left())).unwrap().click();
@@ -334,10 +371,10 @@ fn ui_find_and_replace_in_document() {
     harness.run_steps(3);
     harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::H);
     harness.run_steps(3);
-    let query_rect = |h: &Harness<'_, TrorApp>| h.get_all_by_role(egui::accesskit::Role::TextInput)
+    let query_rect = |h: &Editor<'_>| h.get_all_by_role(egui::accesskit::Role::TextInput)
         .map(|n| n.rect()).min_by(|a, b| a.top().total_cmp(&b.top())).unwrap();
     let original = query_rect(&harness);
-    let check_position = |h: &Harness<'_, TrorApp>| {
+    let check_position = |h: &Editor<'_>| {
         let rect = query_rect(h);
         assert!((rect.top() - original.top()).abs() <= 1.0);
         assert!((rect.left() - original.left()).abs() <= 1.0);
@@ -361,7 +398,7 @@ fn ui_find_and_replace_in_document() {
         .collect();
     inputs.sort_by(|a, b| a.total_cmp(b));
     assert!(inputs.len() >= 2, "{inputs:?}");
-    let field = |harness: &Harness<'_, TrorApp>, top: f32| {
+    let field = |harness: &Editor<'_>, top: f32| {
         harness
             .get_all_by_role(egui::accesskit::Role::TextInput)
             .find(|n| n.rect().top() == top)
@@ -527,7 +564,7 @@ fn ui_tab_indents_selected_lines() {
     let mut harness = app();
     harness.state_mut().open_path(&file, 0.0);
     harness.run_steps(3);
-    let text = |harness: &Harness<'_, TrorApp>| {
+    let text = |harness: &Editor<'_>| {
         let state = harness.state();
         state.docs[state.active].text()
     };
@@ -644,7 +681,7 @@ fn ui_log_selection_survives_wheel_scroll() {
     let top = harness.get_by_label_contains("Обмен с сервером").rect();
     let left = harness.get_by_label_contains("line 399").rect().left();
     let start = egui::pos2(left + 40.0, top.bottom() + 60.0);
-    let pointer = |harness: &mut Harness<'_, TrorApp>, pos: egui::Pos2, pressed: Option<bool>| {
+    let pointer = |harness: &mut Editor<'_>, pos: egui::Pos2, pressed: Option<bool>| {
         harness.event(egui::Event::PointerMoved(pos));
         if let Some(pressed) = pressed {
             harness.event(egui::Event::PointerButton {
@@ -860,7 +897,7 @@ printf '%s' "$1" > "$(dirname "$0")/started"
     tx.send(Event::Ready(fresh, Kind::Portable)).unwrap();
     h.run_steps(4);
     assert!(exe.with_extension("old").exists());
-    let close = |h: &mut Harness<'_, TrorApp>| {
+    let close = |h: &mut Editor<'_>| {
         h.get_by_label("Перезапустить сейчас").click();
         h.run_steps(3);
         assert!(h.state().update.restart);
@@ -1147,7 +1184,7 @@ fn ui_database_editor_runs_current_selection_or_whole_script() {
     wait(&mut h, "список таблиц", |h| {
         h.query_by_label("goods").is_some()
     });
-    let replace = |h: &mut Harness<'_, TrorApp>, sql: &str| {
+    let replace = |h: &mut Editor<'_>, sql: &str| {
         h.get_by_role(egui::accesskit::Role::MultilineTextInput)
             .click();
         h.run_steps(2);
@@ -1564,7 +1601,7 @@ fn ui_minimap_keeps_the_grab_point_and_selection() {
     doc.select(0, 5);
     h.run_steps(5);
     let map = h.ctx.read_response(id).unwrap().rect;
-    let pointer = |h: &mut Harness<'_, TrorApp>, pos, pressed| {
+    let pointer = |h: &mut Editor<'_>, pos, pressed| {
         h.event(egui::Event::PointerMoved(pos));
         if let Some(pressed) = pressed {
             h.event(egui::Event::PointerButton {
