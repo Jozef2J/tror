@@ -19,6 +19,7 @@ pub(crate) fn language_host(profile: &crate::remote::Profile, key: &str) -> bool
 }
 
 pub enum Question {
+    Assistant(super::assistant::Preview),
     Action {
         kind: String,
         title: String,

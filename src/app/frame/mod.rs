@@ -809,6 +809,7 @@ impl eframe::App for TrorApp {
         self.settings.remember_open(&self.docs, self.active);
         eframe::set_value(storage, SETTINGS_KEY, &self.settings);
         eframe::set_value(storage, DOCK_KEY, &self.dock);
+        eframe::set_value(storage, "assistant_permissions", &self.assistant);
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {

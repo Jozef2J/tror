@@ -103,7 +103,8 @@ pub(super) fn show(
                                     activity(ui, pal, &entries[feed_at], now, &mut memory.open);
                                 feed_at += 1;
                             }
-                            animating |= bubble(ui, pal, message, at, now, out);
+                            animating |=
+                                bubble(ui, pal, message, at, now, node["editable"] != false, out);
                         }
                         for entry in &entries[feed_at..] {
                             animating |= activity(ui, pal, entry, now, &mut memory.open);
@@ -252,6 +253,7 @@ fn bubble(
     message: &Value,
     at: f64,
     now: f64,
+    editable: bool,
     out: &mut Vec<(String, Value)>,
 ) -> bool {
     let role = text(message, "role");
@@ -275,7 +277,7 @@ fn bubble(
                 moving |= shown < 1.0;
                 let cut = (body.chars().count() as f64 * shown) as usize;
                 let visible: String = body.chars().take(cut).collect();
-                markdown(ui, pal, &visible, &body, out);
+                markdown(ui, pal, &visible, &body, editable, out);
                 if !note.is_empty() && shown >= 1.0 {
                     ui.label(RichText::new(&note).small().color(pal.faint));
                 }
@@ -447,11 +449,15 @@ fn chip(ui: &mut Ui, pal: &Palette, item: &Value) -> bool {
     response.clicked()
 }
 
-fn send_button(ui: &mut Ui, pal: &Palette, ready: bool) -> bool {
+fn send_button(ui: &mut Ui, pal: &Palette, ready: bool, review: bool) -> bool {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(28.0, 28.0), Sense::click());
     let response = response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(tr!("Отправить (Enter)"));
+        .on_hover_text(if review {
+            tr!("Проверить запрос (Enter)")
+        } else {
+            tr!("Отправить (Enter)")
+        });
     let lift = ui.ctx().animate_bool(response.id, response.hovered());
     let fill = if ready { pal.accent } else { pal.surface };
     ui.painter().circle_filled(rect.center(), 12.0 + lift, fill);
@@ -485,7 +491,8 @@ fn composer(
     let edit_id = egui::Id::unique(("tror_chat_input", key));
     let focused = ui.memory(|m| m.has_focus(edit_id));
     let enter = focused && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
-    let mut send = enter;
+    let enabled = node["enabled"] != false;
+    let mut send = enter && enabled;
     egui::Frame::new()
         .outer_margin(egui::Margin::symmetric(8, 6))
         .fill(pal.crust)
@@ -539,16 +546,24 @@ fn composer(
                 + measure(text(&node["model"], "label"), 11.5)
                 + 70.0;
             let one_row = needed <= ui.available_width();
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 for item in &chips {
-                    if chip(ui, pal, item) {
+                    if ui
+                        .add_enabled_ui(item["disabled"] != true, |ui| chip(ui, pal, item))
+                        .inner
+                    {
                         out.push(("chip".into(), json!({"id": text(item, "id")})));
                     }
                 }
                 if one_row {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if send_button(ui, pal, !memory.draft.trim().is_empty()) {
+                        if send_button(
+                            ui,
+                            pal,
+                            enabled && !memory.draft.trim().is_empty(),
+                            node["review"] == true,
+                        ) {
                             send = true;
                         }
                         model(ui, pal, key, node, out);
@@ -560,7 +575,12 @@ fn composer(
                     egui::vec2(ui.available_width(), 28.0),
                     egui::Layout::right_to_left(egui::Align::Center),
                     |ui| {
-                        if send_button(ui, pal, !memory.draft.trim().is_empty()) {
+                        if send_button(
+                            ui,
+                            pal,
+                            enabled && !memory.draft.trim().is_empty(),
+                            node["review"] == true,
+                        ) {
                             send = true;
                         }
                         model(ui, pal, key, node, out);
@@ -568,7 +588,7 @@ fn composer(
                 );
             }
         });
-    if send && !memory.draft.trim().is_empty() {
+    if enabled && send && !memory.draft.trim().is_empty() {
         let draft = std::mem::take(&mut memory.draft);
         if busy {
             memory.queued.push(draft.trim().to_owned());
@@ -710,7 +730,14 @@ fn paragraph(ui: &mut Ui, pal: &Palette, line: &str, size: f32, strong: bool) {
     ui.add(egui::Label::new(job).wrap());
 }
 
-fn markdown(ui: &mut Ui, pal: &Palette, visible: &str, full: &str, out: &mut Vec<(String, Value)>) {
+fn markdown(
+    ui: &mut Ui,
+    pal: &Palette,
+    visible: &str,
+    full: &str,
+    editable: bool,
+    out: &mut Vec<(String, Value)>,
+) {
     let blocks: Vec<(String, String)> = blocks(full);
     let mut code: Option<(String, String)> = None;
     let mut index = 0;
@@ -720,7 +747,7 @@ fn markdown(ui: &mut Ui, pal: &Palette, visible: &str, full: &str, out: &mut Vec
         if trimmed.starts_with("```") {
             match code.take() {
                 Some((lang, body)) => {
-                    code_block(ui, pal, &body, &lang, blocks.get(index), out);
+                    code_block(ui, pal, &body, &lang, blocks.get(index), editable, out);
                     index += 1;
                 }
                 None => {
@@ -768,7 +795,7 @@ fn markdown(ui: &mut Ui, pal: &Palette, visible: &str, full: &str, out: &mut Vec
         }
     }
     if let Some((lang, body)) = code {
-        code_block(ui, pal, &body, &lang, None, out);
+        code_block(ui, pal, &body, &lang, None, editable, out);
     }
 }
 
@@ -811,6 +838,7 @@ fn code_block(
     body: &str,
     lang: &str,
     complete: Option<&(String, String)>,
+    editable: bool,
     out: &mut Vec<(String, Value)>,
 ) {
     let response = egui::Frame::new()
@@ -867,7 +895,7 @@ fn code_block(
     if icon_button(&mut tools, pal, Icon::NewTab).clicked() {
         out.push(("tab".into(), value.clone()));
     }
-    if icon_button(&mut tools, pal, Icon::Insert).clicked() {
+    if editable && icon_button(&mut tools, pal, Icon::Insert).clicked() {
         out.push(("insert".into(), value));
     }
 }

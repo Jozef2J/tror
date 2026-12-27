@@ -488,7 +488,14 @@ impl TrorApp {
             return;
         };
         let mut out = Vec::new();
-        if panel.tree["type"] == "chat" {
+        if panel.tree["type"] == "chat" && self.plugins.worker(panel.plugin).is_some_and(|w| w.id()=="assistant") {
+            self.assistant.pane(
+                ui, pal, key,
+                (&panel.tree, &self.agent_feed),
+                (self.remotes[0].host_profiles(), self.docs.get(self.active)),
+                &mut out,
+            );
+        } else if panel.tree["type"] == "chat" {
             super::chat::show(ui, pal, key, &panel.tree, &self.agent_feed, &mut out);
         } else if panel.tree["type"] == "scm" {
             let root = if self.git_second {self.project2.root()} else {self.project.root()};
@@ -745,6 +752,10 @@ impl TrorApp {
 
     pub(in crate::app) fn plugin_ask_modal(&mut self, ctx: &egui::Context, pal: &Palette) {
         use crate::plugins::gate::{Question, Verdict};
+        if self.plugin_ask.is_none() && self.assistant.pending() {
+            self.assistant.insertion(ctx, pal, self.remotes[0].host_profiles(), self.docs.get_mut(self.active));
+            return;
+        }
         if self.plugin_ask.is_none() {
             self.plugin_ask = self.plugins.next_ask();
         }
@@ -831,6 +842,11 @@ impl TrorApp {
                         });
                     });
                 }
+                Question::Assistant(preview) => {
+                    verdict = self.assistant.review(
+                        ui, pal, self.remotes[0].host_profiles(), self.docs.get(self.active), preview,
+                    );
+                }
                 Question::Domain(domain) => {
                     let mut line = egui::text::LayoutJob::default();
                     line.append(
@@ -869,6 +885,7 @@ impl TrorApp {
         if let Some(verdict) = verdict
             && let Some(ask) = self.plugin_ask.take()
         {
+            if let Question::Assistant(preview)=&ask.question { self.assistant.decision(preview,verdict); }
             ask.answer(verdict);
             self.focus_editor = true;
         }
