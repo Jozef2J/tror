@@ -40,6 +40,8 @@ You can delete any of it at any time. The Windows uninstaller offers to remove i
 
 Plugins run in a sandbox and can only use the permissions you grant them (files, network, servers, databases). Plugins never receive your passwords. Third-party plugins are not made by us; check where a plugin comes from before you install it.
 
+**Plugin access** controls direct web requests for each WebAssembly plugin. You can override declared domains, allow a request once, grant access until the app closes, or save a decision. Saved rules stay with the plugin. The local decision log keeps up to 100 entries in memory for the current session, including the time, plugin name, domain and decision. Clearing it preserves the rules. External programs such as Git and language servers have their own network connections.
+
 ### AI Assistant
 
 The optional Assistant plugin sends chat requests to the configured model provider after you review and approve each request. Check the preview, including any earlier messages. Automatic masking can miss secrets. TrorPad limits attachments and insertion by host profile. On PROD, whole-file attachments and direct insertion are disabled. The provider handles submitted data under its own policy.
@@ -103,6 +105,8 @@ TrorPad — бесплатная программа. Она распростра
 ## Плагины
 
 Плагины работают в изолированной среде и пользуются только теми разрешениями, которые вы дали (файлы, сеть, серверы, базы данных). Пароли плагинам не передаются никогда. Сторонние плагины сделаны не нами — проверяйте источник плагина перед установкой.
+
+В разделе **«Доступ плагинов»** можно изменить правила для прямых веб-запросов каждого WebAssembly-плагина, включая адреса из его манифеста. Доступ можно разрешить один раз, до закрытия приложения или постоянно. Постоянные правила хранятся вместе с плагином. Журнал в памяти приложения содержит до 100 решений за текущий сеанс. В него попадают время, имя плагина, домен и решение. Очистка журнала сохраняет правила. Внешние программы, включая Git и языковые серверы, устанавливают собственные соединения.
 
 ### ИИ-ассистент
 

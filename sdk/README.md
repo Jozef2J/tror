@@ -79,7 +79,7 @@ Put `plugin.json` and the built file (renamed to `plugin.wasm`) into a zip and i
 | `wasm` | The module file inside the plugin folder. |
 | `min_trorpad` | Optional minimum app version, such as `"0.65.0"`. TrorPad 0.65 and later validate this field on installation and startup. |
 | `permissions` | `sources`, `fs`, `network`, `hosts`, `db`, `git`, `console` — see below. Shown to the user before installation. |
-| `domains` | Addresses the plugin calls over HTTP, e.g. `["api.github.com", "*.gitlab.com"]`. Any other address needs the user's permission once; the answer is remembered. |
+| `domains` | Addresses the plugin calls over HTTP, e.g. `["api.github.com", "*.gitlab.com"]`. Users can override declared hosts in **Plugins → Plugin access**. Exact user rules take precedence over wildcard rules, then the manifest. Other hosts require approval once, for this app session or permanently. Cancellation leaves rules unchanged. |
 | `events` | Events the plugin subscribes to: `saved`, `opened`, `changed` (0.4 s after the last edit, once per version), `activeChanged`. |
 | `commands` | Menu items under **Plugins**. `key` is an optional shortcut. |
 | `panels` | Dockable panels. Since 0.62, a browser tab can name a declared panel with the optional <code>panel</code> property. Its context menu opens that panel using the normal <code>panel_open</code> callback. A tree with <code>pinned: true</code> hides the tab strip. Publishing it after closing sends a <code>panel_closed</code> event with its panel ID. `dock`: `left` (default), `bottom` or `center`. |
@@ -98,7 +98,7 @@ When updating an enabled plugin, TrorPad initializes the new module with a copy 
 | *(none)* | text, selection, panels, dialogs, notifications, own storage | Everything that only touches the active document and the plugin's own data. |
 | `sources` | `host::Sources` | List, read and navigate to local project source files without granting filesystem writes. |
 | `fs` | `host::read_file`, `host::write_file` | Read and write files inside the open project folder only. Paths are resolved, symbolic links included; escaping the folder is refused. |
-| `network` | `host::http`, `host::get`, `host::http_timeout` | HTTP and HTTPS only, to the addresses in `domains` or allowed by the user. 20 s timeout (`http_timeout`: up to 600 s), responses up to 10 MB. 4xx/5xx are returned, not treated as errors. |
+| `network` | `host::http`, `host::get`, `host::http_timeout` | HTTP and HTTPS only, subject to per-plugin domain rules. Redirects are returned as 3xx. Request the new URL separately to check its domain. The HTTP client sets the Host header. 20 s timeout (`http_timeout`: up to 600 s), responses up to 10 MB. 4xx/5xx are returned, not treated as errors. |
 | `hosts` | `host::hosts`, `remote_list`, `remote_read`, `remote_write` | Server profiles (name, protocol, host, folder). TrorPad connects with the password from the OS credential store; the plugin never sees it. Unknown SFTP host keys are refused. `remote_write` asks the user first. |
 | `db` | `host::databases`, `host::db_query` | Run SQL on saved database profiles: `{columns, rows, affected, truncated}`. Every query asks the user first. |
 | `git` | `host::git(&["status"])` | Git commands in the project folder (Git must be installed). Reading commands run at once; commit, push, pull, merge and other changes ask the user first. Options that run other programs are refused. |

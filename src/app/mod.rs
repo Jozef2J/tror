@@ -320,6 +320,7 @@ pub struct TrorApp {
     mcp: Option<frame::Server>,
     mcp_error: Option<String>,
     mcp_window: bool,
+    plugin_access: plugins::AccessPanel,
     assistant: plugins::Assistant,
     agent_feed: Vec<plugins::Activity>,
     plugin_panels: std::collections::HashMap<u64, plugins::PluginPanel>,
@@ -466,6 +467,7 @@ impl TrorApp {
             mcp: None,
             mcp_error: None,
             mcp_window: false,
+            plugin_access: Default::default(),
             assistant: cc.storage.and_then(|s|eframe::get_value(s, "assistant_permissions")).unwrap_or_default(),
             agent_feed: Vec::new(),
             plugin_panels: Default::default(),
@@ -596,6 +598,7 @@ impl TrorApp {
             "settings" => Action::Show(Pane::Settings),
             "hosts" => Action::Toggle(Pane::Hosts),
             "console" => Action::Toggle(Pane::Console),
+            "plugin_access" => Action::Toggle(Pane::PluginAccess),
             "log" => Action::Toggle(Pane::Log),
             "server_search" => Action::FindFiles,
             "db" => Action::Toggle(Pane::Db),
@@ -718,7 +721,11 @@ impl TrorApp {
 
     fn plugin_manager(&mut self, ctx: &egui::Context, pal: &Palette) {
         let Some(manager) = &mut self.manager else { return };
-        let (close, changed) = manager.show(ctx, pal, &mut self.plugins, &mut self.settings, &self.log);
+        let (close, changed, access) = manager.show(ctx, pal, &mut self.plugins, &mut self.settings, &self.log);
+        if let Some(folder) = access {
+            self.plugin_access.select(folder);
+            self.queued.push(Action::Show(Pane::PluginAccess));
+        }
         if close {
             self.manager = None;
         }

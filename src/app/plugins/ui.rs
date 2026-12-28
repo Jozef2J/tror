@@ -848,34 +848,7 @@ impl TrorApp {
                     );
                 }
                 Question::Domain(domain) => {
-                    let mut line = egui::text::LayoutJob::default();
-                    line.append(
-                        &ask.plugin,
-                        0.0,
-                        egui::TextFormat::simple(FontId::new(14.5, crate::theme::medium()), pal.text),
-                    );
-                    line.append(
-                        &tf!(" хочет обращаться к {domain}", " wants to connect to {domain}"),
-                        0.0,
-                        egui::TextFormat::simple(FontId::proportional(14.5), pal.text),
-                    );
-                    ui.add(egui::Label::new(line).wrap());
-                    ui.add_space(2.0);
-                    ui.label(
-                        RichText::new(tr!(
-                            "Ответ запомнится. Изменить его можно в «Управлении плагинами»."
-                        ))
-                        .color(pal.subtext),
-                    );
-                    ui.add_space(12.0);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if dialog_button(ui, pal, tr!("Разрешить"), true) {
-                            verdict = Some(Verdict::Allow);
-                        }
-                        if dialog_button(ui, pal, tr!("Запретить"), false) {
-                            verdict = Some(Verdict::Deny);
-                        }
-                    });
+                    verdict = self.plugin_access.ask(ui, pal, &ask.plugin, domain);
                 }
             }
         });
@@ -886,6 +859,7 @@ impl TrorApp {
             && let Some(ask) = self.plugin_ask.take()
         {
             if let Question::Assistant(preview)=&ask.question { self.assistant.decision(preview,verdict); }
+            self.plugin_access.reset_prompt();
             ask.answer(verdict);
             self.focus_editor = true;
         }

@@ -105,6 +105,7 @@ pub(super) fn test_host(snap: Snapshot, dir: PathBuf) -> Host {
     ]))
     .unwrap();
     Host {
+        access: Default::default(),
         turns: Default::default(),
         snap: Some(snap),
         effects: Vec::new(),
@@ -306,7 +307,7 @@ fn network_asks_for_new_addresses_and_fills_in_secrets() {
         request(&mut host, "setting", &json!({"key":"token"})).unwrap(),
         json!(true)
     );
-    let asked = answering(&mut host, vec![Verdict::Deny, Verdict::Allow]);
+    let asked = answering(&mut host, vec![Verdict::Block, Verdict::Always]);
     let url = format!("http://127.0.0.1:{port}/x");
     let other = "http://localhost:9/y";
     assert!(request(&mut host, "http", &json!({"url": other})).is_err());
@@ -330,15 +331,19 @@ fn network_asks_for_new_addresses_and_fills_in_secrets() {
     let sent = server.join().unwrap().to_ascii_lowercase();
     assert!(sent.contains("authorization: bearer s3cret"), "{sent}");
     assert!(sent.contains("x-other: {secret:nope}"), "{sent}");
+    use crate::plugins::access::{Decision, Rule};
+    let entries = host.access.list(&dir, &[]).unwrap();
     assert_eq!(
-        grants(&dir),
-        vec![
-            ("127.0.0.1".to_owned(), true),
-            ("localhost".to_owned(), false)
-        ]
+        entries
+            .iter()
+            .map(|r| (r.domain.as_str(), r.rule))
+            .collect::<Vec<_>>(),
+        vec![("127.0.0.1", Rule::Allow), ("localhost", Rule::Block)]
     );
-    forget_grant(&dir, "localhost");
-    assert_eq!(grants(&dir).len(), 1);
+    host.access
+        .edit(&dir, &host.manifest.name, "localhost", Decision::Reset)
+        .unwrap();
+    assert_eq!(host.access.list(&dir, &[]).unwrap().len(), 1);
     let _ = secret_set(&dir, &host.manifest.id, "token", None);
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -509,7 +514,13 @@ fn dialogs_panels_and_settings() {
 #[test]
 fn worker_runs_jobs_in_background() {
     let (tx, rx) = std::sync::mpsc::channel();
-    let mut worker = Worker::spawn(3, plugin(), tx, super::super::gate::Gate::new().0);
+    let mut worker = Worker::spawn(
+        3,
+        plugin(),
+        tx,
+        super::super::gate::Gate::new().0,
+        Default::default(),
+    );
     let woke = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let flag = woke.clone();
     worker.run(Job {
@@ -658,7 +669,21 @@ fn live_assistant_review_matches_sent_body() {
         String::from_utf8(body).unwrap()
     });
     let mut plugin = Loaded::load(dir.path()).unwrap();
-    let prompts = answering(plugin.store.data_mut(), vec![Verdict::Deny, Verdict::Allow]);
+    use crate::plugins::access::{Decision, Rule};
+    let plugin_host = plugin.store.data_mut();
+    plugin_host
+        .access
+        .edit(
+            dir.path(),
+            "Assistant",
+            "127.0.0.1",
+            Decision::Set(Rule::Ask),
+        )
+        .unwrap();
+    let prompts = answering(
+        plugin_host,
+        vec![Verdict::Session, Verdict::Deny, Verdict::Allow],
+    );
     let msg = json!({"method":"event","params":{"name":"panel","panel":"chat","id":"send","value":{"text":"Explain"}}});
     let first = plugin.send_with_fuel(&msg, Some(assistant_input()), super::FUEL_PROBE);
     assert!(first.error.is_none(), "{:?}", first.error);
@@ -671,8 +696,9 @@ fn live_assistant_review_matches_sent_body() {
     );
     let asked = prompts.join().unwrap();
     let sent = server.join().unwrap();
-    assert_eq!(asked.len(), 2);
-    assert_eq!(sent, asked[1]);
+    assert_eq!(asked.len(), 3);
+    assert_eq!(asked[0], "domain|127.0.0.1");
+    assert_eq!(sent, asked[2]);
     assert!(sent.contains("let count = 15;") && sent.contains("[REDACTED]"));
     assert!(
         !sent.contains("private line")
@@ -681,4 +707,156 @@ fn live_assistant_review_matches_sent_body() {
     );
     let saved = std::fs::read_to_string(dir.path().join("storage.json")).unwrap();
     assert!(!saved.contains("demo_xyz"));
+}
+
+#[test]
+fn network_one_request_session_reload_and_cancel() {
+    use crate::plugins::gate::Verdict;
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = test_host(snap("", None), dir.path().to_owned());
+    let seen = answering(
+        &mut h,
+        vec![Verdict::Deny, Verdict::Allow, Verdict::Session],
+    );
+    let url = "https://EXAMPLE.org:443/path?private=hidden";
+    assert!(h.reach(url).is_err());
+    h.reach(url).unwrap();
+    h.reach(url).unwrap();
+    h.reach("https://example.org./another").unwrap();
+    assert_eq!(seen.join().unwrap(), vec!["domain|example.org"; 3]);
+    assert!(!dir.path().join("grants.json").exists());
+    assert!(h.access.journal().iter().all(|e| e.domain == "example.org"));
+    let mut reload = test_host(snap("", None), dir.path().to_owned());
+    reload.access = h.access.clone();
+    reload.reach(url).unwrap();
+    let mut other = test_host(snap("", None), dir.path().join("other"));
+    other.access = h.access.clone();
+    assert!(other.reach(url).is_err());
+    let mut restarted = test_host(snap("", None), dir.path().to_owned());
+    assert!(restarted.reach(url).is_err());
+}
+
+#[test]
+fn network_override_manifest_and_reset_with_legacy_grants() {
+    use crate::plugins::{
+        access::{Decision, Rule},
+        gate::Verdict,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("grants.json");
+    std::fs::write(&path, r#"{"example.org":false,"git.example.net":true}"#).unwrap();
+    let mut h = test_host(snap("", None), dir.path().to_owned());
+    h.manifest.domains = vec!["example.org".into(), "*.example.com".into()];
+    let u = "https://EXAMPLE.org./";
+    assert!(h.reach(u).is_err());
+    h.reach("https://git.example.net/").unwrap();
+    let access = h.access.clone();
+    let edit = |d, decision| access.edit(dir.path(), "demo", d, decision).unwrap();
+    edit("example.org", Decision::Set(Rule::Ask));
+    let prompts = answering(&mut h, vec![Verdict::Session]);
+    h.reach(u).unwrap();
+    assert_eq!(prompts.join().unwrap(), ["domain|example.org"]);
+    edit("example.org", Decision::Set(Rule::Block));
+    assert!(h.reach(u).is_err());
+    edit("example.org", Decision::Reset);
+    h.reach(u).unwrap();
+    edit("*.example.com", Decision::Set(Rule::Block));
+    assert!(h.reach("https://a.example.com").is_err());
+    edit("a.example.com", Decision::Set(Rule::Allow));
+    h.reach("https://a.example.com").unwrap();
+    assert!(h.reach("https://b.example.com").is_err());
+    access.clear();
+    assert!(access.journal().is_empty());
+    assert!(h.reach("https://example.com").is_err());
+    assert!(
+        std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("git.example.net")
+    );
+    std::fs::write(path, "{").unwrap();
+    assert!(h.reach(u).is_err());
+}
+
+#[test]
+fn network_http_redirect_does_not_contact_another_address() {
+    use std::io::{BufRead, BufReader, Write};
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = test_host(snap("", None), dir.path().to_owned());
+    h.manifest.permissions.push("network".into());
+    h.manifest.domains.push("127.0.0.1".into());
+    let origin = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let target = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/", origin.local_addr().unwrap());
+    let dest = target.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = origin.accept().unwrap();
+        for line in BufReader::new(&stream).lines() {
+            if line.unwrap().is_empty() {
+                break;
+            }
+        }
+        write!(stream,"HTTP/1.1 302 Found\r\nLocation: http://localhost:{}/other\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",dest.port()).unwrap();
+    });
+    let reply = request(&mut h, "http", &json!({"url":url,"timeout":2})).unwrap();
+    server.join().unwrap();
+    assert_eq!(reply["status"], 302);
+    target.set_nonblocking(true).unwrap();
+    assert_eq!(
+        target.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    assert!(h.reach("https://user:pw@example.org").is_err());
+    assert!(h.reach("https://{secret:key}.example.org").is_err());
+}
+
+#[test]
+fn network_pending_decision_cannot_undo_a_new_block() {
+    use crate::plugins::{
+        access::{Access, Decision, Rule},
+        gate::Verdict,
+    };
+    let access = Access::default();
+    let dir = tempfile::tempdir().unwrap();
+    let denied = access.authorize(dir.path(), "demo", &[], "test.example", || {
+        access.edit(
+            dir.path(),
+            "demo",
+            "test.example",
+            Decision::Set(Rule::Block),
+        )?;
+        Ok(Verdict::Always)
+    });
+    assert!(denied.is_err());
+    assert_eq!(access.list(dir.path(), &[]).unwrap()[0].rule, Rule::Block);
+    for _ in 0..105 {
+        access
+            .edit(dir.path(), "demo", "test.example", Decision::Cancel)
+            .unwrap();
+    }
+    assert_eq!(access.journal().len(), 100);
+}
+
+#[test]
+#[ignore]
+fn live_network_git_manifest_respects_overrides() {
+    use crate::plugins::access::{Decision, Rule};
+    let dir = tempfile::tempdir().unwrap();
+    let path = PathBuf::from(std::env::var_os("TROR_GIT_FIXTURE").unwrap());
+    for name in ["plugin.json", "plugin.wasm"] {
+        std::fs::copy(path.join(name), dir.path().join(name)).unwrap();
+    }
+    let mut plugin = Loaded::load(dir.path()).unwrap();
+    let h = plugin.store.data_mut();
+    assert_eq!(h.manifest.id, "git");
+    let site = "api.github.com";
+    h.reach("https://api.github.com").unwrap();
+    h.access
+        .edit(dir.path(), "Git", site, Decision::Set(Rule::Block))
+        .unwrap();
+    assert!(h.reach("https://API.GITHUB.com/").is_err());
+    h.reach("https://gitlab.com").unwrap();
+    h.access
+        .edit(dir.path(), "Git", site, Decision::Reset)
+        .unwrap();
+    h.reach("https://api.github.com").unwrap();
 }

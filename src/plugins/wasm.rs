@@ -190,9 +190,8 @@ fn http(params: &Value, reveal: &dyn Fn(&str) -> String, reviewed: bool) -> Resu
         .and_then(Value::as_str)
         .unwrap_or("GET")
         .to_ascii_uppercase();
-    let mut builder = ureq::Agent::config_builder();
-    if reviewed { builder = builder.max_redirects(0); }
-    let agent: ureq::Agent = builder
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .max_redirects(0)
         .tls_config(
             ureq::tls::TlsConfig::builder()
                 .provider(ureq::tls::TlsProvider::NativeTls)
@@ -219,6 +218,9 @@ fn http(params: &Value, reveal: &dyn Fn(&str) -> String, reviewed: bool) -> Resu
                 .collect()
         })
         .unwrap_or_default();
+    if headers.iter().any(|(key, _)| key.eq_ignore_ascii_case("host")) {
+        return Err(tr!("неверный адрес").into());
+    }
     let body = params.get("body").and_then(Value::as_str).map(|s| if reviewed { s.to_owned() } else { reveal(s) });
     let request = ureq::http::Request::builder()
         .method(method.as_str())
@@ -243,6 +245,7 @@ fn http(params: &Value, reveal: &dyn Fn(&str) -> String, reviewed: bool) -> Resu
 }
 
 struct Host {
+    access: super::access::Access,
     turns: super::assistant::Turns,
     context: sources::Context,
     snap: Option<Snapshot>,
@@ -404,7 +407,7 @@ impl Host {
                 self.session.insert(kind.to_owned());
                 Ok(())
             }
-            super::gate::Verdict::Deny => Err(tr!("отклонено пользователем").into()),
+            super::gate::Verdict::Deny | super::gate::Verdict::Block | super::gate::Verdict::Always => Err(tr!("отклонено пользователем").into()),
         }
     }
 
@@ -413,47 +416,16 @@ impl Host {
             return Err(tr!("адрес должен начинаться с http:// или https://").into());
         }
         let domain = super::gate::domain_of(url).ok_or(tr!("неверный адрес"))?;
-        if self
-            .manifest
-            .domains
-            .iter()
-            .any(|p| super::gate::matches(p, &domain))
-        {
-            return Ok(());
-        }
-        let path = self.dir.join("grants.json");
-        let mut grants = storage_load(&path);
-        match grants.get(&domain).and_then(Value::as_bool) {
-            Some(true) => return Ok(()),
-            Some(false) => {
-                return Err(tf!(
-                    "доступ к {domain} запрещён в «Управлении плагинами»",
-                    "access to {domain} is denied in Plugin manager"
-                ));
-            }
-            None => {}
-        }
-        let gate = self
-            .gate
-            .clone()
-            .ok_or(tr!("подтверждение сейчас недоступно"))?;
-        let verdict = gate.ask(
-            &self.manifest.name,
-            super::gate::Question::Domain(domain.clone()),
-            self.wake.as_deref(),
-        );
-        let allowed = verdict != super::gate::Verdict::Deny;
-        grants.insert(domain.clone(), json!(allowed));
-        let text = serde_json::to_string_pretty(&grants).map_err(|e| e.to_string())?;
-        std::fs::write(&path, text).map_err(|e| e.to_string())?;
-        if allowed {
-            Ok(())
-        } else {
-            Err(tf!(
-                "доступ к {domain} отклонён",
-                "access to {domain} was denied"
-            ))
-        }
+        self.access.authorize(&self.dir, &self.manifest.name, &self.manifest.domains, &domain, || {
+            let gate = self.gate.as_ref().ok_or(tr!("подтверждение сейчас недоступно"))?;
+            let reply = gate.ask(
+                &self.manifest.name,
+                super::gate::Question::Domain(domain.clone()),
+                self.wake.as_deref(),
+            );
+            self.context.check()?;
+            Ok(reply)
+        })
     }
 
     fn login(&mut self, spec: Option<&Value>) -> Result<Option<super::gate::Login>, String> {
@@ -509,23 +481,6 @@ impl Host {
         }
         out.push_str(rest);
         out
-    }
-}
-
-pub fn grants(dir: &Path) -> Vec<(String, bool)> {
-    storage_load(&dir.join("grants.json"))
-        .into_iter()
-        .filter_map(|(domain, v)| v.as_bool().map(|allowed| (domain, allowed)))
-        .collect()
-}
-
-pub fn forget_grant(dir: &Path, domain: &str) {
-    let path = dir.join("grants.json");
-    let mut map = storage_load(&path);
-    if map.remove(domain).is_some()
-        && let Ok(text) = serde_json::to_string_pretty(&map)
-    {
-        let _ = std::fs::write(path, text);
     }
 }
 
@@ -1193,6 +1148,7 @@ impl Loaded {
         let engine = engine();
         let module = Module::new(&engine, bytes).map_err(|e| e.to_string())?;
         let host = Host {
+            access: Default::default(),
             turns: Default::default(),
             context: Default::default(),
             snap: None,
@@ -1249,7 +1205,9 @@ impl Loaded {
         jobs: std::sync::mpsc::Receiver<(Job, sources::Context)>,
         done: std::sync::mpsc::Sender<Done>,
         gate: super::gate::Gate,
+        access: super::access::Access,
     ) {
+        self.store.data_mut().access = access;
         self.store.data_mut().gate = Some(gate);
         self.store.data_mut().early = Some((plugin, done.clone()));
         for (job, context) in jobs {
@@ -1411,11 +1369,12 @@ impl Worker {
         loaded: Loaded,
         done: std::sync::mpsc::Sender<Done>,
         gate: super::gate::Gate,
+        access: super::access::Access,
     ) -> Self {
         let (tx, rx) = std::sync::mpsc::channel();
         let manifest = loaded.manifest.clone();
         let dir = loaded.dir.clone();
-        std::thread::spawn(move || loaded.serve(plugin, rx, done, gate));
+        std::thread::spawn(move || loaded.serve(plugin, rx, done, gate, access));
         Self {
             manifest,
             dir,

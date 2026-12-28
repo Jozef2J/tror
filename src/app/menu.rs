@@ -558,6 +558,9 @@ impl TrorApp {
                     if item(ui, tr!("Управление плагинами…"), "", true) {
                         actions.push(Action::PluginsManage);
                     }
+                    if item(ui, tr!("Доступ плагинов"), &key("plugin_access"), true) {
+                        actions.push(Action::Toggle(Pane::PluginAccess));
+                    }
                     if item(ui, tr!("Открыть папку плагинов"), "", true) {
                         actions.push(Action::PluginsFolder);
                     }
@@ -685,11 +688,6 @@ fn caption(ui: &mut Ui, pal: &Palette, actions: &mut Vec<Action>) {
         let size = egui::vec2(if ui.max_rect().width() < 480.0 { 28.0 } else { 38.0 }, 26.0);
         let (r, response) = ui.allocate_exact_size(size, Sense::click());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
-        #[cfg(windows)]
-        if n == 1 {
-            let k = ui.ctx().pixels_per_point();
-            owner::caption([r.left(), r.top(), r.right(), r.bottom()].map(|x| (x*k).round() as i32));
-        }
         let hot = response.hovered();
         if hot {
             ui.painter().rect_filled(r, 5., if n == 0 { crate::widgets::DANGER } else { pal.surface });
@@ -717,5 +715,69 @@ fn caption(ui: &mut Ui, pal: &Palette, actions: &mut Vec<Action>) {
                 _ => ui.ctx().send_viewport_cmd(ViewportCommand::Minimized(true)),
             }
         }
+    }
+}
+
+#[test]
+fn caption_hover_and_maximize_only_on_release_inside() {
+    use egui_kittest::{Harness, kittest::Queryable};
+    for (width, maximized) in [(380., false), (840., true)] {
+        let pal = crate::theme::palette(true, 0, &Default::default());
+        let mut h = Harness::builder().with_size(egui::vec2(width, 56.)).build_ui(|ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 2.;
+                caption(ui, &pal, &mut Vec::new());
+                drag_space(ui);
+            });
+        });
+        h.input_mut().viewports.get_mut(&egui::ViewportId::ROOT).unwrap().maximized = Some(maximized);
+        h.run_steps(3);
+        let label = if maximized { tr!("Восстановить размер окна") } else { tr!("Развернуть окно") };
+        let button = h.get_by_label(label).rect();
+        let other = h.get_by_label(tr!("Свернуть окно")).rect();
+        let hovered = |h: &Harness<'_>, point| h.output().shapes.iter().any(|s| {
+            matches!(&s.shape, egui::Shape::Rect(r) if r.fill == pal.surface && r.rect.contains(point))
+        });
+        let commands = |h: &Harness<'_>| h.output().viewport_output[&egui::ViewportId::ROOT]
+            .commands.iter().filter_map(|cmd| match cmd {
+                ViewportCommand::Maximized(value) => Some(*value),
+                _ => None,
+            }).collect::<Vec<_>>();
+        let hold = |h: &mut Harness<'_>, pos, pressed| {
+            h.event(egui::Event::PointerButton {
+                pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE,
+            });
+            h.step();
+        };
+        h.hover_at(other.center());
+        h.run_steps(2);
+        assert!(hovered(&h, other.center()));
+        assert!(!hovered(&h, button.center()));
+        h.hover_at(button.center());
+        h.run_steps(2);
+        assert!(hovered(&h, button.center()));
+        assert!(!hovered(&h, other.center()));
+        hold(&mut h, button.center(), true);
+        assert!(commands(&h).is_empty());
+        h.hover_at(other.center());
+        h.step();
+        hold(&mut h, other.center(), false);
+        assert!(commands(&h).is_empty());
+        h.hover_at(button.center());
+        h.run_steps(2);
+        hold(&mut h, button.center(), true);
+        assert!(commands(&h).is_empty());
+        hold(&mut h, button.center(), false);
+        assert_eq!(commands(&h), [!maximized]);
+        h.step();
+        assert!(commands(&h).is_empty());
+        let drag = egui::pos2(45., button.center().y);
+        h.hover_at(drag);
+        h.run_steps(2);
+        hold(&mut h, drag, true);
+        h.hover_at(drag + egui::vec2(30., 0.));
+        h.step();
+        assert!(h.output().viewport_output[&egui::ViewportId::ROOT].commands.iter()
+            .any(|cmd| matches!(cmd, ViewportCommand::StartDrag)));
     }
 }
