@@ -315,3 +315,181 @@ impl Document {
         self.move_to(head - shift + indent.chars().count(), false);
     }
 }
+
+fn columns(lead: &str) -> usize {
+    let tab = crate::theme::TAB.load(Ordering::Relaxed).max(1) as usize;
+    lead.bytes().fold(0, |col, c| {
+        if c == b'\t' {
+            (col / tab + 1) * tab
+        } else {
+            col + 1
+        }
+    })
+}
+
+impl Document {
+    fn tab_neighbor(&self, lines: impl Iterator<Item = usize>) -> Option<(usize, String)> {
+        for line in lines.take(100) {
+            if self.line_len(line) > 4000 {
+                break;
+            }
+            let text = self.rope.line(line).to_string();
+            if !text.trim().is_empty() {
+                return Some((line, text));
+            }
+        }
+        None
+    }
+
+    fn tab_target(&self, line: usize, body: &str) -> Option<String> {
+        let below = || {
+            self.tab_neighbor(line + 1..self.line_count())
+                .map(|(n, _)| self.lead_of(n))
+        };
+        let Some((above, text)) = self.tab_neighbor((0..line).rev()) else {
+            return below();
+        };
+        let mut base = self.lead_of(above);
+        let deeper = opens_block(text.trim());
+        let closing = ends_block(body) || middle_word(body);
+        if closing
+            && body.starts_with(['}', ']', ')'])
+            && let Some((aligned, true)) = self.closer_indent(line, body)
+        {
+            return Some(aligned);
+        }
+        if closing == deeper {
+            return Some(base);
+        }
+        if deeper
+            && let Some(next) = below()
+            && columns(&next) > columns(&base)
+        {
+            return Some(next);
+        }
+        let width = columns(&base);
+        for n in (above.saturating_sub(100)..above).rev() {
+            if self.line_len(n) > 4000 {
+                break;
+            }
+            let parent = self.lead_of(n);
+            if parent.len() == self.line_len(n) || columns(&parent) >= width {
+                continue;
+            }
+            if closing {
+                return Some(parent);
+            }
+            if let Some(step) = base.strip_prefix(&parent)
+                && columns(step) <= 8
+                && opens_block(self.rope.line(n).to_string().trim())
+            {
+                return Some(format!("{base}{step}"));
+            }
+            break;
+        }
+        if closing {
+            return Some(dedent(&base));
+        }
+        if !base.is_empty() && base.len() <= 4 && base.bytes().all(|c| c == b' ') {
+            return Some(base.repeat(2));
+        }
+        if base.ends_with('\t') {
+            base.push('\t');
+        } else {
+            base.push_str(&indent_unit());
+        }
+        Some(base)
+    }
+
+    pub fn tab(&mut self) {
+        if !SMART.load(Ordering::Relaxed) || self.has_selection() || self.multi() {
+            return self.indent();
+        }
+        let head = self.sel.1;
+        let line = self.rope.char_to_line(head);
+        let start = self.rope.line_to_char(line);
+        if self.line_len(line) > 4000 || head - start > 4000 {
+            return self.indent();
+        }
+        let lead = self.lead_of(line);
+        if head - start > lead.len() {
+            return self.indent();
+        }
+        let text = self.rope.line(line).to_string();
+        let body = text.trim();
+        if let Some(target) = self.tab_target(line, body)
+            && target != lead
+            && (columns(&target) >= columns(&lead)
+                || ends_block(body)
+                || middle_word(body)
+                || !lead.starts_with(&target))
+        {
+            self.replace(start..start + lead.len(), &target, EditKind::Other);
+        } else if head < start + lead.len() {
+            self.move_to(start + lead.len(), false);
+        } else {
+            self.indent();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tab(text: &str, expected: &str) {
+        let at = text.chars().position(|c| c == '|').unwrap();
+        let before = text.replace('|', "");
+        let mut doc = Document::from_text(&before);
+        doc.move_to(at, false);
+        doc.tab();
+        assert_eq!(doc.text(), expected.replace('|', ""));
+        assert_eq!(doc.sel.1, expected.chars().position(|c| c == '|').unwrap());
+        if doc.text() != before {
+            doc.undo();
+            assert_eq!(doc.text(), before);
+        }
+    }
+
+    #[test]
+    fn tab_preserves_local_prefix_and_nesting() {
+        tab("   <section>\n |x", "   <section>\n      |x");
+        tab("   a\n\t|b", "   a\n   |b");
+        tab("    a\n\t|x", "    a\n    |x");
+        tab(
+            "   <section>\n      <div>\n |x",
+            "   <section>\n      <div>\n         |x",
+        );
+        tab(
+            "{% if a %}\n   {% for i in a %}\n|",
+            "{% if a %}\n   {% for i in a %}\n      |",
+        );
+        tab("if x:\n|\n  body", "if x:\n  |\n  body");
+        tab("\t\t  abc\n \n |деф", "\t\t  abc\n \n\t\t  |деф");
+        tab("    a\n|    b", "    a\n    |b");
+        tab("  x\n  a|b", "  x\n  a\t|b");
+        tab("  x\n  |b", "  x\n  \t|b");
+    }
+
+    #[test]
+    fn tab_aligns_closers_and_keeps_selection_behavior() {
+        tab(
+            "  {% for i in a %}\n       x\n|{% endfor %}",
+            "  {% for i in a %}\n       x\n  |{% endfor %}",
+        );
+        tab(
+            "    if (a) {\n      x\n        |}",
+            "    if (a) {\n      x\n    |}",
+        );
+        tab("\t<div>\n|</div>", "\t<div>\n\t|</div>");
+        let mut doc = Document::from_text("     a\nb\nc");
+        doc.move_to(7, false);
+        doc.move_to(10, true);
+        doc.tab();
+        assert_eq!(doc.text(), "     a\n\tb\n\tc");
+        doc.undo();
+        doc.set_cursors(vec![(7, 7), (9, 9)], 1);
+        doc.tab();
+        assert_eq!(doc.text(), "     a\n\tb\n\tc");
+    }
+}

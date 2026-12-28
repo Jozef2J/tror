@@ -1200,7 +1200,7 @@ pub const EN: &[(&str, &str)] = &[
     ("( [ { \" ' ` вставляются парой; Backspace между пустой парой удаляет обе.", "( [ { \" ' ` are inserted in pairs; Backspace inside an empty pair removes both."),
     ("0 — линейки нет. Без переноса строк.", "0 — no ruler. Only without word wrap."),
     ("Claude Code, Cursor и другие агенты смогут читать открытые файлы и проект. Правки, серверы, базы, команды и изменения в Git — только после вашего подтверждения. Как подключить: Подключения → Подключение ИИ-агентов…", "Claude Code, Cursor and other agents can read open files and the project. Edits, servers, databases, commands and Git changes only after you confirm. How to connect: Connections → Connect AI agents…"),
-    ("Enter после { ( [ : или открывающего тега сдвигает строку глубже; } </div> endif; встают на отступ своего блока.", "Enter after { ( [ : or an opening tag indents the next line; } </div> endif; move to the indent of their block."),
+    ("Tab в начале строки выравнивает код по соседним строкам. Enter учитывает вложенность, закрывающие скобки и теги выравниваются по блоку.", "Tab in leading whitespace aligns code with nearby lines. Enter follows nesting. Closing brackets and tags align with their block."),
     ("Без отступа", "No indent"),
     ("Вертикальная линейка, столбец", "Vertical ruler, column"),
     ("Вертикальные линии на каждом уровне отступа.", "Vertical lines at every indent level."),

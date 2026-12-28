@@ -1099,9 +1099,10 @@ pub fn show(ui: &mut Ui, doc: &mut Document, search: &mut SearchState, view: Vie
             }
             if !blank {
                 let stroke = Stroke::new(1.0, pal.faint.gamma_multiply(0.35));
+                let step = if layout.c0 > 0 && wrap { layout.x0 / cols.max(1) as f64 } else { cw };
                 let mut level = 0;
                 while level < cols {
-                    let x = sx(level as f64 * cw) + 0.5;
+                    let x = sx(level as f64 * step) + 0.5;
                     painter.line_segment([egui::pos2(x, row_top(0)), egui::pos2(x, row_top(rows))], stroke);
                     level += unit;
                 }
@@ -1116,7 +1117,12 @@ pub fn show(ui: &mut Ui, doc: &mut Document, search: &mut SearchState, view: Vie
                 let (x, at) = layout.place(col, char_w);
                 let mid = row_top(at) + row_h * 0.5;
                 if ch == ' ' {
-                    painter.circle_filled(egui::pos2(sx(x) + char_w * 0.5, mid), 1.0, mark);
+                    let width = if col < layout.c0 && wrap {
+                        (layout.lead[col + 1] - x) as f32
+                    } else {
+                        char_w
+                    };
+                    painter.circle_filled(egui::pos2(sx(x) + width * 0.5, mid), 1.0, mark);
                 } else {
                     let (next, _) = layout.place(col + 1, char_w);
                     let (from, to) = (sx(x) + 2.0, (sx(next) - 2.0).max(sx(x) + 6.0));
