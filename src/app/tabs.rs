@@ -420,13 +420,21 @@ impl TrorApp {
             job.append(stamp, 0.0, egui::TextFormat::simple(font.clone(), pal.faint));
             job.append(body, 0.0, egui::TextFormat::simple(font.clone(), color));
         }
-        ScrollArea::both()
+        let tail = ui.make_persistent_id("tror_log_tail");
+        let galley = ui.painter().layout_job(job);
+        let mut scroll = ScrollArea::both()
             .id_salt("tror_log")
             .auto_shrink(false)
-            .stick_to_bottom(true)
-            .show(ui, |ui| {
-                ui.add(egui::Label::new(job).extend());
-            });
+            .stick_to_bottom(true);
+        let (pinned, bar) = ui.data(|d| d.get_temp::<(bool, f32)>(tail)).unwrap_or((true, 0.0));
+        if pinned {
+            scroll = scroll.vertical_scroll_offset((galley.size().y - rect.height() + bar).max(0.0));
+        }
+        let out = scroll.show(ui, |ui| {
+            ui.add(egui::Label::new(galley).extend());
+        });
+        let pinned = out.state.clamped_offset().y + out.inner_rect.height() >= out.content_size.y - 0.5;
+        ui.data_mut(|d| d.insert_temp(tail, (pinned, (rect.height() - out.inner_rect.height()).max(0.0))));
     }
 
     pub(super) fn compare_server(&mut self, now: f64) {
