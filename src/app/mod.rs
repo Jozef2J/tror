@@ -25,6 +25,7 @@ use crate::text::search::{Pending, SearchState};
 use crate::theme::{self, Palette};
 
 mod actions;
+use files::drafts;
 mod bars;
 mod connections;
 mod files;
@@ -70,6 +71,7 @@ fn encoding_label(encoding: &'static Encoding, bom: bool) -> String {
 }
 
 enum Action {
+    Draft(drafts::Task),
     Scm,
     MergeText(PathBuf,String,String),
     ScmPair(PathBuf,String,Option<String>),
@@ -342,6 +344,7 @@ pub struct TrorApp {
     drop_hint: Option<Option<(usize, String)>>,
     scale: f32,
     instance: Option<std::sync::mpsc::Receiver<PathBuf>>,
+    drafts: drafts::Drafts,
     recovery: crate::text::recover::Recovery,
     confirm: Option<Confirm>,
     conflicts: std::collections::VecDeque<Conflict>,
@@ -372,6 +375,12 @@ impl TrorApp {
             .and_then(|s| eframe::get_value::<DockState<Pane>>(s, DOCK_KEY))
             .unwrap_or_else(|| settings.default_dock());
         dock::translate(&mut dock);
+        let previews: Vec<_> = dock.iter_all_tabs().filter_map(|(_, p)| matches!(p, Pane::DraftSource(_)).then_some(*p)).collect();
+        for pane in previews {
+            dock::hide(&mut dock, pane);
+        }
+        settings.keep_detached(|p| !matches!(p, Pane::DraftSource(_)));
+        dock::hide(&mut dock, Pane::Drafts);
         dock::hide(&mut dock, Pane::Preview);
         dock::hide(&mut dock, Pane::ServerSearch);
         dock::hide(&mut dock, Pane::FindFiles);
@@ -489,6 +498,7 @@ impl TrorApp {
             scale: 0.0,
             instance: None,
             recovery: Default::default(),
+            drafts: Default::default(),
             confirm: None,
             conflicts: Default::default(),
             allow_close: false,
@@ -510,12 +520,12 @@ impl TrorApp {
             doc.pin_if_listed(&pinned);
         }
         crate::widgets::set_columns(app.settings.columns);
+        app.next_id = app.next_id.max(top);
         app.recover();
         crate::system::update::cleanup();
         if app.settings.updates {
             app.update.rx = Some(crate::system::update::check());
         }
-        app.next_id = app.next_id.max(top);
         if active < app.docs.len() {
             app.active = active;
         }
@@ -598,6 +608,7 @@ impl TrorApp {
             "settings" => Action::Show(Pane::Settings),
             "hosts" => Action::Toggle(Pane::Hosts),
             "console" => Action::Toggle(Pane::Console),
+            "drafts" => Action::Toggle(Pane::Drafts),
             "plugin_access" => Action::Toggle(Pane::PluginAccess),
             "log" => Action::Toggle(Pane::Log),
             "server_search" => Action::FindFiles,

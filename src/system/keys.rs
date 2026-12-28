@@ -106,7 +106,7 @@ pub fn keys_section(ui: &mut Ui, pal: &Palette, keys: KeysEdit, note: &mut Optio
         });
 }
 
-pub const COMMANDS: [(&str, &str, &str, bool); 54] = [
+pub const COMMANDS: [(&str, &str, &str, bool); 55] = [
     ("new", "Новый файл", "Ctrl+N", true),
     ("open", "Открыть файл", "Ctrl+O", true),
     ("open_folder", "Открыть папку", "Ctrl+Shift+O", true),
@@ -157,6 +157,7 @@ pub const COMMANDS: [(&str, &str, &str, bool); 54] = [
     ("project", "Папка проекта", "F7", false),
     ("hosts", "Удалённые хосты", "F8", false),
     ("console", "Консоль", "F9", false),
+    ("drafts", "Восстановление", "", false),
     ("plugin_access", "Доступ плагинов", "", false),
     ("log", "Журнал", "", false),
     ("server_search", "Поиск на сервере", "", false),

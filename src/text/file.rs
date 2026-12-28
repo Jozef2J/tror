@@ -26,11 +26,13 @@ pub struct ClosedTab {
     scroll: (f64, f64),
 }
 
+#[derive(Clone)]
 pub struct FileImage {
     id: u64,
     path: Option<PathBuf>,
     remote: Option<(String, String)>,
     hash: Option<u64>,
+    base: Option<u64>,
     text: ropey::Rope,
     mixed: Option<ropey::Rope>,
     longest: usize,
@@ -41,12 +43,46 @@ pub struct FileImage {
 }
 
 impl Document {
+    pub fn recovery_hash(&self) -> Option<u64> {
+        if self.is_remote() {
+            self.server_hash.or(self.recovery_base)
+        } else {
+            self.recovery_base
+        }
+    }
+
+    pub fn restore_snapshot(&mut self, text: &str, base: Option<u64>) -> bool {
+        let protect = self.has_path() && (base.is_none() || self.recovery_base != base);
+        self.recovery_base = base;
+        self.set_text(text);
+        protect
+    }
+
+    pub fn finish_local(&mut self, version: u64, hash: u64) {
+        self.recovery_base = Some(hash);
+        self.finish_upload(version, None);
+    }
+
+    pub fn local_copy(image: &FileImage, id: u64, title: String, syntax: String) -> Document {
+        let mut copy = image.clone();
+        copy.id = id;
+        copy.path = None;
+        copy.remote = None;
+        copy.hash = None;
+        copy.base = None;
+        let mut doc = Document::from_image(copy);
+        doc.present_as(title, syntax);
+        doc.mark_modified();
+        doc
+    }
+
     pub fn from_image(image: FileImage) -> Self {
-        let FileImage { id, path, remote, hash, text, mixed, longest, encoding, bom, eol, gzip } = image;
+        let FileImage { id, path, remote, hash, base, text, mixed, longest, encoding, bom, eol, gzip } = image;
         let mut doc = Self::empty(id, 0);
         doc.path = path;
         doc.remote = remote;
         doc.server_hash = hash;
+        doc.recovery_base = base;
         doc.rope = text;
         doc.max_line_chars = longest;
         doc.mixed = mixed;
@@ -61,7 +97,7 @@ impl Document {
 
     pub fn file_image(&self) -> FileImage {
         FileImage {
-            id: self.id, path: self.path.clone(), remote: self.remote.clone(), hash: self.server_hash,
+            id: self.id, path: self.path.clone(), remote: self.remote.clone(), hash: self.server_hash, base: self.recovery_base,
             text: self.rope.clone(), mixed: self.mixed.clone(), longest: self.max_line_chars,
             encoding: self.encoding, bom: self.bom, eol: self.eol, gzip: self.gzip,
         }

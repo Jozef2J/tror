@@ -339,7 +339,7 @@ impl Cmd {
     }
 
     fn retry_after_disconnect(&self) -> bool {
-        matches!(self.operation(), Self::List(_) | Self::Download(_) | Self::Stat(_) | Self::Walk(_) | Self::Sync { .. } | Self::Review { .. })
+        matches!(self.operation(), Self::List(_) | Self::Download(_) | Self::Draft(..) | Self::Stat(_) | Self::Walk(_) | Self::Sync { .. } | Self::Review { .. })
     }
 }
 
@@ -349,6 +349,7 @@ pub enum Cmd {
     TrustHost(bool),
     List(String),
     Download(String),
+    Draft(String, Sender<Result<Vec<u8>, String>>),
     Review { path: String, doc: (u64, u64) },
     Upload {
         path: String,
@@ -530,7 +531,7 @@ fn describe(cmd: &Cmd) -> String {
         Cmd::List(path) => format!("[SFTP] opendir/readdir {path}"),
         Cmd::Review { path, .. } => format!("[SFTP] read {path} before saving recovered edits"),
         Cmd::Editor(_, inner) => describe(inner),
-        Cmd::Download(path) => format!("[SFTP] open (read) {path}"),
+        Cmd::Download(path) | Cmd::Draft(path, _) => format!("[SFTP] open (read) {path}"),
         Cmd::Upload { path, data, .. } => {
             format!(
                 "[SFTP] open (write, create, trunc) {path}, {} bytes",
@@ -600,8 +601,12 @@ fn execute(
             },
             "recovered document, awaiting comparison".into(),
         ),
-        Cmd::Download(path) => {
-            let data = backend.download(path, progress)?;
+        Cmd::Download(path) | Cmd::Draft(path, _) => {
+            let data = if matches!(cmd, Cmd::Draft(..)) {
+                backend.download_limited(path, &|_, _| alive(), 32 * 1024 * 1024)?
+            } else {
+                backend.download(path, progress)?
+            };
             let summary = format!("{} bytes read", data.len());
             (
                 Event::Downloaded {
@@ -1114,6 +1119,14 @@ fn serve(
                     return;
                 }
             }
+        }
+        if let Cmd::Draft(_, reply) = &cmd {
+            let bytes = result.and_then(|(event, _)| match event {
+                Event::Downloaded { data, .. } => Ok(data),
+                _ => Err(tr!("Не удалось прочитать оригинал").into()),
+            });
+            let _ = reply.send(bytes);
+            continue;
         }
         match result {
             Ok((event, summary)) => {

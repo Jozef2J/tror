@@ -23,6 +23,11 @@ impl TrorApp {
                 actions.push(Action::Toggle(pane));
             }
         }
+        if self.drafts.available()
+            && widgets::icon_hint(ui, pal, Icon::Pencil, tr!("Восстановление")).clicked()
+        {
+            actions.push(Action::Toggle(Pane::Drafts));
+        }
     }
 
     pub(super) fn menu(&mut self, ui: &mut Ui, pal: &Palette, actions: &mut Vec<Action>) {
@@ -362,7 +367,7 @@ impl TrorApp {
                 if item(ui, tr!("Git · текущий проект"), "Ctrl+Shift+G", true) {
                     actions.push(Action::Scm);
                 }
-                for pane in [Pane::FileHistory, Pane::WorkLog, Pane::Publish] {
+                for pane in [Pane::FileHistory, Pane::WorkLog, Pane::Publish, Pane::Drafts] {
                     if item(ui, &pane.title(), "", true) {
                         actions.push(Action::Toggle(pane));
                     }

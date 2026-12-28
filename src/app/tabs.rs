@@ -124,7 +124,7 @@ impl TrorApp {
         }
     }
 
-    fn file_trail(ui: &mut Ui, doc: &Document, pal: &Palette) {
+    fn file_trail(ui: &mut Ui, doc: &Document, pal: &Palette, restored: bool) {
         use crate::widgets::{self, Icon};
         let (host, full) = if let Some((profile, path)) = &doc.remote {
             (Some(profile.as_str()), path.clone())
@@ -143,7 +143,8 @@ impl TrorApp {
         row.set_clip_rect(row.clip_rect().intersect(rect));
         let ui = &mut row;
         ui.spacing_mut().item_spacing.x = 5.0;
-        let budget = (ui.available_width() - 34.0).max(0.0);
+        let badge = if restored && ui.available_width() > 270.0 { 80.0 } else { 0.0 };
+        let budget = (ui.available_width() - 34.0 - badge).max(0.0);
         let measure = |s: &str| ui.painter().layout_no_wrap(s.to_owned(), font.clone(), pal.text).size().x;
         let file_width = measure(file);
         let host_width = host.map_or(0.0, |h| measure(h).min(budget * 0.35));
@@ -182,10 +183,13 @@ impl TrorApp {
             ui.label(RichText::new(*dir).font(font.clone()).color(pal.subtext)).on_hover_text(&tip);
             ui.label(RichText::new("›").color(pal.faint));
         }
-        let room = (ui.available_width() - 34.0).max(1.0);
+        let room = (ui.available_width() - 34.0 - badge).max(1.0);
         ui.allocate_ui_with_layout(egui::vec2(room, 24.0), Layout::left_to_right(Align::Center), |ui| {
             ui.add(egui::Label::new(RichText::new(*file).font(font).color(pal.text)).truncate()).on_hover_text(tip);
         });
+        if badge > 0.0 {
+            ui.label(RichText::new(tr!("Черновик")).small().color(pal.accent));
+        }
         if widgets::icon_hint(ui, pal, Icon::Copy, tr!("Скопировать путь")).clicked() {
             ui.ctx().copy_text(full);
         }
@@ -203,7 +207,7 @@ impl TrorApp {
             return;
         };
         if ui.available_height() > 95.0 {
-            Self::file_trail(ui, &self.docs[index], pal);
+            Self::file_trail(ui, &self.docs[index], pal, self.drafts.restored(&self.docs[index]));
         }
         if let Some(stream) = self.follows.get_mut(&id) {
             let panel = self.remotes.iter_mut().find(|p| stream.on_host(p.journal_host()));
@@ -630,6 +634,9 @@ impl TabViewer for TrorApp {
 
     fn title(&mut self, tab: &mut Pane) -> egui::WidgetText {
         dock::set_mark(dock::Mark::default());
+        if let Pane::DraftSource(id) = *tab {
+            return self.drafts.source_title(id).into();
+        }
         let Pane::Doc(id) = *tab else {
             return tab.title().into();
         };
@@ -755,6 +762,10 @@ impl TabViewer for TrorApp {
                     });
                 });
             }
+            Pane::Drafts => {
+                side.show(ui, |ui| app.drafts.ui(ui, &pal, &app.docs, &app.remotes, actions));
+            }
+            Pane::DraftSource(id) => app.drafts.original(ui, &pal, id),
             Pane::PluginAccess => {
                 side.show(ui, |ui| app.plugin_access.ui(ui, &pal, app.plugins.network()));
             }
