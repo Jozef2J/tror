@@ -257,7 +257,7 @@ pub(super) fn process_events(ui: &Ui, doc: &mut Document, m: &Metrics, events: V
                     }
                     Key::Enter => doc.newline(),
                     Key::Tab if shift => doc.outdent(),
-                    Key::Tab => doc.indent(),
+                    Key::Tab => doc.tab(),
                     Key::Backspace => {
                         if cmd || !doc.backspace_pair() {
                             doc.backspace(cmd);
@@ -388,7 +388,7 @@ pub(super) fn context_items(ui: &mut Ui, doc: &mut Document, id: Id) {
         doc.delete_lines();
     }
     if item(ui, tr!("Увеличить отступ"), "Tab".into(), true) {
-        doc.indent();
+        doc.tab();
     }
     if item(ui, tr!("Уменьшить отступ"), "Shift+Tab".into(), true) {
         doc.outdent();

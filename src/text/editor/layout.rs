@@ -88,12 +88,20 @@ pub(super) fn layout_line(ui: &Ui, doc: &Document, line: usize, m: &Metrics) -> 
             };
             lead.push(lead_cols as f64 * m.char_w as f64);
         }
-        if lead.len() > len || lead_cols as f32 * m.char_w > m.view_w * 0.6 {
+        if lead.len() > len {
             lead.truncate(1);
             lead_cols = 0;
         }
     }
-    let hang = lead_cols as f32 * m.char_w;
+    let mut hang = lead_cols as f32 * m.char_w;
+    let limit = m.view_w - (16.0 * m.char_w).min(m.view_w * 0.5);
+    if hang > limit && hang > 0.0 {
+        let scale = limit as f64 / hang as f64;
+        for x in &mut lead {
+            *x *= scale;
+        }
+        hang = limit;
+    }
     let wrap_width = if m.wrap { m.view_w - hang } else { f32::INFINITY };
     let (c0, c1) = if len > LONG_LINE {
         let first = (doc.scroll_x / m.char_w as f64) as usize;
@@ -282,4 +290,43 @@ pub(super) fn move_vertical(ui: &Ui, doc: &mut Document, m: &Metrics, delta: isi
         doc.line_to_char(target) + layout_line(ui, doc, target, m).col_at(goal)
     };
     doc.move_to_goal(pos, extend, goal);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deep_wrap_tracks_the_same_indent_and_cursor_across_widths() {
+        let doc = Document::from_text(&format!("{}{}", "\t".repeat(16),
+            r#"<input type="hidden" name="картинка" value="{{ s_image.image }}" class="img-swatch" />"#));
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            let font = FontId::monospace(14.0);
+            let char_w = ui.fonts_mut(|f| f.glyph_width(&font, ' '));
+            for cols in [108, 107, 106, 105, 92, 80, 68, 32, 20] {
+                let mut m = Metrics {
+                    font: font.clone(), char_w, row_h: 20.0, view_w: cols as f32 * char_w,
+                    rows: 30, wrap: true, hang: true,
+                };
+                let layout = layout_line(ui, &doc, 0, &m);
+                assert!(layout.rows() > 1);
+                assert!(layout.x0 > 0.0, "{cols}");
+                if cols >= 80 {
+                    assert!((layout.x0 - 64.0 * char_w as f64).abs() < 0.01);
+                }
+                for row in 1..layout.rows() {
+                    let start = layout.row_range(row).0;
+                    assert_eq!(layout.place(start, char_w), (layout.x0, row));
+                }
+                for col in 0..=layout.len {
+                    let (x, row) = layout.place(col, char_w);
+                    assert_eq!(layout.col_at_row(x, row, char_w), col, "{col} at {cols}");
+                }
+                m.hang = false;
+                assert_eq!(layout_line(ui, &doc, 0, &m).x0, 0.0);
+            }
+        });
+        output.textures_delta.clear();
+    }
 }
