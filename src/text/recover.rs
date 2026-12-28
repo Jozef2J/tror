@@ -18,6 +18,14 @@ pub struct Entry {
     pub untitled: u32,
     #[serde(default)]
     pub name: Option<String>,
+    #[serde(default)]
+    pub base: Option<u64>,
+}
+
+impl Entry {
+    pub fn matches(&self, doc: &Document) -> bool {
+        self.path == doc.path && self.remote == doc.remote
+    }
 }
 
 #[derive(Default)]
@@ -36,6 +44,10 @@ pub fn dir() -> Option<PathBuf> {
 }
 
 impl Recovery {
+    pub fn resume(&mut self, found: &[(Entry, String)]) {
+        self.listed = found.iter().map(|(entry, _)| entry.clone()).collect();
+    }
+
     pub fn stop(&mut self) {
         self.last = f64::INFINITY;
     }
@@ -64,9 +76,10 @@ impl Recovery {
             let file = dir.join(format!("{}.txt", doc.id));
             let part = dir.join(format!("{}.part", doc.id));
             let out = std::fs::File::create(&part).map_err(|e| e.to_string())?;
-            doc.rope()
-                .write_to(std::io::BufWriter::new(out))
-                .map_err(|e| e.to_string())?;
+            let mut out = std::io::BufWriter::new(out);
+            doc.rope().write_to(&mut out).map_err(|e| e.to_string())?;
+            std::io::Write::flush(&mut out).map_err(|e| e.to_string())?;
+            drop(out);
             std::fs::rename(&part, &file).map_err(|e| e.to_string())?;
             self.written.insert(doc.id, doc.version);
         }
@@ -78,19 +91,20 @@ impl Recovery {
                 remote: d.remote.clone(),
                 untitled: d.untitled,
                 name: d.name.clone(),
+                base: d.recovery_hash(),
             })
             .collect();
-        for old in &self.listed {
-            if !entries.iter().any(|e| e.id == old.id) {
-                let _ = std::fs::remove_file(dir.join(format!("{}.txt", old.id)));
-                self.written.remove(&old.id);
-            }
-        }
         if entries != self.listed {
             let json = serde_json::to_vec(&entries).map_err(|e| e.to_string())?;
             let part = dir.join("index.part");
             std::fs::write(&part, json).map_err(|e| e.to_string())?;
             std::fs::rename(&part, dir.join(INDEX)).map_err(|e| e.to_string())?;
+            for old in &self.listed {
+                if !entries.iter().any(|e| e.id == old.id) {
+                    let _ = std::fs::remove_file(dir.join(format!("{}.txt", old.id)));
+                    self.written.remove(&old.id);
+                }
+            }
             self.listed = entries;
         }
         Ok(())

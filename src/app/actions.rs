@@ -22,7 +22,14 @@ impl TrorApp {
     pub(super) fn run(&mut self, action: Action, ctx: &egui::Context) {
         let now = ctx.input(|i| i.time);
         self.complete.close();
+        if matches!(&action, Action::Save | Action::SaveAs)
+            && matches!(self.dock.find_active_focused(), Some((_, Pane::DraftSource(_))))
+        {
+            self.notify(tr!("Только чтение"), now);
+            return;
+        }
         match action {
+            Action::Draft(task) => self.draft_task(task),
                     Action::MergeText(path,before,after)=>{
                         self.open_path(&path,now);
                         if let Some(d)=self.docs.iter_mut().find(|d|d.path.as_ref()==Some(&path)) && !d.dirty() && d.text()==before {

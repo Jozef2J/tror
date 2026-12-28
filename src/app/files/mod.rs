@@ -1,5 +1,6 @@
 use super::*;
 pub(super) mod background;
+pub(super) mod drafts;
 pub(super) mod history;
 pub(super) mod logs;
 pub(super) mod navigation;
@@ -13,6 +14,7 @@ impl TrorApp {
         if found.is_empty() {
             return;
         }
+        self.recovery.resume(&found);
         let count = found.len();
         for (entry, text) in found {
             let open = entry
@@ -54,14 +56,19 @@ impl TrorApp {
                     }
                 }
             };
-            self.docs[index].set_text(&text);
+            let doc = &mut self.docs[index];
+            let protect = doc.restore_snapshot(&text, entry.base);
+            self.drafts.add(doc, entry, &dir, protect);
             if fresh {
                 self.docs[index].forget_history();
             }
             self.active = index;
         }
-        crate::text::recover::clear(&dir);
-        let _ = self.recovery.snapshot(&dir, &self.docs);
+        self.settings.show_attached(&mut self.dock, Pane::Drafts);
+        if let Err(e) = self.recovery.snapshot(&dir, &self.docs) {
+            self.toast = Some((tf!("Не удалось обновить черновики: {e}", "Could not update drafts: {e}"), 0.0));
+            return;
+        }
         self.toast = Some((
             tf!(
                 "Восстановлены несохранённые изменения, вкладок: {count}",
@@ -246,6 +253,9 @@ impl TrorApp {
         let Some(doc) = self.docs.get_mut(index) else {
             return false;
         };
+        if self.drafts.needs_save_as(doc) {
+            return self.save_as(index, now);
+        }
         if self.file_jobs.writing(doc.id) || self.remotes.iter().any(|r| r.editor_transfer(doc.id, true).is_some()) {
             self.notify(tr!("Сохранение уже выполняется"), now);
             return false;

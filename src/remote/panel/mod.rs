@@ -446,6 +446,13 @@ impl RemotePanel {
             .flatten()
     }
 
+    pub fn draft_source(&self, path: String) -> Result<std::sync::mpsc::Receiver<Result<Vec<u8>, String>>, String> {
+        let conn = self.conn.as_ref().filter(|_| self.connected).ok_or(tr!("Нет связи"))?;
+        let (tx, rx) = std::sync::mpsc::channel();
+        conn.tx.send(Cmd::Draft(path, tx)).map_err(|_| tr!("Нет связи"))?;
+        Ok(rx)
+    }
+
     pub fn compare_remote(&mut self, path: String) {
         let name = remote::file_name(&path).to_owned();
         self.compare.insert(path.clone());

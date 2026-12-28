@@ -26,6 +26,11 @@ struct Opening {
     started: std::time::Instant,
 }
 
+enum Written {
+    Local(u64),
+    Upload(Vec<u8>),
+}
+
 struct Writing {
     id: u64,
     version: u64,
@@ -33,7 +38,7 @@ struct Writing {
     remote: Option<(String, String)>,
     expect: Option<u64>,
     close: bool,
-    result: Receiver<Result<Vec<u8>, String>>,
+    result: Receiver<Result<Written, String>>,
 }
 
 impl Jobs {
@@ -68,9 +73,9 @@ impl Jobs {
             let output = Document::from_image(copy).encoded().and_then(|bytes| {
                 if let Some(path) = target {
                     crate::text::document::write_safely(&path, &bytes).map_err(|e| e.to_string())?;
-                    Ok(Vec::new())
+                    Ok(Written::Local(crate::text::document::content_hash(&bytes)))
                 } else {
-                    Ok(bytes)
+                    Ok(Written::Upload(bytes))
                 }
             });
             let _ = tx.send(output);
@@ -129,7 +134,7 @@ impl Jobs {
         self.newer.get(&doc.id).filter(|_| doc.dirty()).cloned()
     }
 
-    fn next_write(&mut self) -> Option<(Writing, Result<Vec<u8>, String>)> {
+    fn next_write(&mut self) -> Option<(Writing, Result<Written, String>)> {
         for (i, job) in self.writes.iter().enumerate() {
             let result = match job.result.try_recv() {
                 Ok(result) => result,
@@ -232,7 +237,13 @@ impl TrorApp {
                     self.notify(tf!("Не сохранено: {e}", "Not saved: {e}"), now);
                     continue;
                 }
-                Ok(bytes) => bytes,
+                Ok(Written::Local(hash)) => {
+                    doc.finish_local(job.version, hash);
+                    self.file_jobs.saved(doc, false);
+                    self.saved_local(i, now);
+                    continue;
+                }
+                Ok(Written::Upload(bytes)) => bytes,
             };
             if let Some((host, path)) = job.remote {
                 let panel = self.remotes.iter().position(|r| r.serves(&host)).unwrap_or(0);
@@ -246,10 +257,6 @@ impl TrorApp {
                     }
                     Err(e) => self.notify(tf!("Не сохранено: {e}", "Not saved: {e}"), now),
                 }
-            } else {
-                doc.finish_upload(job.version, None);
-                self.file_jobs.saved(doc, false);
-                self.saved_local(i, now);
             }
         }
     }

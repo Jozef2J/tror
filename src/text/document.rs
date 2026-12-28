@@ -216,6 +216,7 @@ pub struct Document {
     pub missing: bool,
     pub missing_ack: bool,
     pub server_hash: Option<u64>,
+    pub(super) recovery_base: Option<u64>,
     pub untitled: u32,
     pub name: Option<String>,
     pub pinned: bool,
@@ -281,6 +282,7 @@ impl Document {
             missing: false,
             missing_ack: false,
             server_hash: None,
+            recovery_base: None,
             pinned: false,
             untitled,
             name: None,
@@ -333,11 +335,13 @@ impl Document {
     }
 
     pub fn open_bytes(id: u64, path: &Path, bytes: Vec<u8>) -> Result<Self, String> {
+        let base = content_hash(&bytes);
         let (bytes, gzip) = inflate(bytes)?;
         let decoded = decode(bytes, None)?;
         let mut doc = Self::empty(id, 0);
         doc.gzip = gzip;
         doc.path = Some(path.to_path_buf());
+        doc.recovery_base = Some(base);
         doc.apply_decoded(decoded);
         Ok(doc)
     }
@@ -547,7 +551,9 @@ impl Document {
 
     pub fn save(&mut self) -> Result<(), String> {
         let path = self.path.clone().ok_or(tr!("не задан путь"))?;
-        write_safely(&path, &self.encoded()?).map_err(|e| e.to_string())?;
+        let bytes = self.encoded()?;
+        write_safely(&path, &bytes).map_err(|e| e.to_string())?;
+        self.recovery_base = Some(content_hash(&bytes));
         self.remote = None;
         self.mark_saved(self.version);
         Ok(())

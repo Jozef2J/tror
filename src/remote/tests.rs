@@ -280,6 +280,10 @@ fn exercise(protocol: Protocol, port: u16) {
     };
     assert_eq!(data, body);
 
+    let (reply, result) = channel();
+    conn.tx.send(Cmd::Draft(file.clone(), reply)).unwrap();
+    assert_eq!(result.recv_timeout(Duration::from_secs(20)).unwrap().unwrap(), body);
+
     let cancelled = Arc::new(EditorTransfer::new(file.clone(), None));
     cancelled.cancel_open();
     conn.tx.send(Cmd::Editor(cancelled, Box::new(Cmd::Download(file.clone())))).unwrap();

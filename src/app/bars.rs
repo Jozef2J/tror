@@ -323,6 +323,11 @@ impl TrorApp {
                         });
                         ui.add_space(2.0);
                     }
+                    if self.drafts.available() && ui.available_width() > 200.0
+                        && ui.add(Button::new(RichText::new(tr!("Черновики")).small().color(pal.accent)).frame_when_inactive(false)).clicked()
+                    {
+                        self.queued.push(Action::Toggle(Pane::Drafts));
+                    }
                     ui.add(egui::Label::new(small(left)).truncate());
                 });
             });
