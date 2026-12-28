@@ -564,12 +564,23 @@ impl<Tab> DockArea<'_, Tab> {
     ) {
         // First compute all rect sizes in the node graph, parents before their children.
         let max_rect = self.allocate_area_for_root_node(ui, surf_index);
+        let drag = ui.ctx().dragged_id().or_else(|| ui.ctx().drag_stopped_id());
         for node_index in self.dock_state[surf_index].breadth_first_index_iter() {
             let path = NodePath {
                 surface: surf_index,
                 node: node_index,
             };
             if self.dock_state[path].is_parent() {
+                if let Some(id) = drag
+                    && ui.is_enabled()
+                    && let Some(part) = separators(&self.dock_state[path])
+                        .into_iter()
+                        .find(|part| self.id.with(("separator", path, part)) == id)
+                    && let Some(pointer) = ui.ctx().read_response(id).and_then(|r| r.interact_pointer_pos())
+                {
+                    let offset = ui.data(|d| d.get_temp::<Vec2>(id)).unwrap_or_default();
+                    self.drag_separator(path, part, pointer - offset);
+                }
                 self.compute_rect_sizes(ui, path, max_rect);
             }
         }
@@ -695,6 +706,63 @@ impl<Tab> DockArea<'_, Tab> {
         }
     }
 
+    fn separator_parts(node: &mut Node<Tab>, part: SeparatorOf) -> (bool, Rect, &mut [f32], usize) {
+        match (node, part) {
+            (Node::Linear(linear), SeparatorOf::Linear(index)) => (
+                linear.dir == LinearDir::Horizontal,
+                linear.rect,
+                &mut linear.shares,
+                index,
+            ),
+            (Node::Grid(grid), SeparatorOf::Column(index)) => {
+                (true, grid.rect, &mut grid.col_shares, index)
+            }
+            (Node::Grid(grid), SeparatorOf::Row(index)) => {
+                (false, grid.rect, &mut grid.row_shares, index)
+            }
+            _ => unreachable!("a separator of this container"),
+        }
+    }
+
+    fn drag_separator(&mut self, path: NodePath, part: SeparatorOf, pointer: Pos2) {
+        let tree = &self.dock_state[path.surface];
+        let least = match (&tree[path.node], part) {
+            (Node::Linear(linear), SeparatorOf::Linear(index)) => {
+                let pair = [linear.children()[index], linear.children()[index + 1]];
+                if linear.dir == LinearDir::Vertical && pair.iter().any(|&c| tree[c].is_collapsed()) {
+                    return;
+                }
+                Some(pair.map(|child| self.node_rigid_size(path.surface, child, true)))
+            }
+            _ => None,
+        };
+        let (horizontal, rect, shares, index) = Self::separator_parts(&mut self.dock_state[path.surface][path.node], part);
+        let dim = |v: Vec2| if horizontal { v.x } else { v.y };
+        let range = dim(rect.size());
+        if range > 0.0 {
+            let target = dim(pointer - rect.min) / range;
+            Self::move_split(shares, index, range, target, least.map(|pair| pair.map(dim)), self.style.as_ref().unwrap());
+        }
+    }
+
+    fn move_split(shares: &mut [f32], index: usize, range: f32, mut target: f32, least: Option<[f32; 2]>, style: &Style) {
+        let mut min_part = (style.separator.extra / range).min(1.0);
+        if let Some([first, second]) = least {
+            let from = if index == 0 { 0.0 } else { shares::boundary(shares, index - 1) };
+            let gap = style.separator.width + 1.0;
+            let low = from + (first + gap) / range;
+            let high = shares::boundary(shares, index + 1) - (second + gap) / range;
+            if low <= high {
+                target = target.clamp(low, high);
+                min_part = 0.0;
+            }
+        }
+        let boundary = shares::boundary(shares, index);
+        if target != boundary {
+            shares::move_boundary(shares, index, target - boundary, min_part);
+        }
+    }
+
     /// Shows a separator of the container at `path`.
     fn show_separator(
         &mut self,
@@ -728,21 +796,7 @@ impl<Tab> DockArea<'_, Tab> {
 
         // The separator stands after the share `index`, moving it and the next one.
         let (horizontal, rect, shares, index) =
-            match (&mut self.dock_state[path.surface][path.node], separator_of) {
-                (Node::Linear(linear), SeparatorOf::Linear(index)) => (
-                    linear.dir == LinearDir::Horizontal,
-                    linear.rect,
-                    &mut linear.shares,
-                    index,
-                ),
-                (Node::Grid(grid), SeparatorOf::Column(index)) => {
-                    (true, grid.rect, &mut grid.col_shares, index)
-                }
-                (Node::Grid(grid), SeparatorOf::Row(index)) => {
-                    (false, grid.rect, &mut grid.row_shares, index)
-                }
-                _ => unreachable!("a separator of this container"),
-            };
+            Self::separator_parts(&mut self.dock_state[path.surface][path.node], separator_of);
         let dim = |v: Vec2| if horizontal { v.x } else { v.y };
         let along = |r: Rect| {
             if horizontal {
@@ -785,9 +839,17 @@ impl<Tab> DockArea<'_, Tab> {
         } else {
             CursorIcon::ResizeVertical
         };
+        let id = self.id.with(("separator", path, separator_of));
+        ui.advance_cursor_after_rect(interact_rect);
         let response = ui
-            .allocate_rect(interact_rect, Sense::click_and_drag())
+            .interact(interact_rect, id, Sense::click_and_drag())
             .on_hover_and_drag_cursor(cursor);
+        if response.is_pointer_button_down_on()
+            && ui.input(|i| i.pointer.any_pressed())
+            && let Some(pointer) = response.interact_pointer_pos()
+        {
+            ui.data_mut(|d| d.insert_temp(id, pointer - separator.center()));
+        }
 
         // A focused separator moves with the arrow keys along its axis, by a larger step
         // with Shift, and Enter resets it. The arrows across its axis still move the focus.
@@ -848,8 +910,6 @@ impl<Tab> DockArea<'_, Tab> {
             },
         );
 
-        // Update the shares after drawing the separator, otherwise it may overlap on other
-        // separators / bodies when shrunk fast.
         // Assistive technology moves the separator by the arrow keys' step.
         let accesskit_step = if range > 0.0 {
             (SEPARATOR_KEY_STEP / range).min(1.0)
@@ -875,40 +935,12 @@ impl<Tab> DockArea<'_, Tab> {
             0.0
         };
         if range > 0.0
-            && (response.dragged()
-                || arrow_key_offset.is_some()
-                || accesskit_steps != 0.0
-                || accesskit_value.is_some())
+            && (arrow_key_offset.is_some() || accesskit_steps != 0.0 || accesskit_value.is_some())
         {
-            let delta = arrow_key_offset.unwrap_or(dim(response.drag_delta()));
-            let boundary = shares::boundary(shares, index);
-            let mut target = accesskit_value.unwrap_or(boundary)
-                + delta / range
+            let target = accesskit_value.unwrap_or_else(|| shares::boundary(shares, index))
+                + arrow_key_offset.unwrap_or_default() / range
                 + accesskit_steps * accesskit_step;
-            if arrow_key_offset.is_none()
-                && response.dragged()
-                && let Some(pointer) = response.interact_pointer_pos()
-            {
-                target = (dim(pointer.to_vec2()) - start) / range;
-            }
-            let mut min_part = min_part;
-            if let Some([first, second]) = least {
-                let from = if index == 0 {
-                    0.0
-                } else {
-                    shares::boundary(shares, index - 1)
-                };
-                let gap = style.separator.width + 1.0;
-                let low = from + (dim(first) + gap) / range;
-                let high = shares::boundary(shares, index + 1) - (dim(second) + gap) / range;
-                if low <= high {
-                    target = target.clamp(low, high);
-                    min_part = 0.0;
-                }
-            }
-            if target != boundary {
-                shares::move_boundary(shares, index, target - boundary, min_part);
-            }
+            Self::move_split(shares, index, range, target, least.map(|pair| pair.map(dim)), style);
         }
 
         if response.double_clicked() || reset {
@@ -961,7 +993,7 @@ impl<Tab> DockArea<'_, Tab> {
 
 /// A separator of a container: the one after the child `index` of a linear node, or the line
 /// after the column or the row `index` of a grid.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Hash)]
 enum SeparatorOf {
     Linear(usize),
     Column(usize),

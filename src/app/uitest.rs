@@ -1711,3 +1711,82 @@ fn ui_network_access_dock_and_domain_prompt() {
         assert_eq!(waiting.join().unwrap(), expected);
     }
 }
+
+#[test]
+#[ignore]
+fn ui_log_drag_tracks_pointer_and_tail_in_each_frame() {
+    sandbox("logdrag");
+    let mut h = app();
+    dock::show(&mut h.state_mut().dock, Pane::Log, dock::Preset::Canvas);
+    h.state_mut().log = (0..400)
+        .map(|i| (format!("10:00:00  line {i:03}"), crate::system::trace::Kind::Info))
+        .collect();
+    h.run_steps(4);
+    let bounds = |h: &Editor<'_>| {
+        let dock = &h.state().dock;
+        dock.main_surface()[dock.find_tab(&Pane::Log).unwrap().node].rect().unwrap()
+    };
+    let tail = |h: &Editor<'_>| h.get_by_label_contains("line 399").rect().bottom();
+    let bottom = tail(&h);
+    let rect = bounds(&h);
+    let press = egui::pos2(rect.center().x, rect.top() - 2.0);
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE,
+    };
+    h.hover_at(press);
+    h.step();
+    h.event(button(press, true));
+    h.step();
+    for delta in [-100., -215., -15., -172., -54.] {
+        h.hover_at(press + egui::vec2(0., delta));
+        h.step();
+        assert!((bounds(&h).top() - rect.top() - delta).abs() <= 1., "{delta} {:?}", bounds(&h));
+        assert!((tail(&h) - bottom).abs() <= 1., "{delta} {} vs {bottom}", tail(&h));
+    }
+    let end = press - egui::vec2(0., 130.);
+    h.event(button(end, false));
+    for _ in 0..3 {
+        h.step();
+        assert!((bounds(&h).top() - rect.top() + 130.).abs() <= 1.);
+        assert!((tail(&h) - bottom).abs() <= 1.);
+    }
+
+    let view = bounds(&h);
+    h.hover_at(view.center());
+    h.step();
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: egui::vec2(0., 8.),
+        modifiers: egui::Modifiers::NONE,
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+    });
+    h.run_steps(25);
+    let scrolled = tail(&h);
+    assert!(scrolled > bottom + 30.);
+    let press = view.center_top() - egui::vec2(0., 4.);
+    h.hover_at(press);
+    h.step();
+    h.event(button(press, true));
+    h.step();
+    let pos = press + egui::vec2(0., 80.);
+    h.hover_at(pos);
+    h.step();
+    assert!((tail(&h) - scrolled - 80.).abs() <= 1.);
+    h.event(button(pos, false));
+    h.run_steps(2);
+    let rect = bounds(&h);
+    let grip = rect.left_center() - egui::vec2(4., 0.);
+    h.hover_at(grip);
+    h.step();
+    h.event(button(grip, true));
+    h.step();
+    for dx in [-65., 55., -186., -70.] {
+        h.hover_at(grip + egui::vec2(dx, 0.));
+        h.step();
+        assert!((bounds(&h).left() - rect.left() - dx).abs() <= 1.);
+    }
+    h.event(button(grip - egui::vec2(70., 0.), false));
+    h.run_steps(2);
+    assert!((bounds(&h).left() - rect.left() + 70.).abs() <= 1.);
+}
