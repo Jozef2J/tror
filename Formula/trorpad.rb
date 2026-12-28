@@ -1,9 +1,9 @@
 class Trorpad < Formula
   desc "Fast, compact code editor with SFTP/FTP, SSH console and database tools"
   homepage "https://github.com/Jozef2J/tror"
-  url "https://github.com/Jozef2J/tror/releases/download/v0.72.1/trorpad-linux-x86_64"
-  version "0.72.1"
-  sha256 "1c575f8fb66e945d05b7e2e7b39183f9ea2362e199a5472a0274910d3516d8c5"
+  url "https://github.com/Jozef2J/tror/releases/download/v0.73.0/trorpad-linux-x86_64"
+  version "0.73.0"
+  sha256 "fb8ee19fd7c6cc2b61674522c281bc25820c27dcad96c9143aa6dae4cc3ca739"
   license any_of: ["MIT", "Apache-2.0"]
 
   depends_on arch: :x86_64
