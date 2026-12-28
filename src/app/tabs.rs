@@ -747,6 +747,9 @@ impl TabViewer for TrorApp {
                     });
                 });
             }
+            Pane::PluginAccess => {
+                side.show(ui, |ui| app.plugin_access.ui(ui, &pal, app.plugins.network()));
+            }
             Pane::Log => app.log_pane(ui, &pal),
             Pane::ServerSearch => {
                 side.show(ui, |ui| app.remotes[0].search_ui(ui, &pal));

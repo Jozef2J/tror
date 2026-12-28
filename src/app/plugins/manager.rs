@@ -250,7 +250,7 @@ impl Manager {
         plugins: &mut crate::plugins::Plugins,
         settings: &mut Settings,
         log: &[(String, crate::system::trace::Kind)],
-    ) -> (bool, bool) {
+    ) -> (bool, bool, Option<PathBuf>) {
         self.poll(ctx);
         let dir = plugins.dir.clone();
         let installed = dir
@@ -273,7 +273,7 @@ impl Manager {
         let mut toggle: Option<(String, bool)> = None;
         let mut pick_zip = false;
         let mut open_dir: Option<PathBuf> = None;
-        let mut forget: Option<(PathBuf, String)> = None;
+        let mut access = None;
         let mut do_install = None;
         let mut do_remove = None;
         let log_lines: Vec<String> = match &self.log {
@@ -459,21 +459,9 @@ impl Manager {
                                     {
                                         entry.open_guide();
                                     }
-                                    let grants = crate::plugins::wasm::grants(folder);
-                                    if !grants.is_empty() {
-                                        ui.horizontal_wrapped(|ui| {
-                                            ui.label(RichText::new(tr!("Ваши ответы:")).small().color(pal.subtext));
-                                            for (domain, allowed) in grants {
-                                                let mark = if allowed { tr!("разрешён") } else { tr!("запрещён") };
-                                                if ui
-                                                    .small_button(format!("{domain} — {mark} ×"))
-                                                    .on_hover_text(tr!("Забыть ответ: плагин спросит снова"))
-                                                    .clicked()
-                                                {
-                                                    forget = Some((folder.clone(), domain));
-                                                }
-                                            }
-                                        });
+                                    if ui.link(tr!("Доступ плагинов")).clicked() {
+                                        access = Some(folder.clone());
+                                        close = true;
                                     }
                                     if self.log.as_deref() == Some(m.name.as_str()) {
                                         egui::Frame::new().fill(pal.crust).corner_radius(4).inner_margin(egui::Margin::same(6)).show(ui, |ui| {
@@ -537,9 +525,6 @@ impl Manager {
                 }
             }
         }
-        if let Some((folder, domain)) = forget {
-            crate::plugins::wasm::forget_grant(&folder, &domain);
-        }
         if let Some(path) = open_dir {
             let _ = std::fs::create_dir_all(&path);
             let _ = crate::text::preview::open_folder(&path);
@@ -597,7 +582,7 @@ impl Manager {
         if changed {
             self.previous = None;
         }
-        (close || modal.should_close(), changed)
+        (close || modal.should_close(), changed, access)
     }
 
     fn catalog_view(

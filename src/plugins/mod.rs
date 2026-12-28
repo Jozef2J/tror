@@ -1,3 +1,4 @@
+pub(crate) mod access;
 pub(crate) mod assistant;
 pub mod catalog;
 pub mod gate;
@@ -69,8 +70,8 @@ settings — настройки (type: "text", "bool", "number", "choice",
            плагин его не получает: setting вернёт только true/false,
            а в http вместо {secret:ключ} TrorPad сам подставит значение.
 domains  — адреса для http, например ["api.github.com", "*.gitlab.com"].
-           К остальным адресам плагин обратится только после вопроса
-           пользователю; ответ запоминается.
+           Пользователь может переопределить правило для любого адреса.
+           Новые адреса требуют разрешения один раз, на сеанс или постоянно.
 
 permissions — разрешения:
   без разрешений — текст и выделение активного документа, панели,
@@ -262,6 +263,7 @@ pub struct Finished {
 }
 
 pub struct Plugins {
+    network: access::Access,
     pub dir: Option<PathBuf>,
     list: Vec<Plugin>,
     wasm: Vec<crate::plugins::wasm::Worker>,
@@ -432,6 +434,7 @@ impl Plugins {
         let (tx, rx) = channel();
         let done = channel().1;
         let mut plugins = Self {
+            network: Default::default(),
             dir,
             list: Vec::new(),
             wasm: Vec::new(),
@@ -447,11 +450,16 @@ impl Plugins {
         plugins
     }
 
+    pub(crate) fn network(&self) -> (Option<PathBuf>, access::Access) {
+        (self.dir.clone(), self.network.clone())
+    }
+
     pub fn reload(&mut self) {
         self.reload_prepared(None);
     }
 
     fn reload_prepared(&mut self, prepared: Option<(PathBuf, wasm::Loaded)>) {
+        self.network.refresh();
         self.wasm.clear();
         let (list, mut errors) = self.dir.as_deref().map(load).unwrap_or_default();
         let (wasm, wasm_errors) = self
@@ -467,7 +475,7 @@ impl Plugins {
             .into_iter()
             .enumerate()
             .map(|(i, loaded)| {
-                crate::plugins::wasm::Worker::spawn(i, loaded, done_tx.clone(), gate.clone())
+                crate::plugins::wasm::Worker::spawn(i, loaded, done_tx.clone(), gate.clone(), self.network.clone())
             })
             .collect();
         self.done = done_rx;
@@ -504,6 +512,7 @@ impl Plugins {
             std::fs::remove_dir_all(backup).map_err(|e| e.to_string())?;
         }
         std::fs::remove_dir_all(folder).map_err(|e| e.to_string())?;
+        self.network.removed(folder);
         self.reload();
         Ok(())
     }

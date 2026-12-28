@@ -1675,3 +1675,39 @@ fn ui_large_file_async_open_save_and_edit() {
     assert!(std::fs::read_to_string(path).unwrap().starts_with("A<offer>"));
     assert!(h.state().docs[index].text().starts_with("AB<offer>"));
 }
+
+#[test]
+#[ignore]
+fn ui_network_access_dock_and_domain_prompt() {
+    use crate::plugins::gate::{Gate, Question, Verdict};
+    sandbox("network");
+    let mut h = app();
+    let ctx = h.state().ctx.clone();
+    h.state_mut().run(Action::Show(Pane::PluginAccess), &ctx);
+    h.run_steps(6);
+    h.get_by_label("Сетевой доступ");
+    for (select, button, expected) in [
+        ("До закрытия приложения", "Разрешить на сеанс", Verdict::Session),
+        ("", "Разрешить один раз", Verdict::Allow),
+        ("Всегда", "Разрешить всегда", Verdict::Always),
+        ("", "Запретить адрес", Verdict::Block),
+        ("", "Отмена", Verdict::Deny),
+    ] {
+        let (gate, asks) = Gate::new();
+        let waiting = std::thread::spawn(move || {
+            gate.ask("Demo", Question::Domain("sample.example".into()), None)
+        });
+        let ask = asks.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        h.state_mut().plugin_ask = Some(ask);
+        h.run_steps(4);
+        h.get_by_label("sample.example");
+        if !select.is_empty() {
+            h.get_by_label(select).click();
+            h.run_steps(4);
+        }
+        h.get_by_label(button).click();
+        h.run_steps(3);
+        assert!(h.state().plugin_ask.is_none());
+        assert_eq!(waiting.join().unwrap(), expected);
+    }
+}

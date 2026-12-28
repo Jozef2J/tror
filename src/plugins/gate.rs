@@ -31,6 +31,8 @@ pub enum Question {
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Verdict {
+    Always,
+    Block,
     Allow,
     Session,
     Deny,
@@ -515,14 +517,15 @@ fn run_input(mut command: Command, limit: Duration, input: Option<&[u8]>) -> std
 }
 
 pub(super) fn domain_of(url: &str) -> Option<String> {
-    url.parse::<ureq::http::Uri>()
-        .ok()?
-        .host()
-        .map(str::to_ascii_lowercase)
+    let uri = url.parse::<ureq::http::Uri>().ok()?;
+    let authority = uri.authority()?.as_str();
+    if authority.contains(['@', '{', '}', '%', '\\']) { return None }
+    let domain = uri.host()?.trim_end_matches('.').to_ascii_lowercase();
+    (!domain.is_empty() && domain.len() <= 253).then_some(domain)
 }
 
 pub(super) fn matches(pattern: &str, domain: &str) -> bool {
-    let pattern = pattern.trim().to_ascii_lowercase();
+    let pattern = pattern.trim().trim_end_matches('.').to_ascii_lowercase();
     match pattern.strip_prefix("*.") {
         Some(base) => domain == base || domain.ends_with(&format!(".{base}")),
         None => domain == pattern,

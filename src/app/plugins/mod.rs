@@ -1,5 +1,7 @@
 use super::TrorApp;
 
+mod access;
+pub(in crate::app) use access::AccessPanel;
 mod assistant;
 pub(in crate::app) use assistant::Assistant;
 mod chat;

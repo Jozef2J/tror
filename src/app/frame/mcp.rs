@@ -537,7 +537,7 @@ fn confirm(
                 .insert(kind.to_owned());
             Ok(())
         }
-        Verdict::Deny => Err(tr!("Пользователь отклонил действие.").to_owned()),
+        Verdict::Deny | Verdict::Block | Verdict::Always => Err(tr!("Пользователь отклонил действие.").to_owned()),
     }
 }
 
