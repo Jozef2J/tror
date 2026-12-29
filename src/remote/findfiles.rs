@@ -310,15 +310,16 @@ impl FindFiles {
         !self.hits.is_empty() || self.rx.is_some()
     }
 
-    pub(crate) fn site_field(&mut self, ui: &mut Ui) -> bool {
+    pub(crate) fn database_field(&mut self, ui: &mut Ui) -> bool {
         let field = ui.add(
-            egui::TextEdit::singleline(&mut self.query)
-                .id_salt("site_query")
-                .hint_text(tr!("Найти на сайте"))
-                .desired_width(255.0),
+            crate::widgets::search_field(&mut self.query)
+                .id_salt("database_query")
+                .hint_text(tr!("Найти"))
+                .desired_width(ui.available_width()),
         );
         if std::mem::take(&mut self.focus) {
             field.request_focus();
+            crate::widgets::select_all(ui, field.id, &self.query);
         }
         field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
     }
@@ -612,15 +613,6 @@ impl FindFiles {
         };
         let mut go = false;
         let width = ui.available_width();
-        let tiny = |ui: &mut Ui, value: &mut bool, label: &str, hint: &str| -> bool {
-            let text = RichText::new(label).monospace().size(11.5).color(if *value { pal.accent } else { pal.faint });
-            let button = Button::new(text).fill(if *value { pal.surface_hover } else { egui::Color32::TRANSPARENT });
-            let clicked = ui.add_sized(egui::vec2(24.0, 20.0), button).on_hover_text(hint).clicked();
-            if clicked {
-                *value = !*value;
-            }
-            clicked
-        };
         let boxed = |ui: &mut Ui, add: &mut dyn FnMut(&mut Ui)| {
             egui::Frame::new()
                 .fill(pal.surface)
@@ -639,9 +631,9 @@ impl FindFiles {
         boxed(ui, &mut |ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 1.0;
-                changed |= tiny(ui, &mut self.regex, ".*", tr!("Регулярное выражение"));
-                changed |= tiny(ui, &mut self.word, "ab", tr!("Слово целиком"));
-                changed |= tiny(ui, &mut self.case, "Aa", tr!("Учитывать регистр"));
+                changed |= crate::widgets::search_option(ui, pal, &mut self.regex, ".*", tr!("Регулярное выражение"));
+                changed |= crate::widgets::search_option(ui, pal, &mut self.word, "ab", tr!("Слово целиком"));
+                changed |= crate::widgets::search_option(ui, pal, &mut self.case, "Aa", tr!("Учитывать регистр"));
                 let query = ui.add(
                     crate::widgets::search_field(&mut self.query)
                         .frame(egui::Frame::NONE)

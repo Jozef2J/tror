@@ -1,4 +1,3 @@
-pub(crate) mod changes;
 use super::{
     snapshot::{Connection, Endpoint, digest, safe_path},
     *,
@@ -514,10 +513,7 @@ impl Plan {
             preview: None,
         })
     }
-    fn apply(self) -> Result<Self> {
-        self.apply_checked(false)
-    }
-    fn apply_checked(mut self, replacement: bool) -> Result<Self> {
+    fn apply(mut self) -> Result<Self> {
         let undo = self.step == Step::Undo;
         if (!undo && self.step != Step::Review) || !self.items.iter().any(|i| i.selected) {
             return Err(invalid());
@@ -529,14 +525,7 @@ impl Plan {
             None
         } else {
             self.items.retain(|i| i.selected);
-            if replacement {
-                if self.source.is_some() || self.items.iter().any(|i| i.old.is_none() || !i.source.is_empty()) {
-                    return Err(invalid());
-                }
-                None
-            } else {
-                Some(self.source.as_ref().ok_or_else(invalid)?.open()?)
-            }
+            Some(self.source.as_ref().ok_or_else(invalid)?.open()?)
         };
         for item in self.items.iter().filter(|i| i.selected) {
             if let Some(conn) = &mut from

@@ -162,6 +162,33 @@ fn ftp_target(dir: &str, name: &str, target: &str) -> Option<String> {
     (path != join(dir, name)).then_some(path)
 }
 
+fn link_paths(alias: &str, target: &str) -> Vec<String> {
+    let Some(path) = ftp_target(&parent(alias), file_name(alias), target) else {
+        return Vec::new();
+    };
+    let mut paths = vec![path.clone()];
+    let Some((_, rest)) = path.strip_prefix("/var/www/").and_then(|p| p.split_once('/')) else {
+        return paths;
+    };
+    let Some(site) = rest.strip_prefix("data/www/") else { return paths };
+    let host = site.split('/').next().unwrap_or_default();
+    if !host.contains('.') {
+        return paths;
+    }
+    let Ok(ascii) = idna::domain_to_ascii_strict(host) else { return paths };
+    let (unicode, valid) = idna::domain_to_unicode(&ascii);
+    if valid.is_err() || !(host.eq_ignore_ascii_case(&ascii) || host == unicode) {
+        return paths;
+    }
+    for domain in [host, &unicode, &ascii] {
+        let candidate = format!("/{domain}{}", &site[host.len()..]);
+        if candidate != alias && !paths.contains(&candidate) {
+            paths.push(candidate);
+        }
+    }
+    paths
+}
+
 fn mlsd_target(line: &str) -> Option<&str> {
     let (facts, _) = line.split_once("; ")?;
     facts.split(';').find_map(|fact| {
@@ -169,6 +196,10 @@ fn mlsd_target(line: &str) -> Option<&str> {
         (kind.eq_ignore_ascii_case("type=os.unix=slink") || kind.eq_ignore_ascii_case("type=os.unix=symlink"))
             .then_some(path)
     })
+}
+
+pub(super) fn link_denied(error: &str) -> bool {
+    error.starts_with("Invalid response: [450]") || error.starts_with("Invalid response: [550]")
 }
 
 fn list_target(line: &str) -> Option<&str> {
@@ -351,6 +382,45 @@ impl Backend {
         })
     }
 
+    pub(super) fn list_link(
+        &mut self,
+        alias: &str,
+        target: Option<&str>,
+        direct: bool,
+        alive: &dyn Fn(),
+    ) -> Result<(String, Vec<Entry>), String> {
+        let mut last = String::new();
+        if !direct || !matches!(self, Backend::Ftp(_)) {
+            match self.list_entries(alias, false, alive) {
+                Ok(entries) => return Ok((alias.to_owned(), entries)),
+                Err(error) if link_denied(&error) => last = error,
+                Err(error) => return Err(error),
+            }
+        }
+        let Backend::Ftp(ftp) = self else { return Err(last) };
+        let details;
+        let raw = match target {
+            Some(target) => target,
+            None if LISTING.get().mlsd != Some(false) => {
+                let Ok(line) = ftp.mlst(Some(alias)) else { return Err(last) };
+                details = line;
+                let Some(path) = mlsd_target(&details) else { return Err(last) };
+                path
+            }
+            None => return Err(last),
+        };
+        for dir in link_paths(alias, raw) {
+            alive();
+            trace::client(format!("[FTP] following directory link {alias} -> {dir}"));
+            match self.list_entries(&dir, false, alive) {
+                Ok(entries) => return Ok((dir, entries)),
+                Err(error) if link_denied(&error) => last = format!("{alias} -> {dir}: {error}"),
+                Err(error) => return Err(format!("{alias} -> {dir}: {error}")),
+            }
+        }
+        Err(last)
+    }
+
     pub(super) fn list(&mut self, path: &str) -> Result<Vec<Entry>, String> {
         self.list_entries(path, false, &|| {})
     }
@@ -423,7 +493,7 @@ impl Backend {
                             trace::client("[FTP] MLSD not supported, using LIST");
                             opts.mlsd = Some(false);
                         }
-                        Err(suppaftp::FtpError::UnexpectedResponse(r)) if matches!(r.status.code(), 500..=504 | 550) => {
+                        Err(suppaftp::FtpError::UnexpectedResponse(r)) if matches!(r.status.code(), 450 | 500..=504 | 550) => {
                             trace::client("[FTP] MLSD unavailable here, using LIST");
                         }
                         Err(e) => return Err(e.to_string()),
@@ -1022,6 +1092,21 @@ mod tests {
             assert!(ftp_target("/site", "bitrix", invalid).is_none());
         }
         assert!(mlsd_target("type=file; type=OS.unix=slink:/test").is_none());
+    }
+
+    #[test]
+    fn ftp_link_candidates_keep_the_site_and_the_entire_suffix() {
+        let path = "/shop/upload";
+        let target = "/var/www/account/data/www/xn--80aswg.xn--p1ai/upload/photo 1";
+        assert_eq!(link_paths(path, target), [target, "/xn--80aswg.xn--p1ai/upload/photo 1", "/сайт.рф/upload/photo 1"]);
+        for literal in ["/var/shared/site.org/upload", "/var/www/u/data/www/local/upload", "/var/www/u/data/www/xn--.org/f"] {
+            assert_eq!(link_paths(path, literal), [literal]);
+        }
+        assert!(link_paths(path, "../shop/upload").is_empty());
+        assert!(link_paths(path, "../../outside").is_empty());
+        assert!(link_paths(path, "/some/dir\r\nPWD").is_empty());
+        assert!(!link_denied("connection error [550]"));
+        assert!(!link_denied("Invalid response: [530]"));
     }
 
     #[test]

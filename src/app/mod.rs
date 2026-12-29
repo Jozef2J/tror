@@ -47,7 +47,7 @@ use crate::widgets::{
     Icon, dialog, dialog_button, icon_button, size_label, window_header,
 };
 
-const SITE_SCOPE: usize = usize::MAX - 1;
+const DB_SCOPE: usize = usize::MAX - 1;
 const SETTINGS_KEY: &str = "tror";
 const DOCK_KEY: &str = "tror_dock";
 
@@ -120,7 +120,6 @@ enum Action {
     CheckUpdates,
     Help(bool),
     FindFiles,
-    SiteReplace,
     Related(u64),
     SearchServer(usize),
     MacroRecord,
@@ -623,7 +622,6 @@ impl TrorApp {
             "help" => Action::Help(false),
             "compare_server" => Action::CompareServer,
             "find_files" => Action::FindFiles,
-            "site_replace" => Action::SiteReplace,
             "macro_record" => Action::MacroRecord,
             "macro_play" => Action::MacroPlay,
             _ => Action::Preview,

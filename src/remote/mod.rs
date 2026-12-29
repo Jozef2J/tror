@@ -339,7 +339,7 @@ impl Cmd {
     }
 
     fn retry_after_disconnect(&self) -> bool {
-        matches!(self.operation(), Self::List(_) | Self::Download(_) | Self::Draft(..) | Self::Stat(_) | Self::Walk(_) | Self::Sync { .. } | Self::Review { .. })
+        matches!(self.operation(), Self::List(_) | Self::ListLink { .. } | Self::Download(_) | Self::Draft(..) | Self::Stat(_) | Self::Walk(_) | Self::Sync { .. } | Self::Review { .. })
     }
 }
 
@@ -348,6 +348,7 @@ pub enum Cmd {
     Editor(Arc<EditorTransfer>, Box<Cmd>),
     TrustHost(bool),
     List(String),
+    ListLink { path: String, target: Option<String>, direct: bool },
     Download(String),
     Draft(String, Sender<Result<Vec<u8>, String>>),
     Review { path: String, doc: (u64, u64) },
@@ -430,6 +431,7 @@ pub enum Event {
     ListingFailed { path: String, error: String },
     Listing {
         path: String,
+        via: Option<String>,
         entries: Vec<Entry>,
     },
     Downloaded {
@@ -528,7 +530,7 @@ fn sort(entries: &mut [Entry]) {
 fn describe(cmd: &Cmd) -> String {
     match cmd {
         Cmd::TrustHost(_) => String::new(),
-        Cmd::List(path) => format!("[SFTP] opendir/readdir {path}"),
+        Cmd::List(path) | Cmd::ListLink { path, .. } => format!("[SFTP] opendir/readdir {path}"),
         Cmd::Review { path, .. } => format!("[SFTP] read {path} before saving recovered edits"),
         Cmd::Editor(_, inner) => describe(inner),
         Cmd::Download(path) | Cmd::Draft(path, _) => format!("[SFTP] open (read) {path}"),
@@ -582,16 +584,15 @@ fn execute(
             return transfer.run(backend, profile, inner, progress, alive);
         }
         Cmd::TrustHost(_) => (Event::Log(String::new(), false), String::new()),
-        Cmd::List(path) => {
-            let entries = backend.list_entries(path, false, alive)?;
+        Cmd::List(path) | Cmd::ListLink { path, .. } => {
+            let (dir, entries) = if let Cmd::ListLink { target, direct, .. } = cmd {
+                backend.list_link(path, target.as_deref(), *direct, alive)?
+            } else {
+                (path.clone(), backend.list_entries(path, false, alive)?)
+            };
             let summary = format!("{} entries", entries.len());
-            (
-                Event::Listing {
-                    path: path.clone(),
-                    entries,
-                },
-                summary,
-            )
+            let via = (dir != *path).then(|| path.clone());
+            (Event::Listing { path: dir, via, entries }, summary)
         }
         Cmd::Review { path, doc } => (
             Event::Conflict {
@@ -1157,7 +1158,7 @@ fn serve(
                             error: e,
                         })
                     }
-                    Cmd::List(path) => send(Event::ListingFailed { path: path.clone(), error: e }),
+                    Cmd::List(path) | Cmd::ListLink { path, .. } => send(Event::ListingFailed { path: path.clone(), error: e }),
                     Cmd::Walk(root) => send(Event::WalkFailed { root: root.clone(), error: e }),
                     _ => send(Event::Error(e)),
                 }

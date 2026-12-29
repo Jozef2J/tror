@@ -8,7 +8,7 @@ impl RemotePanel {
         let message = tf!("Не удалось прочитать папку {path}: {error}", "Could not read folder {path}: {error}");
         self.push_log(message.clone(), true);
         if let Some(entry) = self.entry(path)
-            && entry.link && !self.sftp() && (error.contains("[450]") || error.contains("[550]"))
+            && entry.link && !self.sftp() && remote::backend::link_denied(error)
         {
             let name = remote::file_name(path);
             let reason = if entry.is_dir && entry.link_target.is_some() {
@@ -21,6 +21,30 @@ impl RemotePanel {
             return PanelEvent::Toast(reason);
         }
         PanelEvent::Toast(message)
+    }
+
+    fn open_directory(&mut self, path: String, expand: bool, direct: bool) {
+        if expand {
+            if self.expanded.remove(&path) {
+                return;
+            }
+            self.expanded.insert(path.clone());
+            if self.children.contains_key(&path) || !self.loading.insert(path.clone()) {
+                return;
+            }
+        } else {
+            if path != self.cwd {
+                self.filter.clear();
+            }
+            self.loading.remove(&path);
+        }
+        let cmd = match self.entry(&path) {
+            Some(entry) if entry.link && entry.is_dir && !self.sftp() => {
+                Cmd::ListLink { path, target: entry.link_target.clone(), direct }
+            }
+            _ => Cmd::List(path),
+        };
+        self.send(cmd, tr!("Чтение каталога…"));
     }
 
     pub(super) fn rows(&self) -> Vec<Row> {
@@ -135,6 +159,7 @@ impl RemotePanel {
         let show_date = self.store.show_date;
         let show_perm = self.store.show_perm;
         let mut go = None;
+        let mut direct = false;
         let mut download: Vec<String> = Vec::new();
         let mut fetch: Option<(Vec<(String, bool)>, PathBuf)> = None;
         let mut fetch_as: Option<(String, PathBuf)> = None;
@@ -321,6 +346,9 @@ impl RemotePanel {
                     }
                     if response.double_clicked() {
                         if is_dir && tree && entry.is_some() {
+                            if linked && self.loading.contains(&path) {
+                                toggle = None;
+                            }
                         } else if is_dir {
                             go = Some(path.clone());
                         } else {
@@ -364,7 +392,8 @@ impl RemotePanel {
                                 && let Some(target) = info.and_then(|e| e.link_target.as_ref())
                                 && ui.button(tr!("Перейти к цели ссылки")).on_hover_text(target).clicked()
                             {
-                                go = Some(target.clone());
+                                go = Some(path.clone());
+                                direct = true;
                                 ui.close();
                             }
                             if info.is_some_and(|e| e.unresolved) && chosen.len() == 1 && ui.button(tr!("Открыть как файл")).clicked() {
@@ -668,15 +697,10 @@ impl RemotePanel {
                 });
         }
         if let Some(path) = toggle {
-            if !self.expanded.remove(&path) {
-                self.expanded.insert(path.clone());
-                if !self.children.contains_key(&path) {
-                    self.load(path);
-                }
-            }
+            self.open_directory(path, true, false);
         }
         if let Some(path) = go {
-            self.list(path);
+            self.open_directory(path, false, direct);
         }
         if let Some(items) = attrs {
             self.open_attrs(items);
@@ -705,6 +729,9 @@ impl RemotePanel {
         }
     }
 }
+
+#[cfg(test)]
+mod ftp_tests;
 
 #[cfg(test)]
 mod tests {

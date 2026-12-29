@@ -70,12 +70,6 @@ impl RemotePanel {
         !self.hits.is_empty() || self.search_job.is_some()
     }
 
-    pub(crate) fn site_excludes(&self) -> Vec<String> {
-        self.search_excludes.split(',').map(str::trim).filter(|s| !s.is_empty())
-            .chain([".git", "cache", "managed_cache", "backup", "backups", "node_modules"])
-            .map(str::to_owned).collect()
-    }
-
     pub fn seed_search(&mut self, text: &str) {
         if self.search_query.is_empty() && self.search_job.is_none() {
             self.search_query = text.to_owned();
@@ -120,11 +114,7 @@ impl RemotePanel {
                     (&mut self.search_word, "ab", tr!("Слово целиком")),
                     (&mut self.search_case, "Aa", tr!("Учитывать регистр")),
                 ] {
-                    let text = RichText::new(label).monospace().size(11.5).color(if *value { pal.accent } else { pal.faint });
-                    let button = Button::new(text).fill(if *value { pal.surface_hover } else { egui::Color32::TRANSPARENT });
-                    if ui.add_sized(egui::vec2(24.0, 20.0), button).on_hover_text(hint).clicked() {
-                        *value = !*value;
-                    }
+                    crate::widgets::search_option(ui, pal, value, label, hint);
                 }
                 let field = ui.add(line(&mut self.search_query, tr!("Найти").into()).desired_width(ui.available_width()));
                 start |= field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));

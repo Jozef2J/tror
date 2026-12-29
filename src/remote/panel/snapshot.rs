@@ -88,12 +88,6 @@ pub(crate) struct Connection {
     guard: Weak<AtomicBool>,
 }
 impl Endpoint {
-    pub(crate) fn production(&self) -> bool {
-        self.profile.production
-    }
-    pub(crate) fn search(&self, params: remote::SearchParams, ctx: egui::Context) -> remote::SearchJob {
-        remote::search(&self.profile, self.known.clone(), params, move || ctx.request_repaint())
-    }
     pub(super) fn identity(&self) -> String {
         let p = &self.profile;
         digest(format!("{:?}", (&p.protocol, &p.host, p.port, &p.user, &self.known)).as_bytes())

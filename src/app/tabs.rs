@@ -953,16 +953,17 @@ impl TrorApp {
         }
         let width: f32 = if find.files { 600.0 } else { 540.0 };
         let results = match find.scope {
-            SITE_SCOPE => true,
+            DB_SCOPE => true,
             0 | 1 | TABS_SCOPE => self.find_files.has_hits(),
             n => self.remotes.get(n - 2).is_some_and(|r| r.has_hits()),
         };
         let find = &mut self.find;
+        let results = results || self.site.links.is_some();
         let resizing = find.files && results;
         if !resizing {
             find.resize_start = None;
         }
-        let minimum = if resizing && find.scope == SITE_SCOPE { 400.0 } else if resizing { (find.content + 56.0).clamp(340.0, 1200.0) }
+        let minimum = if resizing && (find.scope == DB_SCOPE || self.site.links.is_some()) { 340.0 } else if resizing { (find.content + 56.0).clamp(340.0, 1200.0) }
             else if find.files { find.content.max(48.0) } else { self.search.bar_height() };
         let root = ctx.input(|i| i.viewport().inner_rect);
         let mut limit = 1400.0_f32;
@@ -1006,8 +1007,9 @@ impl TrorApp {
             builder = builder.with_position(pos);
         }
         let pal = *pal;
-        ctx.show_viewport_immediate(id, builder, |ui, _class| {
+        let mut render = |ui: &mut Ui, class: egui::ViewportClass| {
             let ctx = ui.ctx().clone();
+            let before = self.search.bar_height();
             let focused = ctx.input(|i| i.viewport().focused).unwrap_or(false);
             self.find.focused = focused;
             if !self.find.owned {
@@ -1118,7 +1120,17 @@ impl TrorApp {
             if ctx.input(|i| !i.events.is_empty()) {
                 ctx.request_repaint_of(egui::ViewportId::ROOT);
             }
-        });
+            let after = self.search.bar_height();
+            if class == egui::ViewportClass::Immediate && !self.find.files && before != after {
+                let size = egui::vec2(width, after);
+                ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
+                return Some(size);
+            }
+            None
+        };
+        if let Some(size) = ctx.show_viewport_immediate(id, builder.clone(), &mut render) {
+            ctx.show_viewport_immediate(id, builder.with_inner_size(size), render);
+        }
     }
 
     pub(super) fn find_mode(&mut self, files: bool) {
@@ -1128,6 +1140,7 @@ impl TrorApp {
         if files {
             let seed = self.search.has_query().then(|| self.search.query.clone());
             self.search.close();
+            self.site.links = None;
             self.find.files = true;
             self.find_files.show(seed);
         } else {
@@ -1150,27 +1163,18 @@ impl TrorApp {
             }
         }
         scopes.push((TABS_SCOPE, tr!("Открытые вкладки").to_owned(), None));
+        if self.db.site_label().is_some() {
+            scopes.push((DB_SCOPE, tr!("БД").to_owned(), None));
+        }
         if self.find_files.in_tabs {
             self.find.scope = TABS_SCOPE;
         }
-        if self.find.scope != SITE_SCOPE && !scopes.iter().any(|s| s.0 == self.find.scope) {
+        if !scopes.iter().any(|s| s.0 == self.find.scope) {
             self.find.scope = 0;
         }
         ui.horizontal(|ui| {
             let mut files = true;
-            if self.find.scope == SITE_SCOPE {
-                if crate::widgets::chip(ui, pal, false, None, tr!("Документ")).clicked() {
-                    files = false;
-                }
-                if crate::widgets::chip(ui, pal, false, None, tr!("Файлы")).clicked() {
-                    self.find.scope = 0;
-                }
-            } else {
-                crate::widgets::segmented(ui, pal, &mut files, &[(false, tr!("Документ")), (true, tr!("Файлы"))], 90.0);
-            }
-            if crate::widgets::chip(ui, pal, self.find.scope == SITE_SCOPE, Some(Icon::Search), tr!("Сайт")).clicked() {
-                self.open_site(false);
-            }
+            crate::widgets::segmented(ui, pal, &mut files, &[(false, tr!("Документ")), (true, tr!("Файлы"))], 90.0);
             if !files {
                 self.find_mode(false);
             }
@@ -1181,8 +1185,8 @@ impl TrorApp {
             });
         });
         ui.add_space(6.0);
-        if self.find.scope == SITE_SCOPE {
-            self.site_ui(ui, pal, actions);
+        if self.site.links.is_some() {
+            self.related_ui(ui, pal);
             return;
         }
         ui.horizontal_wrapped(|ui| {
@@ -1192,6 +1196,9 @@ impl TrorApp {
                 let on = self.find.scope == *id;
                 if crate::widgets::chip(ui, pal, on, *icon, label).clicked() && !on {
                     self.find.scope = *id;
+                    if *id == DB_SCOPE {
+                        self.find_files.show(None);
+                    }
                     self.find_files.search_tabs_only(*id == TABS_SCOPE);
                     if let Some(remote) = id.checked_sub(2).and_then(|n| self.remotes.get_mut(n)) {
                         remote.seed_search(self.find_files.query());
@@ -1201,6 +1208,7 @@ impl TrorApp {
         });
         ui.add_space(6.0);
         match self.find.scope {
+            DB_SCOPE => self.database_search_ui(ui, pal, actions),
             0 | 1 | TABS_SCOPE => {
                 let root = if self.find.scope == 1 {
                     self.project2.root().map(Path::to_path_buf)
