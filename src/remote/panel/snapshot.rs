@@ -13,6 +13,10 @@ pub(crate) struct Endpoint {
     guard: Weak<AtomicBool>,
 }
 impl RemotePanel {
+    pub(crate) fn matches_endpoint(&self, target: &Endpoint) -> bool {
+        self.source_session().is_some_and(|s| s.ptr_eq(&target.guard)) &&
+            self.endpoint().is_some_and(|e| target.identity() == e.identity())
+    }
     pub(crate) fn endpoint(&self) -> Option<Endpoint> {
         let profile = self.store.find::<Profile>(self.connected_profile()?)?;
         if self.journal_host()? != &remote::JournalHost::from(profile) {
@@ -84,6 +88,12 @@ pub(crate) struct Connection {
     guard: Weak<AtomicBool>,
 }
 impl Endpoint {
+    pub(crate) fn production(&self) -> bool {
+        self.profile.production
+    }
+    pub(crate) fn search(&self, params: remote::SearchParams, ctx: egui::Context) -> remote::SearchJob {
+        remote::search(&self.profile, self.known.clone(), params, move || ctx.request_repaint())
+    }
     pub(super) fn identity(&self) -> String {
         let p = &self.profile;
         digest(format!("{:?}", (&p.protocol, &p.host, p.port, &p.user, &self.known)).as_bytes())
@@ -181,6 +191,27 @@ impl Connection {
             Some(bytes) => self.backend.upload(path, bytes, &|_, _| {}),
             None => self.backend.delete(path, false),
         }
+    }
+    pub(crate) fn related_files(&mut self, paths: Vec<String>) -> Result<Vec<String>, String> {
+        let mut files = Vec::new();
+        let mut directories = std::collections::BTreeMap::new();
+        for path in paths {
+            if !safe_path(&path) { continue }
+            let dir = remote::parent(&path);
+            if !directories.contains_key(&dir) {
+                let names = if dir == "/" || self.lookup(&dir).ok().flatten().is_some_and(|e| e.is_dir) {
+                    self.list(&dir).unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+                directories.insert(dir.clone(), names);
+            }
+            if directories[&dir].iter().any(|e| !e.is_dir && !e.link && !e.unresolved && e.name == remote::file_name(&path)) {
+                files.push(path);
+            }
+        }
+        self.live()?;
+        Ok(files)
     }
     pub(crate) fn sources(
         &mut self,

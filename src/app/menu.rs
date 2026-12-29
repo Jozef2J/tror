@@ -275,6 +275,13 @@ impl TrorApp {
                 {
                     actions.push(Action::FindFiles);
                 }
+                if item(ui, tr!("Замена на сайте"), &key("site_replace"), true) {
+                    actions.push(Action::SiteReplace);
+                }
+                if item(ui, tr!("Связанные файлы"), "", has_doc)
+                    && let Some(doc) = self.docs.get(self.active) {
+                    actions.push(Action::Related(doc.id));
+                }
             });
             ui.menu_button(tr!("Вид"), |ui| {
                 ui.set_min_width(260.0);

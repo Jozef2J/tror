@@ -124,7 +124,7 @@ impl TrorApp {
         }
     }
 
-    fn file_trail(ui: &mut Ui, doc: &Document, pal: &Palette, restored: bool) {
+    fn file_trail(ui: &mut Ui, doc: &Document, pal: &Palette, restored: bool, actions: &mut Vec<Action>) {
         use crate::widgets::{self, Icon};
         let (host, full) = if let Some((profile, path)) = &doc.remote {
             (Some(profile.as_str()), path.clone())
@@ -144,7 +144,9 @@ impl TrorApp {
         let ui = &mut row;
         ui.spacing_mut().item_spacing.x = 5.0;
         let badge = if restored && ui.available_width() > 270.0 { 80.0 } else { 0.0 };
-        let budget = (ui.available_width() - 34.0 - badge).max(0.0);
+        let related = ui.available_width() > 350.0;
+        let reserve = if related { 66.0 } else { 34.0 };
+        let budget = (ui.available_width() - reserve - badge).max(0.0);
         let measure = |s: &str| ui.painter().layout_no_wrap(s.to_owned(), font.clone(), pal.text).size().x;
         let file_width = measure(file);
         let host_width = host.map_or(0.0, |h| measure(h).min(budget * 0.35));
@@ -183,12 +185,15 @@ impl TrorApp {
             ui.label(RichText::new(*dir).font(font.clone()).color(pal.subtext)).on_hover_text(&tip);
             ui.label(RichText::new("›").color(pal.faint));
         }
-        let room = (ui.available_width() - 34.0 - badge).max(1.0);
+        let room = (ui.available_width() - reserve - badge).max(1.0);
         ui.allocate_ui_with_layout(egui::vec2(room, 24.0), Layout::left_to_right(Align::Center), |ui| {
             ui.add(egui::Label::new(RichText::new(*file).font(font).color(pal.text)).truncate()).on_hover_text(tip);
         });
         if badge > 0.0 {
             ui.label(RichText::new(tr!("Черновик")).small().color(pal.accent));
+        }
+        if related && widgets::icon_hint(ui, pal, Icon::Branch, tr!("Связанные файлы")).clicked() {
+            actions.push(Action::Related(doc.id));
         }
         if widgets::icon_hint(ui, pal, Icon::Copy, tr!("Скопировать путь")).clicked() {
             ui.ctx().copy_text(full);
@@ -207,7 +212,7 @@ impl TrorApp {
             return;
         };
         if ui.available_height() > 95.0 {
-            Self::file_trail(ui, &self.docs[index], pal, self.drafts.restored(&self.docs[index]));
+            Self::file_trail(ui, &self.docs[index], pal, self.drafts.restored(&self.docs[index]), actions);
         }
         if let Some(stream) = self.follows.get_mut(&id) {
             let panel = self.remotes.iter_mut().find(|p| stream.on_host(p.journal_host()));
@@ -922,7 +927,6 @@ impl TabViewer for TrorApp {
 
 const TABS_SCOPE: usize = usize::MAX;
 const FIND_TITLE: &str = "Поиск — TrorPad";
-const FADED: u8 = 70;
 
 impl TrorApp {
     pub(super) fn find_popup(&mut self, ctx: &egui::Context, pal: &Palette, actions: &mut Vec<Action>) {
@@ -930,7 +934,7 @@ impl TrorApp {
         let id = egui::ViewportId::from_hash_of("tror_find_window");
         let find = &mut self.find;
         if !self.search.open && !find.files {
-            find.faded = None;
+            find.alpha = None;
             find.focused = false;
             find.on_top = None;
             find.owned = false;
@@ -949,6 +953,7 @@ impl TrorApp {
         }
         let width: f32 = if find.files { 600.0 } else { 540.0 };
         let results = match find.scope {
+            SITE_SCOPE => true,
             0 | 1 | TABS_SCOPE => self.find_files.has_hits(),
             n => self.remotes.get(n - 2).is_some_and(|r| r.has_hits()),
         };
@@ -957,7 +962,7 @@ impl TrorApp {
         if !resizing {
             find.resize_start = None;
         }
-        let minimum = if resizing { (find.content + 56.0).clamp(340.0, 1200.0) }
+        let minimum = if resizing && find.scope == SITE_SCOPE { 400.0 } else if resizing { (find.content + 56.0).clamp(340.0, 1200.0) }
             else if find.files { find.content.max(48.0) } else { self.search.bar_height() };
         let root = ctx.input(|i| i.viewport().inner_rect);
         let mut limit = 1400.0_f32;
@@ -1020,17 +1025,17 @@ impl TrorApp {
                     ctx.request_repaint_after(std::time::Duration::from_millis(30));
                 }
             }
-            let faded = !focused;
-            if self.find.faded != Some(faded) && owner::set_alpha(tr!(FIND_TITLE), if faded { FADED } else { 255 }) {
-                self.find.faded = Some(faded);
+            let alpha = super::FindWindow::window_alpha(focused, self.settings.search_transparency);
+            if self.find.alpha != Some(alpha) && owner::set_alpha(tr!(FIND_TITLE), alpha) {
+                self.find.alpha = Some(alpha);
             }
             self.shortcuts(&ctx, actions);
-            let fill = if faded && !owner::NATIVE_ALPHA { pal.mantle.gamma_multiply(FADED as f32 / 255.0) } else { pal.mantle };
+            let opacity = if owner::NATIVE_ALPHA { 1.0 } else { f32::from(alpha) / 255.0 };
             CentralPanel::default()
                 .frame(
                     Frame::new()
-                        .fill(fill)
-                        .stroke(Stroke::new(1.0, pal.border))
+                        .fill(pal.mantle.gamma_multiply(opacity))
+                        .stroke(Stroke::new(1.0, pal.border.gamma_multiply(opacity)))
                         .inner_margin(if self.find.files {
                             Margin { left: 8, right: 8, top: 8, bottom: 12 }
                         } else {
@@ -1038,8 +1043,8 @@ impl TrorApp {
                         }),
                 )
                 .show(ui, |ui| {
-                    if faded && !owner::NATIVE_ALPHA {
-                        ui.set_opacity(0.45);
+                    if opacity < 1.0 {
+                        ui.multiply_opacity(opacity);
                     }
                     let drag = ui.interact(ui.max_rect().expand2(egui::vec2(8.0, 9.0)), ui.scope_id().with("tror_find_drag"), Sense::click_and_drag());
                     if drag.drag_started() {
@@ -1148,12 +1153,24 @@ impl TrorApp {
         if self.find_files.in_tabs {
             self.find.scope = TABS_SCOPE;
         }
-        if !scopes.iter().any(|s| s.0 == self.find.scope) {
+        if self.find.scope != SITE_SCOPE && !scopes.iter().any(|s| s.0 == self.find.scope) {
             self.find.scope = 0;
         }
         ui.horizontal(|ui| {
             let mut files = true;
-            crate::widgets::segmented(ui, pal, &mut files, &[(false, tr!("Документ")), (true, tr!("Файлы"))], 90.0);
+            if self.find.scope == SITE_SCOPE {
+                if crate::widgets::chip(ui, pal, false, None, tr!("Документ")).clicked() {
+                    files = false;
+                }
+                if crate::widgets::chip(ui, pal, false, None, tr!("Файлы")).clicked() {
+                    self.find.scope = 0;
+                }
+            } else {
+                crate::widgets::segmented(ui, pal, &mut files, &[(false, tr!("Документ")), (true, tr!("Файлы"))], 90.0);
+            }
+            if crate::widgets::chip(ui, pal, self.find.scope == SITE_SCOPE, Some(Icon::Search), tr!("Сайт")).clicked() {
+                self.open_site(false);
+            }
             if !files {
                 self.find_mode(false);
             }
@@ -1164,6 +1181,10 @@ impl TrorApp {
             });
         });
         ui.add_space(6.0);
+        if self.find.scope == SITE_SCOPE {
+            self.site_ui(ui, pal, actions);
+            return;
+        }
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(5.0, 5.0);
             ui.label(RichText::new(tr!("Где:")).small().color(pal.subtext));

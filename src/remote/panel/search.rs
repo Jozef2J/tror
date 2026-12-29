@@ -70,6 +70,12 @@ impl RemotePanel {
         !self.hits.is_empty() || self.search_job.is_some()
     }
 
+    pub(crate) fn site_excludes(&self) -> Vec<String> {
+        self.search_excludes.split(',').map(str::trim).filter(|s| !s.is_empty())
+            .chain([".git", "cache", "managed_cache", "backup", "backups", "node_modules"])
+            .map(str::to_owned).collect()
+    }
+
     pub fn seed_search(&mut self, text: &str) {
         if self.search_query.is_empty() && self.search_job.is_none() {
             self.search_query = text.to_owned();

@@ -169,3 +169,113 @@ impl DbPanel {
         }
     }
 }
+
+use std::sync::{Arc, atomic::AtomicBool};
+
+pub(super) fn tables(engine: &mut Engine, find: &Find, stop: Option<&AtomicBool>) -> Result<(Hits, usize), String> {
+    trace::client(format!("[DB] search in {}", find.schema));
+    let kind = engine.kind();
+    let tables = match &find.table {
+        Some(table) => Ok(vec![table.clone()]),
+        None => engine.tables(&find.schema),
+    };
+    tables.map(|tables| {
+        let mut found = Vec::new();
+        for table in &tables {
+            if stop.is_some_and(|s| s.load(std::sync::atomic::Ordering::Relaxed)) {
+                break;
+            }
+            let full = match kind {
+                DbKind::Sqlite => kind.quote(table),
+                _ => format!("{}.{}", kind.quote(&find.schema), kind.quote(table)),
+            };
+            let Ok(columns) = engine.query(&format!("SELECT * FROM {full} LIMIT 0"))
+            else {
+                continue;
+            };
+            if columns.columns.is_empty() {
+                continue;
+            }
+            let condition = find.condition(kind, &columns.columns);
+            let count = engine
+                .query(&format!("SELECT COUNT(*) FROM {full} WHERE {condition}"))
+                .ok()
+                .and_then(|t| t.rows.first()?.first()?.as_deref()?.parse::<u64>().ok())
+                .unwrap_or(0);
+            if count > 0 {
+                found.push((
+                    table.clone(),
+                    count,
+                    format!("SELECT * FROM {full} WHERE {condition} LIMIT 200"),
+                ));
+            }
+        }
+        trace::server(format!(
+            "[DB] found in {} of {} tables",
+            found.len(),
+            tables.len()
+        ));
+        (found, tables.len())
+    })
+}
+
+pub(crate) struct SiteRows {
+    pub label: String,
+    schema: String,
+    session: Arc<()>,
+    rx: Receiver<Result<Hits, String>>,
+    pub hits: Hits,
+    pub waiting: bool,
+    pub error: String,
+}
+
+impl SiteRows {
+    pub fn poll(&mut self) {
+        if !self.waiting { return }
+        match self.rx.try_recv() {
+            Ok(Ok(hits)) => self.hits = hits,
+            Ok(Err(message)) => self.error = message,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(_) => self.error = tr!("Нет связи").into(),
+        }
+        self.waiting = false;
+    }
+
+}
+
+impl DbPanel {
+    pub(crate) fn open_site_rows(&mut self, rows: &SiteRows, index: usize) -> bool {
+        if self.busy || self.conn.is_none() || self.modal_open() || !Arc::ptr_eq(&self.site_session, &rows.session) {
+            return false;
+        }
+        let Some((table, _, sql)) = rows.hits.get(index) else { return false };
+        self.ensure_tab();
+        self.new_query_tab();
+        self.mode = Mode::Query;
+        self.sql = sql.clone();
+        self.run_on(sql.clone(), Some(Source { schema: rows.schema.clone(), table: table.clone() }));
+        true
+    }
+
+    pub(crate) fn site_label(&self) -> Option<String> {
+        self.conn.as_ref()?;
+        self.version.as_ref()?;
+        let schema = self.site_schema()?;
+        Some(format!("{} / {}", self.profile, schema))
+    }
+
+    fn site_schema(&self) -> Option<&str> {
+        self.schemas.iter().find(|s| s.name == self.current)
+            .or_else(|| self.schemas.first()).map(|s| s.name.as_str())
+    }
+
+    pub(crate) fn site_search(&mut self, needle: &str, case: bool, stop: Arc<AtomicBool>) -> Option<SiteRows> {
+        if self.busy || self.modal_open() { return None }
+        let label = self.site_label()?;
+        let schema = self.site_schema()?.to_owned();
+        let (tx, rx) = channel();
+        let find = Find { schema: schema.clone(), needle: needle.to_owned(), case, ..Default::default() };
+        self.send(Cmd::Site(find, tx, stop));
+        Some(SiteRows {label, schema, session: self.site_session.clone(), rx, hits: Vec::new(), waiting: true, error: String::new()})
+    }
+}

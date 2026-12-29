@@ -43,7 +43,7 @@ impl eframe::App for TrorApp {
             self.scale = scale;
         }
 
-        if ctx.input(|i| i.viewport().close_requested()) && self.publish.busy() {
+        if ctx.input(|i| i.viewport().close_requested()) && (self.publish.busy() || self.site.writing()) {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.update.restart = false;
             self.allow_close = false;
@@ -295,6 +295,7 @@ impl eframe::App for TrorApp {
         self.plugin_finished(now);
         self.plugin_watch(now);
         self.publish.poll();
+        self.site.poll(&ctx);
         self.poll_language(now);
         self.console.follow(self.project.root());
         for note in self.console.poll() {

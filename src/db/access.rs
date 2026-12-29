@@ -8,6 +8,7 @@ impl Cmd {
                 | Self::Databases
                 | Self::Tables(_)
                 | Self::Search(_)
+                | Self::Site(..)
                 | Self::Snapshot(..)
                 | Self::Export(..)
                 | Self::Structure(_)
