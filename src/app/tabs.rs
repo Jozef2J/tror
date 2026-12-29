@@ -281,6 +281,7 @@ impl TrorApp {
                     line_spacing,
                     edit: self.settings.edit,
                     macros: &mut self.macros,
+                    snippets: &mut self.snippets,
                     complete: &mut self.complete,
                     decos: self
                         .decorations
@@ -289,6 +290,9 @@ impl TrorApp {
                         .unwrap_or(&[]),
                 },
             );
+            if self.snippets.take_selection(ui.ctx(), &self.docs[index]) {
+                actions.push(Action::Show(Pane::Snippets));
+            }
             if let Some(word)=ui.ctx().data_mut(|d|d.remove_temp::<String>(egui::Id::unique(("tror_symbol",id)))) {
                 actions.push(Action::Navigate(word,true));
             }
@@ -314,6 +318,7 @@ impl TrorApp {
                 line_spacing,
                 edit: self.settings.edit,
                 macros: &mut macros,
+                snippets: &mut self.snippets,
                 complete: &mut complete,
                 decos: self
                     .decorations
@@ -322,6 +327,10 @@ impl TrorApp {
                     .unwrap_or(&[]),
             },
         );
+        if self.snippets.take_selection(ui.ctx(), &self.docs[index]) {
+            actions.push(Action::Activate(index));
+            actions.push(Action::Show(Pane::Snippets));
+        }
         if let Some(word)=ui.ctx().data_mut(|d|d.remove_temp::<String>(egui::Id::unique(("tror_symbol",id)))) {
             actions.push(Action::Activate(index));
             actions.push(Action::Navigate(word,true));
@@ -766,6 +775,13 @@ impl TabViewer for TrorApp {
                         app.journal.ui(ui, &pal, &app.docs, app.active, actions);
                     });
                 });
+            }
+            Pane::Snippets => {
+                let doc = app.docs.get_mut(app.active).filter(|d| !app.visual.contains_key(&d.id));
+                if side.show(ui, |ui| app.snippets.ui(ui, &pal, doc, &app.syntaxes.names)).inner {
+                    app.focus_editor = true;
+                    app.complete.close();
+                }
             }
             Pane::Drafts => {
                 side.show(ui, |ui| app.drafts.ui(ui, &pal, &app.docs, &app.remotes, actions));

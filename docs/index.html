@@ -166,6 +166,10 @@ brew install trorpad           # Linux</code></pre>
     <section id="editor">
       <h2>Editor</h2>
       <ul>
+        <li>Open <b>View → Snippets</b>. Type <code>ocif</code> in a Twig file and press <kbd>Tab</kbd>. A language-specific abbreviation takes precedence over a global one. Without an exact match, Tab works as usual.</li>
+        <li>Select code and choose Create snippet from selection in the context menu. A field looks like <code>${1:value}</code>. Reuse the same number to link occurrences. Navigate with <kbd>Tab</kbd> and <kbd>Shift+Tab</kbd>. Press <kbd>Esc</kbd> to finish.</li>
+        <li>Use <code>$SELECTION</code> to wrap selected code. Insertion expands <code>$FILENAME</code>, <code>$FILEPATH</code>, <code>$HOST</code> (remote profile), <code>$DATE</code> (YYYY-MM-DD) and <code>$CLIPBOARD</code> (clipboard text). Review the tab before you save. Insertion only changes the editor buffer.</li>
+        <li>The library is local. Export or import JSON to move templates between computers. Import keeps local entries when both the language and abbreviation match. Keep secrets out of templates.</li>
         <li>Opens files of 50 MB and more without delay and highlights about 200 languages.</li>
         <li>Search and replace in a file (<kbd>Ctrl+F</kbd>, <kbd>Ctrl+H</kbd>) or across the project (<kbd>Ctrl+Shift+F</kbd>), with regular expressions. Before replacing on disk, TrorPad keeps copies so the change can be undone.</li>
         <li>Drag the search window outside the editor. In Settings → Editor, set its transparency when unfocused from 0 to 90%. At 0% the window stays opaque.</li>

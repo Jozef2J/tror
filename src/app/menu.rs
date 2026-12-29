@@ -371,7 +371,7 @@ impl TrorApp {
                 if item(ui, tr!("Git · текущий проект"), "Ctrl+Shift+G", true) {
                     actions.push(Action::Scm);
                 }
-                for pane in [Pane::FileHistory, Pane::WorkLog, Pane::Publish, Pane::Drafts] {
+                for pane in [Pane::FileHistory, Pane::WorkLog, Pane::Publish, Pane::Drafts, Pane::Snippets] {
                     if item(ui, &pane.title(), "", true) {
                         actions.push(Action::Toggle(pane));
                     }

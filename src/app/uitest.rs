@@ -1824,3 +1824,46 @@ fn ui_search_transparency_setting() {
         assert_eq!(FindWindow::window_alpha(true, transparency), 255);
     }
 }
+
+#[test]
+#[ignore]
+fn ui_snippets_tab_in_editor_and_dock() {
+    let home = sandbox("snippets");
+    let file = home.join("header.twig");
+    std::fs::write(&file, "").unwrap();
+    let mut h = app();
+    h.state_mut().open_path(&file, 0.0);
+    h.run_steps(4);
+    let i = h.state().active;
+    let ctx = h.state().ctx.clone();
+    h.state_mut().run(Action::Show(Pane::Snippets), &ctx);
+    h.run_steps(3);
+    h.get_by_label("Поиск сниппетов");
+    let id = editor::editor_id(h.state().docs[i].id);
+    ctx.memory_mut(|m| m.request_focus(id));
+    h.run_steps(2);
+    h.event(egui::Event::Text("ocif".into()));
+    h.run_steps(2);
+    h.key_press(egui::Key::Tab);
+    h.run_steps(3);
+    assert_eq!(h.state().docs[i].selected_text(), "telephone");
+    h.event(egui::Event::Text("phone".into()));
+    h.run_steps(2);
+    assert_eq!(h.state().docs[i].text().matches("phone").count(), 2);
+    h.key_press(egui::Key::Tab);
+    h.run_steps(2);
+    assert_eq!(h.state().docs[i].selected_text(), "text_contact");
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Tab);
+    h.run_steps(2);
+    assert_eq!(h.state().docs[i].selected_text(), "phone");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    h.get_by_label("Поиск сниппетов");
+    h.get_by_label("Вставить в редактор").click();
+    h.run_steps(4);
+    assert_eq!(h.state().docs[i].selected_text(), "telephone");
+    h.key_press(egui::Key::Tab);
+    h.run_steps(2);
+    assert_eq!(h.state().docs[i].selected_text(), "text_contact");
+    assert_eq!(std::fs::read_to_string(file).unwrap(), "");
+}
