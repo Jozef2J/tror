@@ -16,6 +16,7 @@ mod block;
 mod input;
 mod layout;
 mod minimap;
+pub mod snippets;
 
 pub use input::copy_selection;
 use crate::theme::code_family;
@@ -171,6 +172,7 @@ pub struct View<'a> {
     pub line_spacing: f32,
     pub edit: Edit,
     pub macros: &'a mut Macro,
+    pub snippets: &'a mut snippets::Library,
     pub complete: &'a mut Completion,
     pub remote_symbol: fn(&Document,usize)->Option<String>,
     pub decos: &'a [Decoration],
@@ -213,7 +215,7 @@ impl Macro {
         let start = std::time::Instant::now();
         while self.play > 0 && start.elapsed() < std::time::Duration::from_millis(40) {
             let before = doc.char_to_line(doc.sel.1);
-            process_events(ui, doc, m, self.events.clone());
+            process_events(ui, doc, m, self.events.clone(), None);
             self.play -= 1;
             if self.until_end {
                 let line = doc.char_to_line(doc.sel.1);
@@ -320,6 +322,7 @@ pub fn show(ui: &mut Ui, doc: &mut Document, search: &mut SearchState, view: Vie
         edit,
         macros,
         complete,
+        snippets,
         decos,
         remote_symbol,
     } = view;
@@ -392,7 +395,7 @@ pub fn show(ui: &mut Ui, doc: &mut Document, search: &mut SearchState, view: Vie
                     tab: true,
                     horizontal_arrows: true,
                     vertical_arrows: true,
-                    escape: false,
+                    escape: snippets.editing(doc),
                 },
             )
         });
@@ -406,6 +409,10 @@ pub fn show(ui: &mut Ui, doc: &mut Document, search: &mut SearchState, view: Vie
         complete.close();
     } else if focused {
         let mut manual = false;
+        if snippets.editing(doc) {
+            complete.close();
+            complete.hide_hint();
+        }
         ui.input_mut(|i| {
             manual = i.consume_key(egui::Modifiers::CTRL, Key::Space);
             if complete.open {
@@ -425,14 +432,14 @@ pub fn show(ui: &mut Ui, doc: &mut Document, search: &mut SearchState, view: Vie
         if complete.open
             && ui.input_mut(|i| {
                 i.consume_key(egui::Modifiers::NONE, Key::Enter)
-                    | i.consume_key(egui::Modifiers::NONE, Key::Tab)
+                    | (!snippets.claims_tab(doc) && i.consume_key(egui::Modifiers::NONE, Key::Tab))
             })
         {
             complete.accept(doc);
         }
         let stepped = complete.open;
-        let typed = handle_events(ui, doc, &m, macros);
-        if doc.multi() {
+        let typed = handle_events(ui, doc, &m, macros, snippets);
+        if doc.multi() || snippets.editing(doc) {
             complete.close();
             complete.hide_hint();
         } else if manual {
@@ -446,7 +453,7 @@ pub fn show(ui: &mut Ui, doc: &mut Document, search: &mut SearchState, view: Vie
         } else if before != (doc.version, doc.sel) {
             complete.close();
         }
-        if !doc.multi() && (before != (doc.version, doc.sel) || manual) {
+        if !doc.multi() && !snippets.editing(doc) && (before != (doc.version, doc.sel) || manual) {
             complete.update_hint(doc);
         }
     } else {

@@ -55,17 +55,21 @@ pub(super) enum Typed {
     Backspace,
 }
 
-pub(super) fn handle_events(ui: &Ui, doc: &mut Document, m: &Metrics, macros: &mut Macro) -> Typed {
+pub(super) fn handle_events(ui: &Ui, doc: &mut Document, m: &Metrics, macros: &mut Macro, snippets: &mut snippets::Library) -> Typed {
     let events = ui.input(|i| i.events.clone());
     macros.feed(&events);
-    let typed = process_events(ui, doc, m, events);
+    let typed = process_events(ui, doc, m, events, Some(snippets));
     macros.replay(ui, doc, m);
     typed
 }
 
-pub(super) fn process_events(ui: &Ui, doc: &mut Document, m: &Metrics, events: Vec<Event>) -> Typed {
+pub(super) fn process_events(ui: &Ui, doc: &mut Document, m: &Metrics, events: Vec<Event>, mut snippets: Option<&mut snippets::Library>) -> Typed {
     let mut typed = Typed::None;
     for event in events {
+        if snippets.as_deref_mut().is_some_and(|s| s.event(ui.ctx(), doc, &event)) {
+            typed = Typed::None;
+            continue;
+        }
         if let Event::Key {
             key,
             pressed: true,
@@ -361,6 +365,11 @@ pub(super) fn context_items(ui: &mut Ui, doc: &mut Document, id: Id) {
     }
     if item(ui, tr!("Копировать"), keys("C"), selected) {
         copy_selection(ui.ctx(), doc, false);
+    }
+    if selected && !doc.multi() && !doc.has_block()
+        && item(ui, tr!("Создать сниппет из выделения"), String::new(), true)
+    {
+        ui.data_mut(|d| d.insert_temp(id.with("new_snippet"), true));
     }
     if item(ui, tr!("Вставить"), keys("V"), true) {
         ui.ctx().send_viewport_cmd(egui::ViewportCommand::RequestPaste);

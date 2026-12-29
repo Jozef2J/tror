@@ -17,6 +17,7 @@ impl eframe::App for TrorApp {
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_instance(ctx);
+        self.snippets.poll(ctx);
     }
 
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
@@ -809,6 +810,7 @@ impl eframe::App for TrorApp {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         self.settings.remember_open(&self.docs, self.active);
         eframe::set_value(storage, SETTINGS_KEY, &self.settings);
+        self.snippets.save(storage);
         eframe::set_value(storage, DOCK_KEY, &self.dock);
         eframe::set_value(storage, "assistant_permissions", &self.assistant);
     }

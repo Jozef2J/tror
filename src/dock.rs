@@ -29,6 +29,7 @@ pub enum Pane {
     Publish,
     Navigation,
     PluginAccess,
+    Snippets,
     Drafts,
     DraftSource(u64),
 }
@@ -102,6 +103,7 @@ impl Pane {
             Pane::Make => (240.0, 160.0),
             Pane::Settings | Pane::Diff => (320.0, 160.0),
             Pane::Preview => (200.0, 120.0),
+            Pane::Snippets => (280.0, 190.0),
             Pane::Drafts | Pane::PluginAccess | Pane::FileHistory | Pane::WorkLog => (248.0, 150.0),
             Pane::Plugin(_) => (180.0, 100.0),
         }
@@ -120,6 +122,7 @@ impl Pane {
         match self {
             Pane::FileHistory => tr!("История файла"),
             Pane::Publish => tr!("Выкладка"),
+            Pane::Snippets => tr!("Сниппеты"),
             Pane::Drafts => tr!("Восстановление"),
             Pane::DraftSource(_) => tr!("Оригинал"),
             Pane::PluginAccess => tr!("Доступ плагинов"),
@@ -146,7 +149,7 @@ impl Pane {
     fn zone(self) -> Zone {
         match self {
             Pane::Hosts | Pane::Hosts2 | Pane::HostsN(_) | Pane::Project | Pane::Project2 | Pane::FindFiles | Pane::FileHistory | Pane::WorkLog | Pane::Navigation => Zone::Left,
-            Pane::Console | Pane::Log | Pane::ServerSearch | Pane::Publish | Pane::PluginAccess | Pane::Drafts => Zone::Bottom,
+            Pane::Console | Pane::Log | Pane::ServerSearch | Pane::Publish | Pane::PluginAccess | Pane::Drafts | Pane::Snippets => Zone::Bottom,
             Pane::Plugin(key) => match plugin_pane(key).map(|p| p.1).as_deref() {
                 Some("bottom") => Zone::Bottom,
                 Some("center") => Zone::Center,
