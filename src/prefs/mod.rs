@@ -164,6 +164,7 @@ pub struct Settings {
     pub console_book: crate::console::CommandBook,
     pub tab_colors: BTreeMap<String, u8>,
     pub edit: Edit,
+    pub search_transparency: f32,
     pub restore: bool,
     pub autosave: bool,
     pub keep_session: bool,
@@ -236,6 +237,7 @@ impl Default for Settings {
             console_book:Default::default(),
             tab_colors: BTreeMap::new(),
             edit: Edit::default(),
+            search_transparency: SEARCH_TRANSPARENCY,
             restore: true,
             autosave: true,
             keep_session: true,
@@ -282,7 +284,18 @@ impl Default for Settings {
     }
 }
 
+const SEARCH_TRANSPARENCY: f32 = 72.5;
+const MAX_TRANSPARENCY: f32 = 90.0;
+
 impl Settings {
+    fn normalize_search_transparency(&mut self) {
+        self.search_transparency = if self.search_transparency.is_finite() {
+            self.search_transparency.clamp(0.0, MAX_TRANSPARENCY)
+        } else {
+            SEARCH_TRANSPARENCY
+        };
+    }
+
     fn migrate(&mut self) {
         if !self.migrated {
             self.migrated = true;
@@ -295,6 +308,7 @@ impl Settings {
             }
         }
         self.look.clamp();
+        self.normalize_search_transparency();
         self.scrollback = self.scrollback.clamp(500, 100_000);
         self.db_rows = self.db_rows.clamp(100, 100_000);
         self.connect_timeout = self.connect_timeout.clamp(3, 120);
@@ -1081,31 +1095,13 @@ impl Settings {
         toggle_row(ui, pal, &mut self.edit.line_numbers, tr!("Номера строк"), "");
         toggle_row(ui, pal, &mut self.edit.minimap, tr!("Мини-карта кода"), tr!("Перетаскивайте рамку или нажмите на нужный участок кода. Карта скрывается в узком редакторе и когда весь текст помещается на экране."));
         toggle_row(ui, pal, &mut self.edit.current_line, tr!("Подсвечивать строку с курсором"), "");
-        toggle_row(
-            ui,
-            pal,
-            &mut self.edit.blink,
-            tr!("Мигающий курсор"),
-            tr!("Без мигания окно в покое не перерисовывается совсем."),
-        );
+        toggle_row(ui, pal, &mut self.edit.blink, tr!("Мигающий курсор"), tr!("Без мигания окно в покое не перерисовывается совсем."));
         toggle_row(ui, pal, &mut self.edit.block_cursor, tr!("Курсор-блок вместо черты"), "");
         toggle_row(ui, pal, &mut self.edit.brackets, tr!("Подсвечивать парную скобку"), "");
-        toggle_row(
-            ui,
-            pal,
-            &mut self.edit.whitespace,
-            tr!("Показывать пробелы и табуляции"),
-            tr!("Пробел — точка, табуляция — стрелка."),
-        );
+        toggle_row(ui, pal, &mut self.edit.whitespace, tr!("Показывать пробелы и табуляции"), tr!("Пробел — точка, табуляция — стрелка."));
         toggle_row(ui, pal, &mut self.edit.guides, tr!("Линии отступов"), tr!("Вертикальные линии на каждом уровне отступа."));
         toggle_row(ui, pal, &mut self.edit.fold_marks, tr!("Значки сворачивания блоков"), "");
-        toggle_row(
-            ui,
-            pal,
-            &mut self.edit.past_end,
-            tr!("Прокрутка дальше последней строки"),
-            tr!("Последнюю строку можно поднять к верху окна."),
-        );
+        toggle_row(ui, pal, &mut self.edit.past_end, tr!("Прокрутка дальше последней строки"), tr!("Последнюю строку можно поднять к верху окна."));
         let mut ruler = self.edit.ruler as f32;
         if number_row(ui, pal, tr!("Вертикальная линейка, столбец"),
             tr!("0 — линейки нет. Без переноса строк."),
@@ -1115,6 +1111,10 @@ impl Settings {
         ) {
             self.edit.ruler = ruler as u16;
         }
+        number_row(ui, pal, tr!("Прозрачность окна поиска, %"),
+            tr!("Без фокуса от 0 до 90%. При 0 окно всегда непрозрачно."),
+            &mut self.search_transparency, (0.0, MAX_TRANSPARENCY), 0.5,
+        );
         heading(ui, pal, tr!("Отступы"), "");
         let mut tab = self.look.tab_width as f32;
         if number_row(ui, pal, tr!("Ширина табуляции, в пробелах"), "", &mut tab, (1.0, 16.0), 1.0) {

@@ -47,6 +47,7 @@ use crate::widgets::{
     Icon, dialog, dialog_button, icon_button, size_label, window_header,
 };
 
+const SITE_SCOPE: usize = usize::MAX - 1;
 const SETTINGS_KEY: &str = "tror";
 const DOCK_KEY: &str = "tror_dock";
 
@@ -119,6 +120,8 @@ enum Action {
     CheckUpdates,
     Help(bool),
     FindFiles,
+    SiteReplace,
+    Related(u64),
     SearchServer(usize),
     MacroRecord,
     MacroPlay,
@@ -326,6 +329,7 @@ pub struct TrorApp {
     assistant: plugins::Assistant,
     agent_feed: Vec<plugins::Activity>,
     plugin_panels: std::collections::HashMap<u64, plugins::PluginPanel>,
+    site: files::site::Site,
     find_files: crate::remote::findfiles::FindFiles,
     find_out: Option<crate::remote::findfiles::Out>,
     update: Updater,
@@ -480,6 +484,7 @@ impl TrorApp {
             assistant: cc.storage.and_then(|s|eframe::get_value(s, "assistant_permissions")).unwrap_or_default(),
             agent_feed: Vec::new(),
             plugin_panels: Default::default(),
+            site: Default::default(),
             find_files: Default::default(),
             find_out: None,
             update: Default::default(),
@@ -618,6 +623,7 @@ impl TrorApp {
             "help" => Action::Help(false),
             "compare_server" => Action::CompareServer,
             "find_files" => Action::FindFiles,
+            "site_replace" => Action::SiteReplace,
             "macro_record" => Action::MacroRecord,
             "macro_play" => Action::MacroPlay,
             _ => Action::Preview,
@@ -656,11 +662,20 @@ struct FindWindow {
     resize_start: Option<f32>,
     content: f32,
     placed: Option<egui::Pos2>,
-    faded: Option<bool>,
+    alpha: Option<u8>,
     focused: bool,
     on_top: Option<bool>,
     owned: bool,
     tries: u8,
+}
+
+impl FindWindow {
+    fn window_alpha(focused: bool, transparency: f32) -> u8 {
+        if focused {
+            return 255;
+        }
+        ((100.0 - transparency) * 255.0 / 100.0).round() as u8
+    }
 }
 
 impl Default for FindWindow {
@@ -675,7 +690,7 @@ impl Default for FindWindow {
             resize_start: None,
             content: 0.0,
             placed: None,
-            faded: None,
+            alpha: None,
             focused: false,
             on_top: None,
             owned: false,

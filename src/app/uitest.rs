@@ -15,7 +15,7 @@ pub(super) fn sandbox(name: &str) -> PathBuf {
     home
 }
 
-fn stored(state: &TrorApp) -> Option<PathBuf> {
+pub(super) fn stored(state: &TrorApp) -> Option<PathBuf> {
     state.remotes[0].store.path().map(Path::to_path_buf)
 }
 
@@ -1789,4 +1789,33 @@ fn ui_log_drag_tracks_pointer_and_tail_in_each_frame() {
     h.event(button(grip - egui::vec2(70., 0.), false));
     h.run_steps(2);
     assert!((bounds(&h).left() - rect.left() + 70.).abs() <= 1.);
+}
+
+#[test]
+#[ignore]
+fn ui_search_transparency_setting() {
+    sandbox("search_transparency");
+    let mut harness = app();
+    let state = harness.state_mut();
+    state.settings.show(&mut state.dock, Pane::Settings);
+    harness.run_steps(3);
+    let role = egui::accesskit::Role::TextInput;
+    harness.get_all_by_role(role).min_by(|a, b| a.rect().left().total_cmp(&b.rect().left())).unwrap().click();
+    harness.run_steps(2);
+    harness.get_all_by_role(role).min_by(|a, b| a.rect().left().total_cmp(&b.rect().left())).unwrap().type_text("прозрачность");
+    harness.run_steps(4);
+    harness.get_by_label_contains("Прозрачность окна поиска");
+    for (before, input, alpha) in [("72.5", "50", 128), ("50", "0", 255), ("0", "72,5", 70), ("72.5", "100", 26)] {
+        harness.get_all_by_role(role).find(|n| n.value().as_deref() == Some(before)).unwrap().click();
+        harness.run_steps(2);
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        harness.run_steps(2);
+        harness.event(egui::Event::Paste(input.into()));
+        harness.run_steps(2);
+        harness.key_press(egui::Key::Enter);
+        harness.run_steps(3);
+        let transparency = harness.state().settings.search_transparency;
+        assert_eq!(FindWindow::window_alpha(false, transparency), alpha);
+        assert_eq!(FindWindow::window_alpha(true, transparency), 255);
+    }
 }

@@ -540,6 +540,12 @@ impl Document {
         self.format_changed = false;
     }
 
+    pub fn has_file(&self) -> bool {
+        self.remote.is_some() || self.path.is_some()
+    }
+    pub fn prefix(&self, chars: usize) -> String {
+        self.rope.slice(..self.len().min(chars)).to_string()
+    }
     pub fn location(&self) -> Option<String> {
         if let Some((_, uri, _)) = &self.owner { return Some(uri.clone()); }
         match (&self.remote, &self.path) {

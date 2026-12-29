@@ -122,7 +122,7 @@ pub enum Out {
 
 #[derive(Default)]
 pub struct FindFiles {
-    pub focus: bool,
+    focus: bool,
     dirty: Vec<PathBuf>,
     dir: String,
     query: String,
@@ -308,6 +308,19 @@ impl FindFiles {
 
     pub fn has_hits(&self) -> bool {
         !self.hits.is_empty() || self.rx.is_some()
+    }
+
+    pub(crate) fn site_field(&mut self, ui: &mut Ui) -> bool {
+        let field = ui.add(
+            egui::TextEdit::singleline(&mut self.query)
+                .id_salt("site_query")
+                .hint_text(tr!("Найти на сайте"))
+                .desired_width(255.0),
+        );
+        if std::mem::take(&mut self.focus) {
+            field.request_focus();
+        }
+        field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
     }
 
     pub fn query(&self) -> &str {

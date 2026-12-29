@@ -4,6 +4,7 @@ pub(super) mod drafts;
 pub(super) mod history;
 pub(super) mod logs;
 pub(super) mod navigation;
+pub(super) mod site;
 
 impl TrorApp {
     pub(super) fn recover(&mut self) {

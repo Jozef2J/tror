@@ -21,7 +21,7 @@ mod dump;
 mod editor;
 mod engine;
 mod grid;
-mod search;
+pub(crate) mod search;
 mod history;
 mod import;
 mod sql;
@@ -49,6 +49,7 @@ enum Cmd {
     Export(Source, std::path::PathBuf),
     Import(Job),
     Search(Find),
+    Site(Find, Sender<Result<Hits, String>>, std::sync::Arc<std::sync::atomic::AtomicBool>),
     Structure(Source),
     Alter(Vec<String>, Source),
 }
@@ -126,6 +127,7 @@ enum Event {
     Progress(usize, usize),
     SqlProgress(usize, usize),
     Found(String, Hits, usize),
+    SiteDone,
     Structure(Box<structure::Structure>),
     Error(String),
     Closed(String),
@@ -326,48 +328,11 @@ fn serve(profile: DbProfile, ssh: Ssh, cmds: Receiver<Cmd>, events: Sender<Event
                     }
                 })
             }
-            Cmd::Search(find) => {
-                trace::client(format!("[DB] search in {}", find.schema));
-                let kind = engine.kind();
-                let tables = match &find.table {
-                    Some(table) => Ok(vec![table.clone()]),
-                    None => engine.tables(&find.schema),
-                };
-                tables.map(|tables| {
-                    let mut found = Vec::new();
-                    for table in &tables {
-                        let full = match kind {
-                            DbKind::Sqlite => kind.quote(table),
-                            _ => format!("{}.{}", kind.quote(&find.schema), kind.quote(table)),
-                        };
-                        let Ok(columns) = engine.query(&format!("SELECT * FROM {full} LIMIT 0"))
-                        else {
-                            continue;
-                        };
-                        if columns.columns.is_empty() {
-                            continue;
-                        }
-                        let condition = find.condition(kind, &columns.columns);
-                        let count = engine
-                            .query(&format!("SELECT COUNT(*) FROM {full} WHERE {condition}"))
-                            .ok()
-                            .and_then(|t| t.rows.first()?.first()?.as_deref()?.parse::<u64>().ok())
-                            .unwrap_or(0);
-                        if count > 0 {
-                            found.push((
-                                table.clone(),
-                                count,
-                                format!("SELECT * FROM {full} WHERE {condition} LIMIT 200"),
-                            ));
-                        }
-                    }
-                    trace::server(format!(
-                        "[DB] found in {} of {} tables",
-                        found.len(),
-                        tables.len()
-                    ));
-                    Event::Found(find.schema, found, tables.len())
-                })
+            Cmd::Search(find) => search::tables(&mut engine, &find, None)
+                .map(|(hits, total)| Event::Found(find.schema, hits, total)),
+            Cmd::Site(find, tx, stop) => {
+                let _ = tx.send(search::tables(&mut engine, &find, Some(&stop)).map(|pair| pair.0));
+                Ok(Event::SiteDone)
             }
             Cmd::Structure(source) => {
                 trace::client(format!("[DB] structure of {}.{}", source.schema, source.table));
@@ -480,6 +445,7 @@ pub struct DbPanel {
     structure: structure::State,
     find: Find,
     found: Option<(String, Hits)>,
+    site_session: std::sync::Arc<()>,
     tabs: Vec<tabs::Tab>,
     active_tab: usize,
     pending: std::collections::VecDeque<Option<usize>>,
@@ -640,6 +606,7 @@ impl DbPanel {
         std::thread::spawn(move || {
             serve(profile, ssh, cmds, events, &move || ctx.request_repaint())
         });
+        self.site_session = Default::default();
         self.conn = Some(Conn { tx, rx });
         self.version = None;
         self.schemas.clear();
@@ -739,6 +706,7 @@ impl DbPanel {
                         self.deliver(tab, table, source, keys, self.now);
                     }
                 }
+                Event::SiteDone => {}
                 Event::Found(schema, found, total) => {
                     let hits: u64 = found.iter().map(|f| f.1).sum();
                     self.status = if found.is_empty() {

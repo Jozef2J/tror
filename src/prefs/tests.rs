@@ -77,3 +77,20 @@ fn panel_layout_roundtrips() {
         assert_eq!(restored.layout, layout);
     }
 }
+
+#[test]
+fn search_transparency_roundtrips_and_migrates() {
+    let mut settings: Settings = ron::from_str("()").unwrap();
+    settings.migrate();
+    assert_eq!(settings.search_transparency, 72.5);
+    for (percent, expected) in [(0.0, 0.0), (25.5, 25.5), (90.0, 90.0), (100.0, 90.0), (-1.0, 0.0)] {
+        settings.search_transparency = percent;
+        let saved = ron::ser::to_string(&settings).unwrap();
+        let mut loaded: Settings = ron::from_str(&saved).unwrap();
+        loaded.migrate();
+        assert_eq!(loaded.search_transparency, expected);
+    }
+    settings.search_transparency = f32::NAN;
+    settings.migrate();
+    assert_eq!(settings.search_transparency, 72.5);
+}
