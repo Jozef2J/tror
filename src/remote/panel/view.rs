@@ -235,6 +235,8 @@ impl RemotePanel {
             let mut menu_row: Option<usize> = ui.data(|d| d.get_temp(menu_key));
             let row_h = 38.0;
             let height = (ui.available_height() - self.footer_h - 40.0).max(row_h * 2.0);
+            let rubber_band = ui.spacing().scroll.kinetic.rubber_band;
+            ui.spacing_mut().scroll.kinetic.rubber_band = false;
             ScrollArea::vertical()
                 .id_salt(("tror_profile_rows", self.id))
                 .max_height(height)
@@ -242,15 +244,20 @@ impl RemotePanel {
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     for &(index, ref name, ref address, production) in order.iter().map(|&i| &rows[i]) {
-                        let (rect, response) = ui.allocate_exact_size(
-                            egui::vec2(ui.available_width(), row_h),
-                            Sense::click(),
-                        );
+                        let (_, rect) = ui.allocate_space(egui::vec2(ui.available_width(), row_h));
+                        if !ui.is_rect_visible(rect) && menu_row != Some(index) {
+                            continue;
+                        }
+                        let row_id = list_id.with(("row", index, name));
+                        let response = ui.interact(rect, row_id, Sense::click());
+                        let hovered = ui.rect_contains_pointer(rect)
+                            && ui.input(|i| i.pointer.interact_pos().is_some_and(|p| p.y < rect.bottom()));
+                        let on_row = hovered || response.interact_pointer_pos().is_none();
                         let selected = index == self.selected;
                         let painter = ui.painter_at(rect);
                         if selected {
                             painter.rect_filled(rect, 6.0, pal.surface);
-                        } else if response.hovered() {
+                        } else if hovered {
                             painter.rect_filled(rect, 6.0, pal.crust);
                         }
                         crate::widgets::paint_glyph(
@@ -259,7 +266,7 @@ impl RemotePanel {
                             Icon::Server,
                             if selected { pal.accent } else { pal.subtext },
                         );
-                        let show_connect = selected || ui.rect_contains_pointer(rect);
+                        let show_connect = selected || hovered;
                         let buttons = if show_connect { 56.0 } else { 0.0 };
                         let text_right = rect.right() - 8.0 - buttons - if production { 14.0 } else { 0.0 };
                         let left = rect.left() + 32.0;
@@ -291,36 +298,42 @@ impl RemotePanel {
                                 egui::pos2(rect.right() - 30.0, rect.center().y - 12.0),
                                 egui::vec2(26.0, 24.0),
                             );
-                            let mut slot = ui.new_child(egui::UiBuilder::new().id_salt((self.id, index, "connect")).max_rect(at));
-                            pressed = icon_hint(&mut slot, pal, Icon::Connect, tr!("Подключить")).clicked();
+                            let mut button = |id, rect, icon, hint: &str| {
+                                let mut slot = ui.new_child(egui::UiBuilder::new().scope_id(id).max_rect(rect));
+                                let hit = icon_hint(&mut slot, pal, icon, hint);
+                                hit.clicked() && hit.interact_pointer_pos().is_none_or(|p| hovered && rect.contains(p))
+                            };
+                            pressed = button(row_id.with("connect"), at, Icon::Connect, tr!("Подключить"));
                             let edit = at.translate(egui::vec2(-28.0, 0.0));
-                            let mut slot = ui.new_child(egui::UiBuilder::new().id_salt((self.id, index, "edit")).max_rect(edit));
-                            if icon_hint(&mut slot, pal, Icon::Pencil, tr!("Изменить профиль")).clicked() {
+                            if button(row_id.with("edit"), edit, Icon::Pencil, tr!("Изменить профиль")) {
                                 action = Some(ProfileAction::Edit(index));
                             }
                         }
-                        let response = response.on_hover_text(tr!(
-                            "Двойной щелчок — подключиться. Правая кнопка — переименовать или удалить."
-                        ));
-                        if response.secondary_clicked() {
+                        if hovered {
+                            response.clone().on_hover_text(tr!(
+                                "Двойной щелчок — подключиться. Правая кнопка — переименовать или удалить."
+                            ));
+                        }
+                        if on_row && response.secondary_clicked() {
                             menu_row = Some(index);
                             ui.data_mut(|d| d.insert_temp(menu_key, index));
                         }
-                        if menu_row == Some(index)
+                        if menu_row == Some(index) && on_row
                             && let Some(a) =
                                 crate::widgets::profile_context(ui, pal, list_id, &response, index, name)
                         {
                             action = Some(a);
                         }
-                        if response.clicked() && action.is_none() {
+                        if on_row && response.clicked() && action.is_none() {
                             action = Some(ProfileAction::Select(index));
                         }
-                        if response.double_clicked() || pressed {
+                        if (on_row && response.double_clicked()) || pressed {
                             action = Some(ProfileAction::Select(index));
                             connect = true;
                         }
                     }
                 });
+            ui.spacing_mut().scroll.kinetic.rubber_band = rubber_band;
             let names: Vec<(String, String)> = rows
                 .iter()
                 .map(|(_, n, a, _)| (n.clone(), a.clone()))
@@ -909,6 +922,86 @@ fn parse_quick(text: &str) -> Option<Profile> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn host_rows_follow_the_pointer_during_scroll() {
+        use egui_kittest::kittest::Queryable;
+        let pal = crate::theme::palette(true, 0, &Default::default());
+        let mut panel = RemotePanel::new(9);
+        panel.store = Store::default();
+        for n in 0..60 {
+            panel.store.profiles.push(Profile::new(format!("host-{n:02}")));
+        }
+        panel.selected = 59;
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(260.0, 420.0))
+            .build_ui_state(|ui, panel: &mut RemotePanel| panel.profiles_view(ui, &pal), panel);
+        let pos = egui::pos2(105.0, 190.0);
+        h.hover_at(pos);
+        h.run_steps(3);
+        let mut seen = std::collections::BTreeSet::new();
+        let mut last_index = 0;
+        for direction in [-1.0, 1.0, -1.0] {
+            let mut last_origin = None;
+            for frame in 0..24 {
+                if frame < 12 && frame % 3 == 0 {
+                    h.event(egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Line,
+                        delta: egui::vec2(0.0, direction * 3.0),
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Wheel,
+                    });
+                }
+                h.run_steps(1);
+                let mut highlights = h.output().shapes.iter().filter_map(|s| match &s.shape {
+                    egui::epaint::Shape::Rect(r) if r.fill == pal.crust && r.rect.height() == 38.0 => Some(r.rect),
+                    _ => None,
+                });
+                let row = highlights.next().expect("missing host highlight");
+                assert!(highlights.next().is_none());
+                assert!(row.contains(pos), "{row:?} vs {pos:?}");
+                for label in [tr!("Подключить"), tr!("Изменить профиль")] {
+                    assert!(h.get_all_by_label(label).any(|n| (n.rect().center().y - row.center().y).abs() <= 1.0));
+                }
+                let index = h.output().shapes.iter().find_map(|s| match &s.shape {
+                    egui::epaint::Shape::Text(t) if row.contains(t.pos) => t.galley.text().strip_prefix("host-")?.parse::<usize>().ok(),
+                    _ => None,
+                }).unwrap();
+                let origin = row.top() - index as f32 * row.height();
+                if let Some(previous) = last_origin {
+                    assert!((origin - previous) * direction >= -0.1);
+                }
+                last_origin = Some(origin);
+                last_index = index;
+                seen.insert(index);
+                assert_eq!(h.state().selected, 59);
+                assert!(h.state().conn.is_none());
+            }
+        }
+        assert!(seen.len() > 5);
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton {
+                pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE,
+            });
+            h.run_steps(1);
+        }
+        assert_eq!(h.state().selected, last_index);
+        assert!(h.state().conn.is_none());
+
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, 2000.0),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Trackpad,
+        });
+        h.run_steps(2);
+        let first = h.output().shapes.iter().find_map(|s| match &s.shape {
+            egui::epaint::Shape::Text(t) if t.galley.text() == "host-00" => Some((t.pos.y, s.clip_rect.top())),
+            _ => None,
+        }).unwrap();
+        assert!((first.0 - first.1).abs() <= 8.0);
+    }
 
     #[test]
     fn host_addresses_expand_without_ellipsis() {
