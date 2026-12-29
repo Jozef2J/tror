@@ -428,10 +428,6 @@ impl TrorApp {
                 self.notify(tr!("Проверяю обновления…"), now);
             }
             Action::Related(id) => self.show_related(id, ctx),
-            Action::SiteReplace => {
-                self.run(Action::FindFiles, ctx);
-                self.open_site(true);
-            }
             Action::FindFiles => {
                 let seed = self.docs.get(self.active).and_then(|doc| {
                     let range = doc.selection();
@@ -445,9 +441,7 @@ impl TrorApp {
                 self.find.files = true;
                 self.find.focus = true;
                 self.find_files.show(seed);
-                if self.remotes.iter().any(|r| r.connected()) || self.db.site_label().is_some() {
-                    self.open_site(false);
-                }
+                self.site.links = None;
             }
             Action::SearchServer(index) => {
                 self.run(Action::FindFiles, ctx);

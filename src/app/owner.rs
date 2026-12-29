@@ -259,7 +259,17 @@ pub(crate) fn set_alpha(title: &str, alpha: u8) -> bool {
     }
     unsafe {
         let style = GetWindowLongPtrW(search.found, GWL_EXSTYLE);
-        SetWindowLongPtrW(search.found, GWL_EXSTYLE, style | WS_EX_LAYERED as isize);
+        let layered = WS_EX_LAYERED as isize;
+        if alpha == 255 {
+            if style & layered != 0 {
+                SetWindowLongPtrW(search.found, GWL_EXSTYLE, style & !layered);
+                return GetWindowLongPtrW(search.found, GWL_EXSTYLE) & layered == 0;
+            }
+            return true;
+        }
+        if style & layered == 0 {
+            SetWindowLongPtrW(search.found, GWL_EXSTYLE, style | layered);
+        }
         SetLayeredWindowAttributes(search.found, 0, alpha, LWA_ALPHA) != 0
     }
 }

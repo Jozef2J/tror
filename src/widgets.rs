@@ -110,6 +110,22 @@ pub fn form_field<'a>(text: &'a mut String, hint: impl Into<egui::WidgetText>) -
         .margin(egui::Margin::symmetric(8, 6))
 }
 
+pub fn search_option(ui: &mut Ui, pal: &Palette, value: &mut bool, label: &str, hint: &str) -> bool {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(24.0, 20.0), Sense::click());
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(hint);
+    let clicked = response.clicked();
+    if clicked {
+        *value = !*value;
+    }
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, *value, hint));
+    if *value || response.hovered() || response.has_focus() {
+        ui.painter().rect_filled(rect, 4.0, pal.surface_hover);
+    }
+    let color = if *value { pal.accent } else { pal.subtext };
+    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(12.0), color);
+    clicked
+}
+
 pub fn toggle(ui: &mut Ui, pal: &Palette, value: &mut bool, label: &str, hint: &str) -> bool {
     let text =
         RichText::new(label)

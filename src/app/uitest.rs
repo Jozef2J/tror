@@ -380,17 +380,22 @@ fn ui_find_and_replace_in_document() {
         assert!((rect.left() - original.left()).abs() <= 1.0);
         assert!((rect.right() - original.right()).abs() <= 1.0);
     };
-    for _ in 0..3 {
+    let expanded = harness.state().search.bar_height();
+    for _ in 0..6 {
         harness.get_by_label("Скрыть замену").click();
         for _ in 0..3 {
             harness.run_steps(1);
             check_position(&harness);
         }
+        assert!(harness.state().search.bar_height() < expanded);
+        assert!(harness.query_by_label("Заменить все").is_none());
         harness.get_by_label("Показать замену (Ctrl+H)").click();
         for _ in 0..3 {
             harness.run_steps(1);
             check_position(&harness);
         }
+        assert_eq!(harness.state().search.bar_height(), expanded);
+        harness.get_by_label("Заменить все");
     }
     let mut inputs: Vec<_> = harness
         .get_all_by_role(egui::accesskit::Role::TextInput)
@@ -442,7 +447,7 @@ fn ui_replace_one_respects_whole_word() {
         h.event(egui::Event::Text(value.into()));
         h.run_steps(2);
     }
-    h.get_by_label("ab").click();
+    h.get_by_label("Слово целиком").click();
     h.run_steps(3);
     let active = h.state().active;
     h.state_mut().docs[active].jump_to(3, 6);

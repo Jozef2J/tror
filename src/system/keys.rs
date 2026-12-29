@@ -106,7 +106,7 @@ pub fn keys_section(ui: &mut Ui, pal: &Palette, keys: KeysEdit, note: &mut Optio
         });
 }
 
-pub const COMMANDS: [(&str, &str, &str, bool); 56] = [
+pub const COMMANDS: [(&str, &str, &str, bool); 55] = [
     ("new", "Новый файл", "Ctrl+N", true),
     ("open", "Открыть файл", "Ctrl+O", true),
     ("open_folder", "Открыть папку", "Ctrl+Shift+O", true),
@@ -143,7 +143,6 @@ pub const COMMANDS: [(&str, &str, &str, bool); 56] = [
     ("fold_all", "Свернуть всё", "Alt+0", true),
     ("unfold_all", "Развернуть всё", "", true),
     ("find_files", "Найти в файлах проекта", "Ctrl+Shift+F", true),
-    ("site_replace", "Замена на сайте", "Ctrl+Shift+H", true),
     (
         "macro_record",
         "Запись макроса: начать или остановить",

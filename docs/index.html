@@ -169,8 +169,7 @@ brew install trorpad           # Linux</code></pre>
         <li>Opens files of 50 MB and more without delay and highlights about 200 languages.</li>
         <li>Search and replace in a file (<kbd>Ctrl+F</kbd>, <kbd>Ctrl+H</kbd>) or across the project (<kbd>Ctrl+Shift+F</kbd>), with regular expressions. Before replacing on disk, TrorPad keeps copies so the change can be undone.</li>
         <li>Drag the search window outside the editor. In Settings → Editor, set its transparency when unfocused from 0 to 90%. At 0% the window stays opaque.</li>
-        <li>Site search looks for text in a connected host folder, open tabs and the current database. Check the connections and choose sources under Search scope. Click a line to jump to it. For databases, a new tab shows up to 200 matching rows from the selected table.</li>
-        <li>Press <kbd>Ctrl+Shift+H</kbd> to replace on site. Select files and lines, review every replacement on those lines and confirm. Only UTF-8 text files on the host are changed, up to 64 per operation. The database and open tabs stay unchanged. If a conflict occurs, repeat the search or exclude the file. Choose Review rollback or open the activity log to restore backups.</li>
+        <li>In Files (<kbd>Ctrl+Shift+F</kbd>), select DB to search the connected database. Select a table in the results to see up to 200 matching rows. Database search is read-only.</li>
         <li>Choose Search → Related files or use the button next to the file path. TrorPad looks for common OpenCart, Bitrix and WordPress files and static relative references in PHP and HTML.</li>
         <li>Select text and press <kbd>Ctrl+F</kbd>. Spaces appear as ·, tabs as → and line breaks as ↵. Use <kbd>Alt+Enter</kbd> in either field to insert a line break. No regular expression is needed.</li>
         <li>Several cursors: <kbd>Ctrl</kbd>-click, <kbd>Ctrl+Alt+↓</kbd>, or <kbd>Alt</kbd>-drag for a column. <kbd>Tab</kbd> and <kbd>Shift+Tab</kbd> indent every selected line.</li>
@@ -191,8 +190,7 @@ brew install trorpad           # Linux</code></pre>
           <tr><td><kbd>Ctrl+S</kbd></td><td>Save (to the server for server files)</td></tr>
           <tr><td><kbd>Ctrl+Shift+T</kbd></td><td>Reopen a closed tab</td></tr>
           <tr><td><kbd>Ctrl+F</kbd> / <kbd>Ctrl+H</kbd></td><td>Find / replace</td></tr>
-          <tr><td><kbd>Ctrl+Shift+F</kbd></td><td>Find on site or in project files</td></tr>
-          <tr><td><kbd>Ctrl+Shift+H</kbd></td><td>Review and replace in host files</td></tr>
+          <tr><td><kbd>Ctrl+Shift+F</kbd></td><td>Find in files, open tabs or a database</td></tr>
           <tr><td><kbd>Ctrl+G</kbd></td><td>Go to line</td></tr>
           <tr><td><kbd>Ctrl+Shift+D</kbd> / <kbd>Ctrl+Shift+K</kbd></td><td>Duplicate / delete line</td></tr>
           <tr><td><kbd>Alt+↑</kbd> / <kbd>Alt+↓</kbd></td><td>Move line up / down</td></tr>

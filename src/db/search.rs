@@ -244,8 +244,12 @@ impl SiteRows {
 }
 
 impl DbPanel {
+    pub(crate) fn rows_current(&self, rows: &SiteRows) -> bool {
+        Arc::ptr_eq(&self.site_session, &rows.session) && self.site_label().as_ref() == Some(&rows.label)
+    }
+
     pub(crate) fn open_site_rows(&mut self, rows: &SiteRows, index: usize) -> bool {
-        if self.busy || self.conn.is_none() || self.modal_open() || !Arc::ptr_eq(&self.site_session, &rows.session) {
+        if self.busy || self.modal_open() || !self.rows_current(rows) {
             return false;
         }
         let Some((table, _, sql)) = rows.hits.get(index) else { return false };

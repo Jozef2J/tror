@@ -1288,8 +1288,15 @@ impl RemotePanel {
                     self.finished();
                     out.push(self.listing_failed(&path, &error));
                 }
-                Event::Listing { path, entries } => {
+                Event::Listing { path, via, entries } => {
                     self.finished();
+                    if let Some(alias) = via {
+                        if self.loading.remove(&alias) && !self.expanded.remove(&alias) {
+                            continue;
+                        }
+                        self.loading.remove(&path);
+                        self.filter.clear();
+                    }
                     out.push(PanelEvent::Listed {
                         profile: profile.clone(),
                         dir: path.clone(),

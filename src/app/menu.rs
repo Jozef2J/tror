@@ -275,10 +275,7 @@ impl TrorApp {
                 {
                     actions.push(Action::FindFiles);
                 }
-                if item(ui, tr!("Замена на сайте"), &key("site_replace"), true) {
-                    actions.push(Action::SiteReplace);
-                }
-                if item(ui, tr!("Связанные файлы"), "", has_doc)
+                if item(ui, tr!("Связанные файлы"), "", self.docs.get(self.active).is_some_and(Document::has_file))
                     && let Some(doc) = self.docs.get(self.active) {
                     actions.push(Action::Related(doc.id));
                 }

@@ -439,15 +439,6 @@ impl SearchState {
         let info = self.info(pal, selection);
         let s = self;
         let replacing = s.replacing;
-        let tiny = |ui: &mut egui::Ui, value: &mut bool, label: &str, hint: &str| -> bool {
-            let text = RichText::new(label).monospace().size(11.5).color(if *value { pal.accent } else { pal.faint });
-            let button = egui::Button::new(text).fill(if *value { pal.surface_hover } else { egui::Color32::TRANSPARENT });
-            let clicked = ui.add_sized(egui::vec2(24.0, 20.0), button).on_hover_text(hint).clicked();
-            if clicked {
-                *value = !*value;
-            }
-            clicked
-        };
         let field = |ui: &mut egui::Ui, width: f32, add: &mut dyn FnMut(&mut egui::Ui)| {
             let (rect, _) = ui.allocate_exact_size(egui::vec2(width, BAR_FIELD), Sense::hover());
             ui.painter().rect_filled(rect, 6.0, pal.surface);
@@ -521,13 +512,13 @@ impl SearchState {
                             s.pending = Some(if ui.input(|i| i.modifiers.shift) { Pending::Prev } else { Pending::Next });
                             query.request_focus();
                         }
-                        changed |= tiny(ui, &mut s.case, "Aa", tr!("Учитывать регистр"));
-                        changed |= tiny(ui, &mut s.word, "ab", tr!("Слово целиком"));
-                        if tiny(ui, &mut s.regex, ".*", tr!("Регулярное выражение")) {
+                        changed |= crate::widgets::search_option(ui, pal, &mut s.case, "Aa", tr!("Учитывать регистр"));
+                        changed |= crate::widgets::search_option(ui, pal, &mut s.word, "ab", tr!("Слово целиком"));
+                        if crate::widgets::search_option(ui, pal, &mut s.regex, ".*", tr!("Регулярное выражение")) {
                             s.extended = false;
                             changed = true;
                         }
-                        if tiny(ui, &mut s.extended, r"\n", tr!("Расширенный режим: \\n, \\r, \\t, \\0, \\xFF, \\uFFFF")) {
+                        if crate::widgets::search_option(ui, pal, &mut s.extended, r"\n", tr!("Расширенный режим: \\n, \\r, \\t, \\0, \\xFF, \\uFFFF")) {
                             s.regex = false;
                             if s.extended && s.query.contains(['\t', '\n', '\r']) {
                                 s.query = escape(&s.query);
@@ -551,6 +542,7 @@ impl SearchState {
         if ui.ctx().viewport_id() != egui::ViewportId::ROOT
             && ui.ctx().content_rect().height() + 1.0 < BAR_INSET + 2.0 * BAR_ROW + BAR_GAP
         {
+            ui.ctx().request_repaint();
             return out;
         }
         ui.add_space(BAR_GAP);
@@ -926,6 +918,10 @@ mod tests {
             assert!((rects[0].top() - (height - rects.last().unwrap().bottom())).abs() <= 2.0, "{rects:?}");
             for rect in &rects {
                 assert!(rect.bottom() <= height - 10.0, "{rect:?}");
+            }
+            for hint in [tr!("Учитывать регистр"), tr!("Слово целиком"), tr!("Регулярное выражение"), tr!("Расширенный режим: \\n, \\r, \\t, \\0, \\xFF, \\uFFFF")] {
+                let button = harness.get_by_label(hint).rect().translate(egui::Vec2::splat(-harness_margin));
+                assert!((button.center().y - rects[0].center().y).abs() <= 1.0, "{button:?} vs {rects:?}");
             }
             if replacing {
                 assert!(rects[1].top() - rects[0].bottom() >= BAR_GAP);
