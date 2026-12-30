@@ -259,3 +259,71 @@ fn live_drag_out_downloads_only_when_asked() {
     }
     assert_eq!(std::fs::read_to_string(&tops[0]).unwrap(), "aaa\n");
 }
+
+#[test]
+fn upload_result_opens_only_confirmed_files_or_the_destination_folder() {
+    use egui_kittest::{Harness, kittest::Queryable};
+    use std::sync::mpsc::channel;
+
+    let root = tempfile::tempdir().unwrap();
+    let folder = root.path().join("css");
+    std::fs::create_dir(&folder).unwrap();
+    for name in ["css/style.css", "a.php", "б.twig", "fail.js"] {
+        std::fs::write(root.path().join(name), name).unwrap();
+    }
+    for (names, expected, directory) in [
+        (vec!["a.php"], vec!["/site/a.php"], false),
+        (vec!["б.twig", "a.php"], vec!["/site/a.php", "/site/б.twig"], false),
+        (vec!["fail.js", "a.php"], vec!["/site/a.php"], false),
+        (vec!["fail.js"], vec![], false),
+        (vec!["css"], vec![], true),
+        (vec!["a.php", "css"], vec![], true),
+    ] {
+        let mut panel = RemotePanel::new(9);
+        let (tx, commands) = channel();
+        let (events, rx) = channel();
+        let profile = Profile::new("upload".into());
+        panel.conn = Some(Connection {
+            journal_host: remote::JournalHost::from(&profile),
+            profile: profile.name,
+            tx, rx, paths: Default::default(), hangup: Default::default(),
+        });
+        panel.connected = true;
+        panel.put_local(names.iter().map(|n| root.path().join(n)).collect(), "/site");
+        for _ in &names {
+            let Cmd::Upload { path, .. } = commands.try_recv().unwrap() else { panic!("expected upload") };
+            let event = if path.ends_with("fail.js") {
+                Event::Failed { path, error: "denied".into() }
+            } else {
+                Event::Uploaded { path, doc: None, change: None }
+            };
+            events.send(event).unwrap();
+            panel.poll();
+        }
+        panel.batch_tick();
+        assert!(panel.batch.as_ref().unwrap().finished.is_some());
+        assert!(commands.try_iter().all(|c| matches!(c, Cmd::List(_))));
+        let pal = crate::theme::palette(true, 0, &Default::default());
+        let mut h = Harness::builder().with_size(egui::vec2(320., 420.))
+            .with_context_setup(|ctx| crate::theme::install_fonts(ctx, None, None, &[], 4).unwrap())
+            .build_ui_state(move |ui, panel: &mut RemotePanel| panel.batch_window(ui.ctx(), &pal), panel);
+        h.run_steps(4);
+        assert_eq!(h.query_by_label(tr!("Открыть")).is_some(), !expected.is_empty(), "{names:?}");
+        assert_eq!(h.query_by_label(tr!("Открыть папку")).is_some(), directory, "{names:?}");
+        if directory {
+            h.get_by_label(tr!("Открыть папку")).click();
+            h.run_steps(3);
+            assert!(matches!(commands.try_recv(), Ok(Cmd::List(dir)) if dir == "/site"));
+        } else if !expected.is_empty() {
+            h.get_by_label(tr!("Открыть")).click();
+            h.run_steps(3);
+            assert!(h.state().batch.is_none());
+            for path in expected {
+                let cmd = commands.try_recv().unwrap();
+                assert!(matches!(cmd, Cmd::Editor(..)));
+                assert!(matches!(cmd.operation(), Cmd::Download(p) if p == path));
+            }
+        }
+        assert!(commands.try_recv().is_err());
+    }
+}

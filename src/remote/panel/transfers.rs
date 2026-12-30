@@ -205,7 +205,17 @@ impl RemotePanel {
         let retry = !batch.failed.is_empty() && !self.failed.is_empty();
         let folder = batch.folder.clone();
         let target = batch.target.clone();
-        let remote_dir = (batch.uploads && !batch.downloads).then(|| target.clone());
+        let open_files = !batch.downloads && batch.uploaded_files.as_ref().is_some_and(|(host, paths)| {
+            !paths.is_empty() && self.journal_host() == Some(host)
+        });
+        let remote_dir = batch.uploads && !batch.downloads && batch.uploaded_files.is_none();
+        let open_label = if open_files {
+            Some(tr!("Открыть"))
+        } else if folder.is_some() || remote_dir {
+            Some(tr!("Открыть папку"))
+        } else {
+            None
+        };
         let title = batch.noun();
         let (files, done, total) = (batch.files, batch.done, batch.total);
         let mut action = None;
@@ -301,8 +311,8 @@ impl RemotePanel {
                             {
                                 action = Some(3);
                             }
-                            if (folder.is_some() || remote_dir.is_some())
-                                && ui.add(crate::widgets::secondary(tr!("Открыть папку"), pal).min_size(crate::widgets::ACTION)).clicked()
+                            if let Some(label) = open_label
+                                && ui.add(crate::widgets::secondary(label, pal).min_size(crate::widgets::ACTION)).clicked()
                             {
                                 action = Some(4);
                             }
@@ -337,11 +347,18 @@ impl RemotePanel {
                 }
                 self.retry_failed();
             }
+            Some(4) if open_files => {
+                if let Some((_, files)) = self.batch.take().and_then(|mut b| b.uploaded_files.take()) {
+                    for path in files {
+                        self.open_remote(path);
+                    }
+                }
+            }
             Some(4) => {
                 if let Some(folder) = &folder {
                     let _ = crate::text::preview::open_folder(folder);
-                } else if let Some(dir) = remote_dir {
-                    self.list(dir);
+                } else if remote_dir {
+                    self.list(target);
                 }
             }
             Some(5) => self.batch = None,

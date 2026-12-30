@@ -228,6 +228,7 @@ impl RemotePanel {
             );
             let batch = self.batch();
             batch.downloads |= !plan.down.is_empty();
+            batch.uploaded_files = None;
             batch.uploads |= !plan.up.is_empty();
             batch.target = dialog.remote_root.clone();
             batch.folder = Some(dialog.local_root.clone());
