@@ -132,6 +132,7 @@ struct Batch {
     target: String,
     downloads: bool,
     uploads: bool,
+    uploaded_files: Option<(remote::JournalHost, BTreeSet<String>)>,
     start: std::time::Instant,
     files: usize,
     done: usize,
@@ -165,6 +166,7 @@ impl Batch {
             target: String::new(),
             downloads: false,
             uploads: false,
+            uploaded_files: None,
             start: std::time::Instant::now(),
             files: 0,
             done: 0,
@@ -996,6 +998,7 @@ impl RemotePanel {
 
     fn put_local(&mut self, paths: Vec<PathBuf>, dir: &str) {
         let mut files: Vec<(PathBuf, String)> = Vec::new();
+        let mut includes_folder = false;
         let mut stack: Vec<(PathBuf, String)> = paths
             .into_iter()
             .filter_map(|p| {
@@ -1008,6 +1011,7 @@ impl RemotePanel {
                 files.push((local, relative));
                 continue;
             }
+            includes_folder = true;
             match std::fs::read_dir(&local) {
                 Ok(entries) => {
                     for entry in entries.flatten() {
@@ -1029,7 +1033,13 @@ impl RemotePanel {
             _ => tf!("файлов: {}", "files: {}", files.len()),
         };
         self.push_log(tf!("Загрузка начата: {what} → {dir}", "Upload started: {what} → {dir}"), false);
+        let host = self.journal_host().cloned();
         let batch = self.batch();
+        if includes_folder || batch.downloads {
+            batch.uploaded_files = None;
+        } else if !batch.uploads {
+            batch.uploaded_files = host.map(|h| (h, BTreeSet::new()));
+        }
         batch.uploads = true;
         if batch.target.is_empty() || batch.downloads {
             batch.target = dir.to_owned();
@@ -1449,6 +1459,9 @@ impl RemotePanel {
                     {
                         batch.done += 1;
                         batch.bytes += size;
+                        if let Some((_, files)) = &mut batch.uploaded_files {
+                            files.insert(path.clone());
+                        }
                         let refresh = !batch.sizes.keys().any(|p| remote::parent(p) == dir);
                         if !batch.cancelled && !self.no_times
                             && let Some(mtime) = batch.upload_times.remove(&path)

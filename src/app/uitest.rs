@@ -1867,3 +1867,43 @@ fn ui_snippets_tab_in_editor_and_dock() {
     assert_eq!(h.state().docs[i].selected_text(), "text_contact");
     assert_eq!(std::fs::read_to_string(file).unwrap(), "");
 }
+
+#[test]
+#[ignore]
+fn live_open_uploaded_files_in_remote_tabs() {
+    use crate::remote::{Profile, Protocol};
+    let home = sandbox("uploaded-files");
+    let mut h = app();
+    let ctx = h.state().ctx.clone();
+    let panel = &mut h.state_mut().remotes[0];
+    panel.store.profiles.push(Profile {
+        protocol: Protocol::Ftp,
+        host: "127.0.0.1".into(),
+        port: std::env::var("TROR_TEST_UPLOAD_PORT").unwrap().parse().unwrap(),
+        user: "jozef".into(),
+        password: "secret".into(),
+        ..Profile::new("upload".into())
+    });
+    panel.connect_named(&ctx, "upload");
+    wait(&mut h, "подключение FTP", |h| h.state().remotes[0].connected());
+    let style = format!("tror-{}-style.css", std::process::id());
+    let twig = format!("tror-{}-шаблон.twig", std::process::id());
+    let first = home.join(&style);
+    let second = home.join(&twig);
+    std::fs::write(&first, "body {}").unwrap();
+    std::fs::write(&second, "{{ text }}").unwrap();
+    h.state_mut().remotes[0].upload_local_to(vec![first.clone(), second.clone()], "/www");
+    wait(&mut h, "завершение загрузки", |h| h.query_by_label("Открыть").is_some());
+    h.run_steps(3);
+    std::fs::remove_file(first).unwrap();
+    std::fs::remove_file(second).unwrap();
+    h.get_by_label("Открыть").click();
+    wait(&mut h, "две удалённые вкладки", |h| h.state().docs.iter().filter(|d| d.remote.is_some()).count() == 2);
+    for (name, body) in [(style, "body {}"), (twig, "{{ text }}")] {
+        let path = format!("/www/{name}");
+        let doc = h.state().docs.iter().find(|d| {
+            d.remote.as_ref().is_some_and(|(host, p)| host == "upload" && p == &path)
+        }).unwrap();
+        assert_eq!(doc.text(), body);
+    }
+}
