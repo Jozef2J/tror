@@ -367,7 +367,7 @@ mod tests {
         panel.conn = Some(remote::Connection {
             profile: profile.name.clone(),
             journal_host: remote::JournalHost::from(&profile),
-            tx, rx, hangup: Default::default(),
+            tx, rx, paths: Default::default(), hangup: Default::default(),
         });
         panel.connected = true;
         let dir = tempfile::tempdir().unwrap();
@@ -445,7 +445,7 @@ mod tests {
         panel.conn = Some(remote::Connection {
             profile: profile.name.clone(),
             journal_host: remote::JournalHost::from(&profile),
-            tx, rx, hangup: Arc::new(AtomicBool::new(false)),
+            tx, rx, paths: Default::default(), hangup: Arc::new(AtomicBool::new(false)),
         });
         panel.connected = true;
         let mut dialog = remote::sync::Dialog::new("/site".into(), root.clone(), String::new(), false);

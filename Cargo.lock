@@ -4749,7 +4749,7 @@ dependencies = [
 
 [[package]]
 name = "trorpad"
-version = "0.75.0"
+version = "0.75.1"
 dependencies = [
  "aes",
  "apple-native-keyring-store",

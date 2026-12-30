@@ -7,7 +7,7 @@ pub(super) enum Backend {
         socket: Option<TcpStream>,
         chunk: usize,
     },
-    Ftp(Box<suppaftp::NativeTlsFtpStream>),
+    Ftp(Box<suppaftp::NativeTlsFtpStream>, FtpPaths),
 }
 
 pub(super) fn connect_sftp(
@@ -35,7 +35,7 @@ pub(super) fn connect_sftp(
             .realpath(Path::new("."))
             .map(|p| p.to_string_lossy().replace('\\', "/"))
             .unwrap_or_else(|_| "/".into()),
-        Backend::Ftp(_) => "/".into(),
+        Backend::Ftp(..) => "/".into(),
     };
     Ok((backend, home, accepted))
 }
@@ -162,6 +162,68 @@ fn ftp_target(dir: &str, name: &str, target: &str) -> Option<String> {
     (path != join(dir, name)).then_some(path)
 }
 
+#[derive(Clone, Default)]
+pub(super) struct FtpPaths(Arc<std::sync::Mutex<BTreeMap<String, Link>>>);
+
+struct Link {
+    reported: Option<String>,
+    directory: String,
+}
+
+impl FtpPaths {
+    fn resolve<'a>(&self, path: &'a str, directory: bool) -> std::borrow::Cow<'a, str> {
+        let links = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if links.is_empty() || path.split('/').any(|p| matches!(p, "." | "..")) {
+            return path.into();
+        }
+        let mut prefix = path;
+        loop {
+            if (directory || prefix != path) && let Some(link) = links.get(prefix) {
+                let suffix = &path[prefix.len()..];
+                if suffix.is_empty() {
+                    return link.directory.clone().into();
+                }
+                return format!("{}{}", link.directory.trim_end_matches('/'), suffix).into();
+            }
+            let Some((dir, _)) = prefix.rsplit_once('/') else { break };
+            prefix = dir;
+        }
+        path.into()
+    }
+
+    fn remember(&self, alias: &str, reported: Option<&str>, directory: &str) {
+        let mut links = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if links.get(alias).is_some_and(|link| link.directory != directory) {
+            let prefix = format!("{alias}/");
+            links.retain(|p, _| !p.starts_with(&prefix));
+        }
+        if directory == alias {
+            links.remove(alias);
+        } else {
+            links.insert(alias.to_owned(), Link {
+                reported: reported.map(str::to_owned),
+                directory: directory.to_owned(),
+            });
+        }
+    }
+
+    fn reconcile(&self, dir: &str, entries: &[Entry]) {
+        let mut links = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if links.is_empty() { return; }
+        let mut removed = Vec::new();
+        links.retain(|path, link| {
+            let keep = parent(path) != dir || entries.iter().any(|e| {
+                e.link && e.is_dir && e.name == file_name(path) && e.link_target == link.reported
+            });
+            if !keep { removed.push(format!("{path}/")); }
+            keep
+        });
+        if !removed.is_empty() {
+            links.retain(|path, _| !removed.iter().any(|prefix| path.starts_with(prefix)));
+        }
+    }
+}
+
 fn link_paths(alias: &str, target: &str) -> Vec<String> {
     let Some(path) = ftp_target(&parent(alias), file_name(alias), target) else {
         return Vec::new();
@@ -186,6 +248,7 @@ fn link_paths(alias: &str, target: &str) -> Vec<String> {
             paths.push(candidate);
         }
     }
+    paths.rotate_left(1);
     paths
 }
 
@@ -334,7 +397,7 @@ pub(super) fn connect_ftp(profile: &Profile) -> Result<(Backend, String), String
     ftp.transfer_type(suppaftp::types::FileType::Binary)
         .map_err(|e| e.to_string())?;
     let home = ftp.pwd().unwrap_or_else(|_| "/".into());
-    Ok((Backend::Ftp(Box::new(ftp)), home))
+    Ok((Backend::Ftp(Box::new(ftp), FtpPaths::default()), home))
 }
 
 pub(super) const CHUNK: usize = 64 * 1024;
@@ -387,38 +450,51 @@ impl Backend {
         alias: &str,
         target: Option<&str>,
         direct: bool,
+        expand: bool,
         alive: &dyn Fn(),
     ) -> Result<(String, Vec<Entry>), String> {
-        let mut last = String::new();
-        if !direct || !matches!(self, Backend::Ftp(_)) {
-            match self.list_entries(alias, false, alive) {
-                Ok(entries) => return Ok((alias.to_owned(), entries)),
-                Err(error) if link_denied(&error) => last = error,
-                Err(error) => return Err(error),
-            }
-        }
-        let Backend::Ftp(ftp) = self else { return Err(last) };
-        let details;
-        let raw = match target {
-            Some(target) => target,
-            None if LISTING.get().mlsd != Some(false) => {
-                let Ok(line) = ftp.mlst(Some(alias)) else { return Err(last) };
-                details = line;
-                let Some(path) = mlsd_target(&details) else { return Err(last) };
-                path
-            }
-            None => return Err(last),
+        let Backend::Ftp(ftp, paths) = self else {
+            return Ok((alias.to_owned(), self.list_entries(alias, false, alive)?));
         };
-        for dir in link_paths(alias, raw) {
+        let paths = paths.clone();
+        let physical = paths.resolve(alias, false);
+        let details = if target.is_none() && LISTING.get().mlsd != Some(false) {
+            ftp.mlst(Some(physical.as_ref())).ok()
+        } else {
+            None
+        };
+        let raw = target.or_else(|| details.as_deref().and_then(mlsd_target));
+        let mut candidates = raw.map(|s| link_paths(&physical, s)).unwrap_or_default();
+        if !direct {
+            let at = if candidates.len() > 1 { candidates.len() - 1 } else { 0 };
+            candidates.insert(at, physical.to_string());
+        }
+        let mut last = String::new();
+        for dir in candidates {
             alive();
-            trace::client(format!("[FTP] following directory link {alias} -> {dir}"));
-            match self.list_entries(&dir, false, alive) {
+            if dir != alias {
+                trace::client(format!("[FTP] following directory link {alias} -> {dir}"));
+            }
+            match self.read_entries(&dir, false, true, alive) {
+                Ok(entries) if expand => {
+                    paths.remember(alias, target, &dir);
+                    paths.reconcile(alias, &entries);
+                    return Ok((alias.to_owned(), entries));
+                }
                 Ok(entries) => return Ok((dir, entries)),
-                Err(error) if link_denied(&error) => last = format!("{alias} -> {dir}: {error}"),
+                Err(error) if link_denied(&error) => last = error,
                 Err(error) => return Err(format!("{alias} -> {dir}: {error}")),
             }
         }
         Err(last)
+    }
+
+    pub(super) fn browse(&mut self, path: &str, alive: &dyn Fn()) -> Result<Vec<Entry>, String> {
+        let Backend::Ftp(_, paths) = self else { return self.list_entries(path, false, alive) };
+        let paths = paths.clone();
+        let entries = self.read_entries(&paths.resolve(path, true), false, true, alive)?;
+        paths.reconcile(path, &entries);
+        Ok(entries)
     }
 
     pub(super) fn list(&mut self, path: &str) -> Result<Vec<Entry>, String> {
@@ -426,6 +502,14 @@ impl Backend {
     }
 
     pub(super) fn list_entries(&mut self, path: &str, strict: bool, alive: &dyn Fn()) -> Result<Vec<Entry>, String> {
+        if let Backend::Ftp(_, paths) = self {
+            let dir = paths.resolve(path, true);
+            return self.read_entries(&dir, strict, false, alive);
+        }
+        self.read_entries(path, strict, false, alive)
+    }
+
+    fn read_entries(&mut self, path: &str, strict: bool, browse: bool, alive: &dyn Fn()) -> Result<Vec<Entry>, String> {
         let mut incomplete = false;
         let mut entries = match self {
             Backend::Sftp { sftp, .. } => sftp
@@ -464,7 +548,7 @@ impl Backend {
                     })
                 })
                 .collect::<Vec<_>>(),
-            Backend::Ftp(ftp) => {
+            Backend::Ftp(ftp, _) => {
                 let mut opts = LISTING.get();
                 let mut files = None;
                 let mut targets = BTreeMap::new();
@@ -535,6 +619,14 @@ impl Backend {
                             .collect()
                     }
                 };
+                let known: BTreeMap<_, _> = if browse && !targets.is_empty() {
+                    files.iter()
+                        .filter(|f| !f.is_symlink() && !links.contains(f.name()))
+                        .map(|f| (join(path, f.name()), (f.is_directory(), f.size() as u64)))
+                        .collect()
+                } else {
+                    BTreeMap::new()
+                };
                 let mut moved = false;
                 let mut entries = Vec::with_capacity(files.len());
                 for f in files {
@@ -542,7 +634,17 @@ impl Backend {
                     let mut is_dir = f.is_directory();
                     let mut size = f.size() as u64;
                     let mut unresolved = false;
-                    if link && !is_dir {
+                    let link_target = targets.get(f.name()).and_then(|target| ftp_target(path, f.name(), target));
+                    if link && browse {
+                        if let Some(&(dir, bytes)) = link_target.as_ref().and_then(|t| known.get(t)) {
+                            is_dir = dir;
+                            size = bytes;
+                        } else {
+                            unresolved = !is_dir && (f.is_symlink() || link_target.as_ref()
+                                .is_some_and(|target| link_paths(&join(path, f.name()), target).len() > 1));
+                            is_dir |= unresolved;
+                        }
+                    } else if link && !is_dir {
                         let alias = join(path, f.name());
                         match ftp.cwd(&alias) {
                             Ok(_) => {
@@ -569,7 +671,7 @@ impl Backend {
                         is_dir,
                         link,
                         unresolved,
-                        link_target: targets.get(f.name()).and_then(|target| ftp_target(path, f.name(), target)),
+                        link_target,
                         size,
                         mtime: f
                             .modified()
@@ -629,7 +731,9 @@ impl Backend {
                     progress(data.len() as u64, total);
                 }
             }
-            Backend::Ftp(ftp) => {
+            Backend::Ftp(ftp, paths) => {
+                let path = paths.resolve(path, false);
+                let path = path.as_ref();
                 let total = ftp.size(path).unwrap_or(0) as u64;
                 ftp.retr(path, |reader| {
                     while !cancel.load(Ordering::Relaxed) {
@@ -669,13 +773,14 @@ impl Backend {
                 }
                 file.close().map_err(|e| e.to_string())
             }
-            Backend::Ftp(ftp) => {
+            Backend::Ftp(ftp, paths) => {
+                let path = paths.resolve(path, false);
                 let mut reader = Counting {
                     data,
                     done: 0,
                     progress,
                 };
-                ftp.put_file(path, &mut reader)
+                ftp.put_file(path.as_ref(), &mut reader)
                     .map(|_| ())
                     .map_err(|e| e.to_string())
             }
@@ -733,7 +838,7 @@ impl Backend {
             Backend::Sftp { sftp, .. } => sftp
                 .mkdir(Path::new(path), 0o755)
                 .map_err(|e| e.to_string()),
-            Backend::Ftp(ftp) => ftp.mkdir(path).map_err(|e| e.to_string()),
+            Backend::Ftp(ftp, paths) => ftp.mkdir(paths.resolve(path, false).as_ref()).map_err(|e| e.to_string()),
         }
     }
 
@@ -742,7 +847,7 @@ impl Backend {
             Backend::Sftp { sftp, .. } => sftp
                 .rename(Path::new(from), Path::new(to), None)
                 .map_err(|e| e.to_string()),
-            Backend::Ftp(ftp) => ftp.rename(from, to).map_err(|e| e.to_string()),
+            Backend::Ftp(ftp, paths) => ftp.rename(paths.resolve(from, false).as_ref(), paths.resolve(to, false).as_ref()).map_err(|e| e.to_string()),
         }
     }
 
@@ -754,8 +859,8 @@ impl Backend {
             (Backend::Sftp { sftp, .. }, false) => {
                 sftp.unlink(Path::new(path)).map_err(|e| e.to_string())
             }
-            (Backend::Ftp(ftp), true) => ftp.rmdir(path).map_err(|e| e.to_string()),
-            (Backend::Ftp(ftp), false) => ftp.rm(path).map_err(|e| e.to_string()),
+            (Backend::Ftp(ftp, paths), true) => ftp.rmdir(paths.resolve(path, false).as_ref()).map_err(|e| e.to_string()),
+            (Backend::Ftp(ftp, paths), false) => ftp.rm(paths.resolve(path, false).as_ref()).map_err(|e| e.to_string()),
         }
     }
 
@@ -764,7 +869,7 @@ impl Backend {
             Backend::Sftp { sftp, .. } => sftp
                 .lstat(Path::new(path))
                 .ok().is_none_or(|s| s.file_type().is_symlink()),
-            Backend::Ftp(_) => self.list(&parent(path))
+            Backend::Ftp(..) => self.list(&parent(path))
                 .ok()
                 .and_then(|entries| entries.into_iter().find(|e| e.name == file_name(path)))
                 .is_none_or(|entry| entry.link),
@@ -797,7 +902,7 @@ impl Backend {
                     is_dir: stat.is_dir(),
                 })
             }
-            Backend::Ftp(_) => {
+            Backend::Ftp(..) => {
                 let dir = parent(path);
                 let name = file_name(path).to_owned();
                 let entry = self
@@ -834,8 +939,8 @@ impl Backend {
                     },
                 )
                 .map_err(|e| e.to_string()),
-            Backend::Ftp(ftp) => ftp
-                .site(format!("CHMOD {:o} {path}", mode & 0o7777))
+            Backend::Ftp(ftp, paths) => ftp
+                .site(format!("CHMOD {:o} {}", mode & 0o7777, paths.resolve(path, false)))
                 .map(|_| ())
                 .map_err(|e| e.to_string()),
         }
@@ -930,7 +1035,8 @@ impl Backend {
                 )
                 .map_err(|e| e.to_string())
             }
-            Backend::Ftp(ftp) => {
+            Backend::Ftp(ftp, paths) => {
+                let path = paths.resolve(path, false);
                 let stamp = chrono::DateTime::from_timestamp(mtime as i64, 0)
                     .map(|d| d.format("%Y%m%d%H%M%S").to_string())
                     .unwrap_or_default();
@@ -947,7 +1053,7 @@ impl Backend {
     pub(super) fn socket(&self) -> Option<TcpStream> {
         match self {
             Backend::Sftp { socket, .. } => socket.as_ref().and_then(|s| s.try_clone().ok()),
-            Backend::Ftp(ftp) => ftp.get_ref().try_clone().ok(),
+            Backend::Ftp(ftp, _) => ftp.get_ref().try_clone().ok(),
         }
     }
 
@@ -963,7 +1069,7 @@ impl Backend {
                 session.set_timeout(3000);
                 let _ = session.disconnect(None, "bye", None);
             }
-            Backend::Ftp(ftp) => {
+            Backend::Ftp(ftp, _) => {
                 let _ = ftp.quit();
             }
         }
@@ -975,7 +1081,7 @@ impl Backend {
                 .realpath(Path::new("."))
                 .map(|_| ())
                 .map_err(|e| e.to_string()),
-            Backend::Ftp(ftp) => ftp.noop().map_err(|e| e.to_string()),
+            Backend::Ftp(ftp, _) => ftp.noop().map_err(|e| e.to_string()),
         }
     }
 }
@@ -1095,10 +1201,43 @@ mod tests {
     }
 
     #[test]
+    fn ftp_link_paths_are_scoped_to_the_session_and_only_redirect_children() {
+        let paths = FtpPaths::default();
+        let lane = paths.clone();
+        let alias = "/магазин.рф/bitrix";
+        let target = "/var/www/account/data/www/xn--80aidl4ailj4g.xn--p1ai/bitrix";
+        let candidates = link_paths(alias, target);
+        assert_eq!(candidates[0], "/xn--80aidl4ailj4g.xn--p1ai/bitrix");
+        paths.remember(alias, Some(target), &candidates[0]);
+        assert_eq!(paths.resolve(alias, false), alias);
+        assert_eq!(lane.resolve(alias, true), candidates[0]);
+        let nested = join(alias, "modules");
+        paths.remember(&nested, Some("/other"), "/other");
+        assert_eq!(lane.resolve(&nested, false), join(&candidates[0], "modules"));
+        let file = join(&nested, "main.php");
+        assert_eq!(lane.resolve(&file, false), "/other/main.php");
+        assert_eq!(FtpPaths::default().resolve(&file, false), file);
+        for p in ["/магазин.рф/bitrix2/file", "/магазин.рф/bitrix/../file"] {
+            assert_eq!(paths.resolve(p, false), p);
+        }
+        let mut entry = Entry { name:"bitrix".into(), link:true, is_dir:true, link_target:Some(target.into()), ..Default::default() };
+        paths.reconcile("/магазин.рф", std::slice::from_ref(&entry));
+        assert_eq!(paths.resolve(&file, false), "/other/main.php");
+        entry.link_target = Some("/new".into());
+        paths.reconcile("/магазин.рф", &[entry]);
+        assert_eq!(lane.resolve(&file, false), file);
+        paths.remember(alias, Some("/"), "/");
+        assert_eq!(lane.resolve(alias, true), "/");
+        assert_eq!(lane.resolve(&file, false), "/modules/main.php");
+        paths.reconcile("/магазин.рф", &[]);
+        assert_eq!(lane.resolve(&file, false), file);
+    }
+
+    #[test]
     fn ftp_link_candidates_keep_the_site_and_the_entire_suffix() {
         let path = "/shop/upload";
         let target = "/var/www/account/data/www/xn--80aswg.xn--p1ai/upload/photo 1";
-        assert_eq!(link_paths(path, target), [target, "/xn--80aswg.xn--p1ai/upload/photo 1", "/сайт.рф/upload/photo 1"]);
+        assert_eq!(link_paths(path, target), ["/xn--80aswg.xn--p1ai/upload/photo 1", "/сайт.рф/upload/photo 1", target]);
         for literal in ["/var/shared/site.org/upload", "/var/www/u/data/www/local/upload", "/var/www/u/data/www/xn--.org/f"] {
             assert_eq!(link_paths(path, literal), [literal]);
         }

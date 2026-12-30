@@ -1,8 +1,8 @@
 use super::*;
 
 #[test]
-fn denied_ftp_directory_links_open_the_reported_sibling() {
-    use std::io::{BufRead, BufReader, Write};
+fn ftp_directory_links_keep_the_tree_and_read_the_reported_sibling() {
+    use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
     use std::time::{Duration, Instant};
 
@@ -29,8 +29,11 @@ fn denied_ftp_directory_links_open_the_reported_sibling() {
         (true, false, false),
         (true, true, false),
         (false, true, true),
+        (true, true, true),
     ] {
-        let folder = if hidden {
+        let folder = if tree && hidden && !direct {
+            "/xn--80aswg.xn--p1ai/bitrix"
+        } else if hidden {
             "/сайт.рф/bitrix"
         } else {
             "/общий сайт/bitrix"
@@ -54,9 +57,29 @@ fn denied_ftp_directory_links_open_the_reported_sibling() {
                     "USER" => "230 Ready",
                     "PWD" => "257 \"/shop.рф\"",
                     "PASV" => &passive,
-                    "CWD" | "SIZE" => "550 No such file or directory",
+                    "CWD" | "SIZE" => {
+                        assert!(
+                            !path.ends_with("/upload")
+                                && path != "/shop.рф/bitrix"
+                                && !path.starts_with("/var/www/"),
+                            "{line}"
+                        );
+                        if path == format!("{folder}/index.php") {
+                            "213 2"
+                        } else {
+                            "550 No such file or directory"
+                        }
+                    }
                     "MLST" => {
                         "250-Listing\r\n type=OS.unix=slink:../общий сайт/bitrix; bitrix\r\n250 End"
+                    }
+                    "STOR" => {
+                        assert_eq!(path, format!("{folder}/index.php"));
+                        control.write_all(b"150 Opening\r\n").unwrap();
+                        let mut bytes = Vec::new();
+                        data.accept().unwrap().0.read_to_end(&mut bytes).unwrap();
+                        assert_eq!(bytes, b"saved");
+                        "226 OK"
                     }
                     "RETR" => {
                         assert_eq!(path, format!("{folder}/index.php"));
@@ -67,14 +90,23 @@ fn denied_ftp_directory_links_open_the_reported_sibling() {
                     "MLSD" | "LIST" => {
                         let (mut socket, _) = data.accept().unwrap();
                         assert!(!direct || path != "/shop.рф/bitrix");
+                        if tree && hidden && !direct {
+                            assert!(
+                                !path.starts_with("/var/www/") && path != "/shop.рф/bitrix",
+                                "{line}"
+                            );
+                        }
                         if path == "/var/www/account/data/www/xn--80aswg.xn--p1ai/bitrix"
-                            || path == "/xn--80aswg.xn--p1ai/bitrix"
+                            || (path == "/xn--80aswg.xn--p1ai/bitrix" && path != folder)
                             || (path == "/shop.рф/bitrix" && cmd == "MLSD")
                         {
                             "550 No such file or directory"
                         } else {
                             control.write_all(b"150 Opening\r\n").unwrap();
                             let line = match (cmd, path) {
+                                ("MLSD", "/shop.рф") if hidden => {
+                                    "type=file;size=1; bitrix\r\ntype=OS.unix=slink;size=1; upload"
+                                }
                                 ("MLSD", "/shop.рф") => "type=OS.unix=slink;size=1; bitrix",
                                 ("LIST", "/shop.рф") if hidden => {
                                     "lrwxrwxrwx 1 root root 8 Dec 01 12:00 bitrix -> /var/www/account/data/www/xn--80aswg.xn--p1ai/bitrix"
@@ -84,7 +116,13 @@ fn denied_ftp_directory_links_open_the_reported_sibling() {
                                     "lrwxrwxrwx 1 root root 8 Dec 01 12:00 bitrix -> ../общий сайт/bitrix"
                                 }
                                 ("LIST", "/shop.рф/bitrix") => "",
-                                ("MLSD", dir) if dir == folder => "type=file;size=1; index.php",
+                                ("MLSD", dir) if dir == folder => {
+                                    "type=dir; modules\r\ntype=file;size=1; index.php"
+                                }
+                                ("MLSD", dir) if dir == format!("{folder}/modules") => {
+                                    "type=file;size=1; main.php"
+                                }
+                                ("LIST", dir) if dir == format!("{folder}/modules") => "",
                                 ("LIST", dir) if dir == folder => {
                                     "-rw-r--r-- 1 root root 1 Dec 01 12:00 index.php"
                                 }
@@ -119,10 +157,42 @@ fn denied_ftp_directory_links_open_the_reported_sibling() {
         listed(&mut panel, "/shop.рф");
         let path = "/shop.рф/bitrix";
         assert!(panel.entry(path).unwrap().unresolved);
-        panel.open_directory(path.into(), tree, direct);
-        listed(&mut panel, folder);
-        assert!(panel.loading.is_empty() && panel.expanded.is_empty());
-        let file = format!("{folder}/index.php");
+        let expand = tree && !direct;
+        let visible = if expand { path } else { folder };
+        panel.open_directory(path.into(), expand, direct);
+        listed(&mut panel, visible);
+        assert!(panel.loading.is_empty());
+        if expand {
+            assert_eq!(panel.cwd, "/shop.рф");
+            assert_eq!(panel.path_input, panel.cwd);
+            assert!(panel.expanded.contains(path));
+            let modules = format!("{path}/modules");
+            panel.open_directory(modules.clone(), true, false);
+            listed(&mut panel, &modules);
+            let nested = format!("{modules}/main.php");
+            assert!(
+                panel
+                    .rows()
+                    .iter()
+                    .any(|r| r.path == nested && r.depth == 2)
+            );
+            panel.open_directory(path.into(), true, false);
+            assert!(!panel.rows().iter().any(|r| r.path == nested));
+            panel.open_directory(path.into(), true, false);
+            assert!(panel.rows().iter().any(|r| r.path == nested));
+            panel.load(path.into());
+            listed(&mut panel, path);
+            assert_eq!(panel.cwd, "/shop.рф");
+            panel.filter = "main.php".into();
+            let filtered = panel.rows();
+            assert!(filtered.iter().any(|r| r.path == path && r.depth == 0));
+            assert!(filtered.iter().any(|r| r.path == nested && r.depth == 2));
+            panel.filter.clear();
+        } else {
+            assert_eq!(panel.cwd, folder);
+            assert!(panel.expanded.is_empty());
+        }
+        let file = format!("{visible}/index.php");
         assert!(panel.rows().iter().any(|row| row.path == file));
         panel.open_remote(file.clone());
         let start = Instant::now();
@@ -132,6 +202,39 @@ fn denied_ftp_directory_links_open_the_reported_sibling() {
                     break;
                 }
             std::thread::sleep(Duration::from_millis(10));
+        }
+        if expand {
+            let conn = panel.conn.as_ref().unwrap();
+            conn.tx
+                .send(Cmd::Upload {
+                    path: file.clone(),
+                    data: b"saved".to_vec(),
+                    doc: None,
+                    expect: None,
+                })
+                .unwrap();
+            loop {
+                match conn.rx.recv_timeout(Duration::from_secs(8)).unwrap() {
+                    Event::Uploaded { path, .. } => {
+                        assert_eq!(path, file);
+                        break;
+                    }
+                    Event::Log(_, false) | Event::Progress { .. } => {}
+                    _ => panic!("write through alias failed"),
+                }
+            }
+        }
+        if expand {
+            let mut changed = panel.entries.clone();
+            changed
+                .iter_mut()
+                .find(|e| e.name == "bitrix")
+                .unwrap()
+                .link_target = Some("/other".into());
+            panel.prune_links("/shop.рф", &changed);
+            assert!(!panel.expanded.contains(path));
+            assert!(!panel.children.contains_key(path));
+            assert!(!panel.children.contains_key(&format!("{path}/modules")));
         }
         panel.disconnect();
         server.join().unwrap();

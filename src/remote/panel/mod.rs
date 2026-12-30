@@ -1297,6 +1297,9 @@ impl RemotePanel {
                         self.loading.remove(&path);
                         self.filter.clear();
                     }
+                    if self.tree && !self.sftp() {
+                        self.prune_links(&path, &entries);
+                    }
                     out.push(PanelEvent::Listed {
                         profile: profile.clone(),
                         dir: path.clone(),

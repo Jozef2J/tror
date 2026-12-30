@@ -9,7 +9,7 @@ fn connecting_does_not_queue_editor_writes() {
     panel.conn = Some(Connection {
         journal_host: remote::JournalHost::from(&profile),
         profile: profile.name,
-        tx, rx, hangup: Default::default(),
+        tx, rx, paths: Default::default(), hangup: Default::default(),
     });
     let ctx = egui::Context::default();
     let save = |panel: &mut RemotePanel, expect| {
