@@ -23,6 +23,22 @@ impl RemotePanel {
         PanelEvent::Toast(message)
     }
 
+    pub(super) fn prune_links(&mut self, dir: &str, entries: &[Entry]) {
+        let Some(old) = self.children.get(dir) else { return };
+        let stale: Vec<_> = old.iter()
+            .filter(|link| link.link && link.is_dir && !entries.iter().any(|e| {
+                e.name == link.name && e.is_dir && e.link && e.link_target == link.link_target
+            }))
+            .map(|link| remote::join(dir, &link.name))
+            .collect();
+        for path in stale {
+            let prefix = format!("{path}/");
+            self.expanded.retain(|p| p != &path && !p.starts_with(&prefix));
+            self.children.retain(|p, _| p != &path && !p.starts_with(&prefix));
+            self.marked.retain(|p| !p.starts_with(&prefix));
+        }
+    }
+
     fn open_directory(&mut self, path: String, expand: bool, direct: bool) {
         if expand {
             if self.expanded.remove(&path) {
@@ -40,7 +56,7 @@ impl RemotePanel {
         }
         let cmd = match self.entry(&path) {
             Some(entry) if entry.link && entry.is_dir && !self.sftp() => {
-                Cmd::ListLink { path, target: entry.link_target.clone(), direct }
+                Cmd::ListLink { path, target: entry.link_target.clone(), direct, expand }
             }
             _ => Cmd::List(path),
         };
@@ -346,7 +362,7 @@ impl RemotePanel {
                     }
                     if response.double_clicked() {
                         if is_dir && tree && entry.is_some() {
-                            if linked && self.loading.contains(&path) {
+                            if linked && self.expanded.contains(&path) {
                                 toggle = None;
                             }
                         } else if is_dir {

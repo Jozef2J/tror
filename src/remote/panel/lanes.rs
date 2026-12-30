@@ -55,14 +55,15 @@ impl RemotePanel {
         else {
             return;
         };
-        if self.conn.as_ref().is_none_or(|c| c.profile != profile.name) {
+        let Some(conn) = self.conn.as_ref().filter(|c| c.profile == profile.name) else {
             return;
-        }
+        };
+        let paths = conn.paths.clone();
         let profile = profile.clone();
         for _ in 0..wanted.min(limit - 1 - self.lanes.len()) {
             let wake = wake.clone();
             self.lanes.push(Lane {
-                conn: remote::connect(&profile, known.clone(), move || wake.request_repaint()),
+                conn: remote::connect_with_paths(&profile, known.clone(), move || wake.request_repaint(), paths.clone()),
                 ready: false,
                 running: None,
             });

@@ -348,7 +348,7 @@ pub enum Cmd {
     Editor(Arc<EditorTransfer>, Box<Cmd>),
     TrustHost(bool),
     List(String),
-    ListLink { path: String, target: Option<String>, direct: bool },
+    ListLink { path: String, target: Option<String>, direct: bool, expand: bool },
     Download(String),
     Draft(String, Sender<Result<Vec<u8>, String>>),
     Review { path: String, doc: (u64, u64) },
@@ -485,6 +485,7 @@ pub enum Event {
 }
 
 pub struct Connection {
+    paths: FtpPaths,
     journal_host: JournalHost,
     pub profile: String,
     pub tx: Sender<Cmd>,
@@ -585,10 +586,10 @@ fn execute(
         }
         Cmd::TrustHost(_) => (Event::Log(String::new(), false), String::new()),
         Cmd::List(path) | Cmd::ListLink { path, .. } => {
-            let (dir, entries) = if let Cmd::ListLink { target, direct, .. } = cmd {
-                backend.list_link(path, target.as_deref(), *direct, alive)?
+            let (dir, entries) = if let Cmd::ListLink { target, direct, expand, .. } = cmd {
+                backend.list_link(path, target.as_deref(), *direct, *expand, alive)?
             } else {
-                (path.clone(), backend.list_entries(path, false, alive)?)
+                (path.clone(), backend.browse(path, alive)?)
             };
             let summary = format!("{} entries", entries.len());
             let via = (dir != *path).then(|| path.clone());
@@ -743,7 +744,7 @@ fn execute(
         }
         Cmd::Touch { path, mtime } => match backend.touch(path, *mtime) {
             Ok(()) => (Event::Touched(path.clone()), "ok".into()),
-            Err(e) if matches!(backend, Backend::Ftp(_)) => (Event::NoTimes(path.clone()), format!("MFMT: {e}")),
+            Err(e) if matches!(backend, Backend::Ftp(..)) => (Event::NoTimes(path.clone()), format!("MFMT: {e}")),
             Err(e) => return Err(e),
         },
         Cmd::Archive { dir, names, zip } => {
@@ -964,6 +965,7 @@ fn serve(
     events: Sender<Event>,
     wake: Arc<dyn Fn() + Send + Sync>,
     hangup: Arc<AtomicBool>,
+    paths: FtpPaths,
 ) {
     let idle = match profile.tune.keepalive {
         0 => KEEPALIVE,
@@ -1001,7 +1003,12 @@ fn serve(
     let mut known = known;
     let open = |known: Option<&str>| match profile.protocol {
         Protocol::Sftp => connect_sftp(&profile, known, &events, &cmds, &*wake),
-        _ => connect_ftp(&profile).map(|(b, home)| (b, home, None)),
+        _ => connect_ftp(&profile).map(|(mut b, home)| {
+            if let Backend::Ftp(_, links) = &mut b {
+                *links = paths.clone();
+            }
+            (b, home, None)
+        }),
     };
     log(
         format!(
@@ -1215,7 +1222,7 @@ pub fn test(profile: &Profile, known: Option<String>) -> Result<String, String> 
                     "logged in, but the folder {folder} could not be read: {e}"
                 ));
             }
-            if let Backend::Ftp(ftp) = &mut backend {
+            if let Backend::Ftp(ftp, _) = &mut backend {
                 let _ = ftp.quit();
             }
             Ok(tf!("вход выполнен, папка {home}", "logged in, folder {home}"))
@@ -1287,6 +1294,15 @@ pub fn connect(
     known: Option<String>,
     wake: impl Fn() + Send + 'static,
 ) -> Connection {
+    connect_with_paths(profile, known, wake, FtpPaths::default())
+}
+
+fn connect_with_paths(
+    profile: &Profile,
+    known: Option<String>,
+    wake: impl Fn() + Send + 'static,
+    paths: FtpPaths,
+) -> Connection {
     let (tx, cmds) = channel();
     let (events, rx) = channel();
     let name = profile.name.clone();
@@ -1300,8 +1316,10 @@ pub fn connect(
     });
     let hangup = Arc::new(AtomicBool::new(false));
     let flag = hangup.clone();
-    std::thread::spawn(move || serve(profile, known, cmds, events, wake, flag));
+    let session_paths = paths.clone();
+    std::thread::spawn(move || serve(profile, known, cmds, events, wake, flag, session_paths));
     Connection {
+        paths,
         journal_host,
         profile: name,
         tx,

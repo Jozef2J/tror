@@ -650,10 +650,6 @@ impl RemotePanel {
                 .clicked()
             {
                 self.list(self.cwd.clone());
-                let open: Vec<String> = self.expanded.iter().cloned().collect();
-                for dir in open {
-                    self.load(dir);
-                }
             }
             let dots = dots_button(ui, pal).on_hover_text(tr!("Ещё"));
             egui::Popup::menu(&dots)
