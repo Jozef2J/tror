@@ -97,12 +97,13 @@ end
 
 def winget(version, hashes):
     ident = "Jozef2J.TrorPad"
-    head = "# yaml-language-server: $schema=https://aka.ms/winget-manifest.{kind}.1.9.0.schema.json\n\n"
+    schema = "1.28.0"
+    head = f"# yaml-language-server: $schema=https://aka.ms/winget-manifest.{{kind}}.{schema}.schema.json\n\n"
     common = f"PackageIdentifier: {ident}\nPackageVersion: {version}\n"
     files = {
         f"{ident}.yaml": head.format(kind="version")
         + common
-        + "DefaultLocale: en-US\nManifestType: version\nManifestVersion: 1.9.0\n",
+        + f"DefaultLocale: en-US\nManifestType: version\nManifestVersion: {schema}\n",
         f"{ident}.installer.yaml": head.format(kind="installer")
         + common
         + f"""InstallerType: inno
@@ -115,7 +116,7 @@ Installers:
   InstallerUrl: {REPO}/releases/download/v{version}/trorpad-setup.exe
   InstallerSha256: {hashes['trorpad-setup.exe'].upper()}
 ManifestType: installer
-ManifestVersion: 1.9.0
+ManifestVersion: {schema}
 """,
         f"{ident}.locale.en-US.yaml": head.format(kind="defaultLocale")
         + common
@@ -139,7 +140,7 @@ Tags:
 - sql
 ReleaseNotesUrl: {REPO}/releases/tag/v{version}
 ManifestType: defaultLocale
-ManifestVersion: 1.9.0
+ManifestVersion: {schema}
 """,
     }
     return files

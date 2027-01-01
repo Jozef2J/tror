@@ -1,4 +1,4 @@
-# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.9.0.schema.json
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.28.0.schema.json
 
 PackageIdentifier: Jozef2J.TrorPad
 PackageVersion: 0.75.2
@@ -12,4 +12,4 @@ Installers:
   InstallerUrl: https://github.com/Jozef2J/tror/releases/download/v0.75.2/trorpad-setup.exe
   InstallerSha256: 463D9EDFD490AC53B5A68DC69FA6744E871EEB417DD1EE9403EEECF3DC94DF64
 ManifestType: installer
-ManifestVersion: 1.9.0
+ManifestVersion: 1.28.0
