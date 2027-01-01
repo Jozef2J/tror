@@ -1,6 +1,19 @@
 use super::*;
 
 #[test]
+fn keepalive_respects_protocol_defaults_and_host_settings() {
+    for protocol in Protocol::ALL {
+        let mut profile = Profile { protocol, ..Default::default() };
+        let default = if protocol == Protocol::Sftp { 25 } else { 60 };
+        assert_eq!(idle_interval(&profile), Duration::from_secs(default));
+        for (setting, seconds) in [(1, 5), (25, 25), (120, 120), (4000, 3600)] {
+            profile.tune.keepalive = setting;
+            assert_eq!(idle_interval(&profile), Duration::from_secs(seconds));
+        }
+    }
+}
+
+#[test]
 fn paths() {
     assert_eq!(join("/var/www", "index.php"), "/var/www/index.php");
     assert_eq!(join("/", "etc"), "/etc");

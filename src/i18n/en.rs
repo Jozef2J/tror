@@ -1084,7 +1084,7 @@ pub const EN: &[(&str, &str)] = &[
     ("Загрузка", "Upload"),
     ("Искать в файлах (Ctrl+Shift+F)", "Find in files (Ctrl+Shift+F)"),
     ("Исключить", "Exclude"),
-    ("Как часто проверять простаивающее соединение, чтобы сервер его не закрыл", "How often to check an idle connection so the server does not close it"),
+    ("Интервал проверки при простое. 0 — автоматически (FTP и FTPS — 60 с, SFTP — 25 с). Вручную — от 5 до 3600 с.", "Idle check interval. 0 uses the default (FTP and FTPS 60 s, SFTP 25 s). Set 5 to 3600 s to override it."),
     ("Кодировка имён", "File name encoding"),
     ("Корневой путь", "Root path"),
     ("Локальная папка", "Local folder"),
