@@ -1,5 +1,27 @@
 use super::*;
 
+fn paint_link_badge(painter: &egui::Painter, center: egui::Pos2, pal: &Palette) {
+    let center = center + egui::vec2(5.0, 4.5);
+    let badge = egui::Rect::from_center_size(center, egui::vec2(14.0, 9.0));
+    painter.rect_filled(badge, 4.0, pal.mantle);
+    let stroke = egui::Stroke::new(1.35, pal.text);
+    for side in [-1.0, 1.0] {
+        let point = |x: f32, y| center + egui::vec2(side * x, y);
+        let link = vec![
+            point(1.5, -2.3),
+            point(3.0, -2.3),
+            point(4.65, -1.65),
+            point(5.3, 0.0),
+            point(4.65, 1.65),
+            point(3.0, 2.3),
+            point(1.5, 2.3),
+        ];
+        painter.add(egui::Shape::line(link, stroke));
+    }
+    let bar = egui::vec2(2.0, 0.0);
+    painter.line_segment([center - bar, center + bar], stroke);
+}
+
 impl RemotePanel {
     pub(super) fn listing_failed(&mut self, path: &str, error: &str) -> PanelEvent {
         if self.loading.remove(path) && !self.children.contains_key(path) {
@@ -260,19 +282,13 @@ impl RemotePanel {
                             );
                         }
                     }
-                    paint_icon(
-                        &painter,
-                        egui::pos2(rect.left() + indent + 14.0, rect.center().y),
-                        is_dir,
-                        &name,
-                        pal,
-                    );
+                    let icon = egui::pos2(rect.left() + indent + 14.0, rect.center().y);
+                    paint_icon(&painter, icon, is_dir, &name, pal);
                     let mut right = view.right().min(rect.right()) - 6.0;
                     let info = entry.as_ref();
                     let linked = info.is_some_and(|e| e.link);
                     if linked {
-                        let corner = egui::pos2(rect.left() + indent + 6.0, rect.center().y + 6.0);
-                        painter.arrow(corner, egui::vec2(6.0, -6.0), egui::Stroke::new(1.7, pal.accent));
+                        paint_link_badge(&painter, icon, pal);
                         if let Some(target) = info.and_then(|e| e.link_target.as_deref()) {
                             response.clone().on_hover_text(tf!("Цель ссылки: {target}", "Link target: {target}"));
                         } else {

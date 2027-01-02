@@ -958,6 +958,14 @@ fn after_reconnect(
     });
 }
 
+fn idle_interval(profile: &Profile) -> Duration {
+    match profile.tune.keepalive {
+        0 if profile.protocol == Protocol::Sftp => KEEPALIVE,
+        0 => Duration::from_secs(60),
+        secs => Duration::from_secs(secs.clamp(5, 3600) as u64),
+    }
+}
+
 fn serve(
     profile: Profile,
     known: Option<String>,
@@ -967,10 +975,7 @@ fn serve(
     hangup: Arc<AtomicBool>,
     paths: FtpPaths,
 ) {
-    let idle = match profile.tune.keepalive {
-        0 => KEEPALIVE,
-        secs => Duration::from_secs(secs.clamp(5, 3600) as u64),
-    };
+    let idle = idle_interval(&profile);
     let send = |event: Event| {
         let _ = events.send(event);
         wake();

@@ -1081,7 +1081,7 @@ impl Backend {
                 .realpath(Path::new("."))
                 .map(|_| ())
                 .map_err(|e| e.to_string()),
-            Backend::Ftp(ftp, _) => ftp.noop().map_err(|e| e.to_string()),
+            Backend::Ftp(ftp, _) => trace::ftp_keepalive(|| ftp.noop()),
         }
     }
 }
@@ -1123,6 +1123,50 @@ mod tests {
             password: "secret".into(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    #[ignore]
+    fn live_ftp_keepalive_only_hides_successful_checks() {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut reader = BufReader::new(socket.try_clone().unwrap());
+            socket.write_all(b"220 Ready\r\n").unwrap();
+            for (expected, reply) in [
+                ("USER jozef", "230 Logged in"),
+                ("TYPE I", "200 Binary"),
+                ("PWD", "257 \"/\""),
+                ("NOOP", "200 NOOP command successful"),
+                ("TYPE I", "200 Binary"),
+                ("NOOP", "421 Session expired"),
+            ] {
+                let mut cmd = String::new();
+                reader.read_line(&mut cmd).unwrap();
+                assert_eq!(cmd.trim_end(), expected);
+                write!(socket, "{reply}\r\n").unwrap();
+            }
+        });
+        trace::install();
+        let (mut backend, _) = connect_ftp(&ftp(port)).unwrap();
+        trace::take();
+        backend.ping().unwrap();
+        let success = trace::take();
+        if let Backend::Ftp(client, _) = &mut backend {
+            client.transfer_type(suppaftp::types::FileType::Binary).unwrap();
+        }
+        let ordinary = trace::take();
+        assert!(backend.ping().is_err());
+        let failure = trace::take();
+        server.join().unwrap();
+        assert!(success.is_empty(), "{success:?}");
+        assert_eq!(ordinary.len(), 2);
+        assert!(ordinary[0].0.ends_with("-> TYPE I"));
+        assert!(ordinary[1].0.ends_with("200 Binary"));
+        assert!(failure.iter().any(|(s, kind)| s.contains("421 Session expired") && *kind == trace::Kind::Error));
     }
 
     fn names(profile: &Profile) -> Vec<String> {

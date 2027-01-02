@@ -1,5 +1,5 @@
+use std::cell::Cell;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
@@ -14,7 +14,28 @@ static LINES: Mutex<Vec<(String, Kind)>> = Mutex::new(Vec::new());
 static RECENT: Mutex<std::collections::VecDeque<String>> =
     Mutex::new(std::collections::VecDeque::new());
 static POPUPS: Mutex<Vec<(String, bool)>> = Mutex::new(Vec::new());
-static REPEAT: AtomicBool = AtomicBool::new(false);
+thread_local! {
+    static REPEAT: Cell<bool> = const { Cell::new(false) };
+    static KEEPALIVE: Cell<bool> = const { Cell::new(false) };
+}
+
+pub fn ftp_keepalive<E: std::fmt::Display>(
+    check: impl FnOnce() -> Result<(), E>,
+) -> Result<(), String> {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            KEEPALIVE.set(self.0);
+        }
+    }
+
+    let _restore = Restore(KEEPALIVE.replace(true));
+    check().map_err(|error| {
+        let message = error.to_string();
+        line(format!("[FTP] NOOP: {message}"), true);
+        message
+    })
+}
 
 struct Sink;
 
@@ -37,9 +58,29 @@ fn ftp_line(text: &str) -> Option<String> {
     (!reply.is_empty()).then(|| reply.to_owned())
 }
 
+fn ftp_record(raw: &str) -> Option<(String, Kind)> {
+    if raw.starts_with("Code parsed from response") {
+        REPEAT.set(true);
+        return None;
+    }
+    if raw.starts_with("CC IN") && REPEAT.replace(false) {
+        return None;
+    }
+    let text = ftp_line(raw)?;
+    let kind = if text.starts_with("-> ") {
+        Kind::Client
+    } else if text.starts_with(['4', '5']) {
+        Kind::Error
+    } else {
+        Kind::Server
+    };
+    Some((text, kind))
+}
+
 impl log::Log for Sink {
     fn enabled(&self, metadata: &log::Metadata) -> bool {
-        metadata.target() == "trorpad" || metadata.target().starts_with("suppaftp")
+        metadata.target() == "trorpad"
+            || (metadata.target().starts_with("suppaftp") && !KEEPALIVE.get())
     }
 
     fn log(&self, record: &log::Record) {
@@ -49,17 +90,7 @@ impl log::Log for Sink {
         let text = record.args().to_string();
         if record.target() == "trorpad" {
             line(text, record.level() <= log::Level::Warn);
-        } else if text.starts_with("Code parsed from response") {
-            REPEAT.store(true, Ordering::Relaxed);
-        } else if text.starts_with("CC IN") && REPEAT.swap(false, Ordering::Relaxed) {
-        } else if let Some(text) = ftp_line(&text) {
-            let kind = if text.starts_with("-> ") {
-                Kind::Client
-            } else if text.starts_with('4') || text.starts_with('5') {
-                Kind::Error
-            } else {
-                Kind::Server
-            };
+        } else if let Some((text, kind)) = ftp_record(&text) {
             push(text, kind);
         }
     }
@@ -91,7 +122,7 @@ pub fn push(text: impl Into<String>, kind: Kind) {
     }
 }
 
-pub fn recent() -> Vec<String> {
+pub(super) fn recent() -> Vec<String> {
     RECENT
         .try_lock()
         .map(|r| r.iter().cloned().collect())
@@ -137,6 +168,36 @@ pub fn take_popups() -> Vec<(String, bool)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keepalive_only_silences_its_own_ftp_worker() {
+        use log::Log;
+        let enabled = |target| Sink.enabled(&log::Metadata::builder().target(target).build());
+        ftp_keepalive(|| {
+            assert!(!enabled("suppaftp::sync_ftp::control"));
+            assert!(enabled("trorpad"));
+            assert!(
+                std::thread::spawn(move || enabled("suppaftp"))
+                    .join()
+                    .unwrap()
+            );
+            Ok::<_, String>(())
+        })
+        .unwrap();
+        assert!(enabled("suppaftp"));
+    }
+
+    #[test]
+    fn duplicate_replies_are_local_to_each_connection() {
+        let reply = "CC IN: [50, 48, 48, 32, 79, 75, 13, 10]";
+        assert!(ftp_record("Code parsed from response: 200 (OK)").is_none());
+        let other = std::thread::spawn(move || ftp_record(reply))
+            .join()
+            .unwrap();
+        assert_eq!(other, Some(("200 OK".into(), Kind::Server)));
+        assert!(ftp_record(reply).is_none());
+        assert_eq!(ftp_record(reply), other);
+    }
 
     #[test]
     fn ftp_trace_becomes_raw_lines() {

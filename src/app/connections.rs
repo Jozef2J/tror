@@ -1437,7 +1437,7 @@ fn advanced_tab(
             let label = ui.label(tr!("Keepalive, с"));
             tror_ui::numbers::number(ui, &mut tune.keepalive, 0..=3600, 60.0, false).labelled_by(label.id)
             .on_hover_text(tr!(
-                "Как часто проверять простаивающее соединение, чтобы сервер его не закрыл"
+                "Интервал проверки при простое. 0 — автоматически (FTP и FTPS — 60 с, SFTP — 25 с). Вручную — от 5 до 3600 с."
             ));
             ui.end_row();
             let label = ui.label(tr!("Передач одновременно"));
